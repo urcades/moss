@@ -1096,17 +1096,22 @@ public final class BridgeService: @unchecked Sendable {
         }
     }
 
-    /// Prefers the legacy singular batch (pre-fold) then falls back to the
-    /// first keyed batch, since /status is display-only and should not
-    /// trigger a fold as a side effect.
+    /// Prefers the legacy singular batch (pre-fold), then the keyed batches
+    /// (as a total across all of them when more than one is pending), since
+    /// /status is display-only and should not trigger a fold as a side
+    /// effect. The single-batch text ("N item(s)") is preserved verbatim so
+    /// existing pinned assertions keep matching; multiple keyed batches
+    /// upgrade to a "N queued message(s) in M batch(es)" total.
     private func firstPendingBatchStatusText() -> String {
         if let batch = state.pendingBatch {
             return "\(batch.items.count) item(s)"
         }
-        if let batch = state.pendingBatches?.first {
-            return "\(batch.items.count) item(s)"
+        guard let batches = state.pendingBatches, !batches.isEmpty else { return "none" }
+        if batches.count == 1 {
+            return "\(batches[0].items.count) item(s)"
         }
-        return "none"
+        let totalItems = batches.reduce(0) { $0 + $1.items.count }
+        return "\(totalItems) queued message(s) in \(batches.count) batch(es)"
     }
 
     private func repairStatusText() -> String {
@@ -1219,6 +1224,7 @@ public final class BridgeService: @unchecked Sendable {
             return """
             Local bridge commands:
             /status - show bridge cursor and Codex session status
+            /threads - list live threads, their status, and summaries
             /codex status - show Codex thread, active job, and capability status
             /codex open - open the active Codex thread in Codex.app
             /codex history - summarize recent app-server thread history
@@ -1249,6 +1255,9 @@ public final class BridgeService: @unchecked Sendable {
             Other slash commands and capability hints are forwarded to Codex.
             """
         }
+        if verb == "/threads" {
+            return threadsCommandText()
+        }
         if verb == "/codex", parts.dropFirst().first?.lowercased() == "automations" {
             return codexAutomationRoutesText()
         }
@@ -1264,16 +1273,61 @@ public final class BridgeService: @unchecked Sendable {
             Active job: \(state.activeJob?.promptPreview ?? "none")
             Active job status: \(state.activeJob?.status ?? "none")
             Active job last update: \(state.activeJob?.lastObservedSummary ?? "none")
-            Repair status: \(repairStatusText())
+            \(runningThreadsStatusText())Repair status: \(repairStatusText())
             Pending interactive callback: \(pendingInteractiveCallbackStatusText())
             Last outbound send: \(lastOutboundSendStatusText())
             Queued next batch: \(firstPendingBatchStatusText())
             Codex session id: \(state.codexSession.sessionId ?? "none")
             Codex thread link: \(state.codexSession.sessionId.map(codexThreadDeepLink) ?? "none")
             Session expires at: \(state.codexSession.expiresAt ?? "none")
+            \(threadRegistrySummaryLine())
             """
         }
         return "Unsupported local command: \(verb)"
+    }
+
+    /// `/threads` lists every live thread (running, idle, waiting, failed),
+    /// newest activity first, matching the 【name】 tagging voice /cancel and
+    /// /reset use for multi-thread disambiguation.
+    private func threadsCommandText() -> String {
+        let nowDate = now()
+        let live = state.liveThreads(now: nowDate)
+        guard !live.isEmpty else { return "No threads. Send any prompt to start one." }
+        let lines = live.sorted { $0.lastActivityAt > $1.lastActivityAt }.map { thread -> String in
+            var parts = ["【\(thread.displayName)】", thread.threadStatus.rawValue]
+            if let summary = thread.summary, !summary.isEmpty { parts.append("— \(summary)") }
+            if let cwd = thread.cwd { parts.append("(\(URL(fileURLWithPath: cwd).lastPathComponent))") }
+            if thread.pinned == true { parts.append("[pinned]") }
+            return parts.joined(separator: " ")
+        }
+        return (["Threads (\(live.count)):"] + lines).joined(separator: "\n")
+    }
+
+    /// Extends the single-thread `Active job:` trio /status has always shown
+    /// with one line per additional RUNNING thread, tagged 【name】 like
+    /// /cancel's disambiguation text. Returns "" (no extra line, no blank
+    /// line) when there are 0 or 1 running threads so the existing pinned
+    /// /status assertions keep matching byte-for-byte.
+    private func runningThreadsStatusText() -> String {
+        let running = (state.threads ?? [])
+            .filter { $0.activeJob != nil && $0.closedAt == nil }
+            .sorted { ($0.activeJob?.startedAt ?? "") < ($1.activeJob?.startedAt ?? "") }
+        guard running.count > 1 else { return "" }
+        let lines = running.map { thread -> String in
+            let job = thread.activeJob
+            return "Thread 【\(thread.displayName)】: \(job?.promptPreview ?? "none") - status \(job?.status ?? "none") - \(job?.lastObservedSummary ?? "none")"
+        }
+        return lines.joined(separator: "\n") + "\n"
+    }
+
+    /// Compact registry summary appended at the end of /status so the
+    /// existing line-by-line assertions above it are unaffected regardless
+    /// of thread count.
+    private func threadRegistrySummaryLine() -> String {
+        let live = state.liveThreads(now: now())
+        guard !live.isEmpty else { return "Threads: none" }
+        let runningCount = state.runningThreadKeys().count
+        return "Threads: \(live.count) live (\(runningCount) running)"
     }
 
     func startPromptBatch(_ batch: PendingBatch) async throws {
@@ -2196,6 +2250,11 @@ public func bridgeLocalCommandName(_ text: String) -> String? {
         return "/codex"
     }
     let command = normalized.split(separator: " ").first.map(String.init)
+    // "/threads" is not (yet) in BridgeConstants.localCommands, which this
+    // task's file ownership boundary keeps off-limits; recognize it here
+    // alongside the allowlist so /threads dispatches like the other
+    // Task-11-owned commands without touching Models.swift.
+    if command == "/threads" { return "/threads" }
     guard let command, command != "/codex", BridgeConstants.localCommands.contains(command) else { return nil }
     return command
 }
