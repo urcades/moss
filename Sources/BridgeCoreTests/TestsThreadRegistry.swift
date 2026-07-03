@@ -9,6 +9,10 @@ func runThreadRegistryTests() throws {
     try testLegacyStateMigratesToMainThread()
     try testUpsertThreadSyncsLegacyMirrors()
     try testRunningThreadKeysAndCap()
+    try testEnforceThreadCapEvictsOldestNonPinned()
+    try testClosedMainThreadClearsSessionMirror()
+    try testExpireIdleThreadsSkipsRunningAndPinned()
+    try testSentMessageIndexDedupesAndTrims()
 }
 
 func testThreadKeySlugGeneration() throws {
@@ -107,7 +111,7 @@ func testUpsertThreadSyncsLegacyMirrors() throws {
     var thread = BridgeThread.forTesting(key: "blog")
     thread.activeJob = ActiveJob.forTesting(jobId: "job-1", threadKey: "blog")
     thread.status = ThreadStatus.running.rawValue
-    state.upsertThread(thread, now: now)
+    state.upsertThread(thread)
     try expect(state.activeJob?.jobId == "job-1", "legacy activeJob mirrors the running thread's job")
     _ = state.updateThread(key: "blog", now: now) { $0.activeJob = nil; $0.status = ThreadStatus.idle.rawValue }
     try expect(state.activeJob == nil, "mirror clears when no thread is running")
@@ -120,11 +124,79 @@ func testRunningThreadKeysAndCap() throws {
         var thread = BridgeThread.forTesting(key: key)
         thread.status = ThreadStatus.running.rawValue
         thread.activeJob = ActiveJob.forTesting(jobId: "job-\(key)", threadKey: key)
-        state.upsertThread(thread, now: now)
+        state.upsertThread(thread)
     }
     try expect(state.runningThreadKeys(now: now) == Set(["a", "b"]), "running keys reported")
     state.enforceThreadCap(maxThreads: 1, now: now)
     try expect(state.liveThreads(now: now).count == 2, "running threads are never evicted by the cap")
+}
+
+func testEnforceThreadCapEvictsOldestNonPinned() throws {
+    var state = defaultBridgeState()
+    let now = DateCodec.parse("2026-07-03T12:00:00.000Z")!
+    var oldest = BridgeThread.forTesting(key: "oldest")
+    oldest.lastActivityAt = "2026-07-03T09:00:00.000Z"
+    var pinnedThread = BridgeThread.forTesting(key: "pinned")
+    pinnedThread.lastActivityAt = "2026-07-03T08:00:00.000Z"
+    pinnedThread.pinned = true
+    var newest = BridgeThread.forTesting(key: "newest")
+    newest.lastActivityAt = "2026-07-03T11:00:00.000Z"
+    for thread in [oldest, pinnedThread, newest] { state.upsertThread(thread) }
+
+    state.enforceThreadCap(maxThreads: 2, now: now)
+
+    try expect(state.thread(forKey: "oldest")?.closedAt != nil, "oldest non-pinned idle thread is evicted first")
+    try expect(state.thread(forKey: "pinned")?.closedAt == nil, "pinned thread survives despite oldest activity")
+    try expect(state.thread(forKey: "newest")?.closedAt == nil, "newest thread survives")
+    try expect(state.liveThreads(now: now).count == 2, "cap arithmetic tombstones exactly down to maxThreads")
+}
+
+func testClosedMainThreadClearsSessionMirror() throws {
+    var state = defaultBridgeState()
+    state.codexSession = CodexSessionState(sessionId: "sess-1", expiresAt: "2026-07-03T16:00:00.000Z")
+    let now = DateCodec.parse("2026-07-03T12:00:00.000Z")!
+    state.migrateLegacySessionToThreadRegistryIfNeeded(recipient: "+15206099095", service: "iMessage", now: now)
+    try expect(state.codexSession.sessionId == "sess-1", "live main mirrors its session id")
+
+    state.closeThread(key: "main", now: now)
+
+    try expect(state.codexSession.sessionId == nil, "closed main stops advertising a resumable session")
+    try expect(state.codexSession.expiresAt == nil, "closed main clears the mirrored expiry")
+}
+
+func testExpireIdleThreadsSkipsRunningAndPinned() throws {
+    var state = defaultBridgeState()
+    let now = DateCodec.parse("2026-07-03T12:00:00.000Z")!
+    var idleExpired = BridgeThread.forTesting(key: "idle-expired")
+    idleExpired.expiresAt = "2026-07-03T11:00:00.000Z"
+    var runningExpired = BridgeThread.forTesting(key: "running-expired")
+    runningExpired.expiresAt = "2026-07-03T11:00:00.000Z"
+    runningExpired.activeJob = ActiveJob.forTesting(jobId: "job-r", threadKey: "running-expired")
+    var pinnedExpired = BridgeThread.forTesting(key: "pinned-expired")
+    pinnedExpired.expiresAt = "2026-07-03T11:00:00.000Z"
+    pinnedExpired.pinned = true
+    for thread in [idleExpired, runningExpired, pinnedExpired] { state.upsertThread(thread) }
+
+    state.expireIdleThreads(now: now)
+
+    try expect(state.thread(forKey: "idle-expired")?.closedAt != nil, "expired idle thread is tombstoned")
+    try expect(state.thread(forKey: "running-expired")?.closedAt == nil, "running thread is never expired")
+    try expect(state.thread(forKey: "pinned-expired")?.closedAt == nil, "pinned thread never expires")
+}
+
+func testSentMessageIndexDedupesAndTrims() throws {
+    var state = defaultBridgeState()
+    for index in 0..<maxSentMessageIndexEntries {
+        state.appendSentMessageRef(SentMessageRef(guid: "g\(index)", threadKey: "a", sentAt: "2026-07-03T00:00:00.000Z", kind: .reply))
+    }
+    state.appendSentMessageRef(SentMessageRef(guid: "g0", threadKey: "b", sentAt: "2026-07-03T01:00:00.000Z", kind: .reply))
+    try expect(state.sentMessageIndex?.count == maxSentMessageIndexEntries, "re-appending an existing guid dedupes instead of growing")
+    try expect(state.threadKey(forSentGuid: "g0") == "b", "latest append wins for a re-sent guid")
+
+    state.appendSentMessageRef(SentMessageRef(guid: "fresh", threadKey: "c", sentAt: "2026-07-03T02:00:00.000Z", kind: .progress))
+    try expect(state.sentMessageIndex?.count == maxSentMessageIndexEntries, "cap holds after overflow")
+    try expect(state.threadKey(forSentGuid: "g1") == nil, "oldest entry is trimmed on overflow")
+    try expect(state.threadKey(forSentGuid: "fresh") == "c", "new entry survives the trim")
 }
 
 extension BridgeThread {

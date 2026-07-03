@@ -13,7 +13,9 @@ extension BridgeState {
         Set(liveThreads(now: now).filter { $0.activeJob != nil }.map(\.key))
     }
 
-    public mutating func upsertThread(_ thread: BridgeThread, now: Date) {
+    /// Replaces or appends a thread as-is: the caller owns every timestamp,
+    /// which is what migration and concurrent-save merge code rely on.
+    public mutating func upsertThread(_ thread: BridgeThread) {
         var registry = threads ?? []
         if let index = registry.firstIndex(where: { $0.key == thread.key }) {
             registry[index] = thread
@@ -24,6 +26,9 @@ extension BridgeState {
         syncLegacyMirrors()
     }
 
+    /// Stamps `lastActivityAt` after the closure runs — any value the closure
+    /// assigns to it is overwritten. Code that must preserve caller-supplied
+    /// timestamps (merge, migration) should use `upsertThread` instead.
     @discardableResult
     public mutating func updateThread(key: String, now: Date, _ update: (inout BridgeThread) -> Void) -> BridgeThread? {
         guard var registry = threads, let index = registry.firstIndex(where: { $0.key == key }) else { return nil }
@@ -68,6 +73,7 @@ extension BridgeState {
             toEvict -= 1
         }
         threads = registry
+        syncLegacyMirrors()
     }
 
     public mutating func appendSentMessageRef(_ ref: SentMessageRef) {
@@ -112,14 +118,21 @@ extension BridgeState {
 
     /// Registry is authoritative; legacy fields are derived so external
     /// tooling reading state.json keeps working through the transition.
-    public mutating func syncLegacyMirrors() {
+    mutating func syncLegacyMirrors() {
         let running = (threads ?? [])
             .filter { $0.activeJob != nil && $0.closedAt == nil }
             .sorted { ($0.activeJob?.startedAt ?? "") < ($1.activeJob?.startedAt ?? "") }
         activeJob = running.first?.activeJob
         if let main = thread(forKey: "main") {
-            codexSession.sessionId = main.codexThreadId
-            codexSession.expiresAt = main.expiresAt
+            if main.closedAt == nil {
+                codexSession.sessionId = main.codexThreadId
+                codexSession.expiresAt = main.expiresAt
+            } else {
+                // A closed main must stop advertising a resumable session to
+                // legacy readers (session-expiry checks resume on sessionId).
+                codexSession.sessionId = nil
+                codexSession.expiresAt = nil
+            }
         }
     }
 }
