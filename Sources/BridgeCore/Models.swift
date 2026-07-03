@@ -54,6 +54,9 @@ public struct CodexConfig: Codable, Equatable, Sendable {
     public var sandboxPolicy: String?
     public var approvalPolicy: String?
     public var rpcTimeoutMs: Int?
+    public var maxConcurrentThreads: Int?
+    public var maxThreads: Int?
+    public var threadTtlMs: Int?
 }
 
 public struct BridgeConfig: Codable, Equatable, Sendable {

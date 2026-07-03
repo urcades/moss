@@ -161,6 +161,7 @@ struct BridgeCoreFocusedTests {
         try runBrokerScanFilteringTests()
         try runArgParserTests()
         try runActiveJobStatusTests()
+        try runThreadRegistryTests()
         print("BridgeCoreTests passed.")
     }
 

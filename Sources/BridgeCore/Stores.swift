@@ -147,7 +147,10 @@ public func validateConfig(_ config: BridgeConfig) throws {
         ("longTaskMilestoneMinIntervalMs", config.effectiveLongTaskMilestoneMinIntervalMs),
         ("permissionBroker.scanIntervalMs", config.effectivePermissionBroker.scanIntervalMs),
         ("permissionBroker.recoveryTimeoutMs", config.effectivePermissionBroker.recoveryTimeoutMs),
-        ("permissionBroker.maxRecoveryAttempts", config.effectivePermissionBroker.maxRecoveryAttempts)
+        ("permissionBroker.maxRecoveryAttempts", config.effectivePermissionBroker.maxRecoveryAttempts),
+        ("codex.maxConcurrentThreads", config.codex.maxConcurrentThreads ?? 3),
+        ("codex.maxThreads", config.codex.maxThreads ?? 12),
+        ("codex.threadTtlMs", config.codex.threadTtlMs ?? config.sessionTtlMs)
     ] where value <= 0 {
         throw StoreError.validation("Config field \(name) must be positive.")
     }
@@ -199,6 +202,9 @@ public extension BridgeConfig {
 public extension CodexConfig {
     var effectiveSandboxPolicy: String { sandboxPolicy ?? BridgeConstants.defaultCodexSandboxPolicy }
     var effectiveApprovalPolicy: String { approvalPolicy ?? BridgeConstants.defaultCodexApprovalPolicy }
+    var effectiveMaxConcurrentThreads: Int { maxConcurrentThreads ?? 3 }
+    var effectiveMaxThreads: Int { maxThreads ?? 12 }
+    func effectiveThreadTtlMs(sessionTtlMs: Int) -> Int { threadTtlMs ?? sessionTtlMs }
 }
 
 
