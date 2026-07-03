@@ -235,7 +235,7 @@ public final class CodexAppServerClient: @unchecked Sendable {
         let makeConnection = makeConnection
         return try await Task.detached {
             let connection = try makeConnection()
-            let rpc = CodexAppServerRPC(connection: connection, timeoutMs: timeoutMs)
+            let rpc = CodexAppServerRPC(connection: connection, requestTimeoutMs: timeoutMs)
             defer { rpc.close() }
             try rpc.initialize()
             let result = try rpc.request(method: "thread/read", params: [
@@ -251,7 +251,7 @@ public final class CodexAppServerClient: @unchecked Sendable {
         let makeConnection = makeConnection
         return try await Task.detached {
             let connection = try makeConnection()
-            let rpc = CodexAppServerRPC(connection: connection, timeoutMs: timeoutMs)
+            let rpc = CodexAppServerRPC(connection: connection, requestTimeoutMs: timeoutMs)
             defer { rpc.close() }
             try rpc.initialize()
 
@@ -314,9 +314,15 @@ public final class CodexAppServerBackend: CodexBackend, @unchecked Sendable {
         return try await Task.detached {
             let collector = CodexAppServerTurnCollector(onEvent: onEvent)
             let connection = try makeConnection()
-            let rpc = CodexAppServerRPC(connection: connection, timeoutMs: config.timeoutMs, onNotification: { message in
-                collector.handleNotification(message)
-            }, interactiveCallbackResponder: interactiveCallbackResponder)
+            let rpc = CodexAppServerRPC(
+                connection: connection,
+                requestTimeoutMs: appServerRequestTimeoutMs(config: config),
+                turnTimeoutMs: config.timeoutMs,
+                onNotification: { message in
+                    collector.handleNotification(message)
+                },
+                interactiveCallbackResponder: interactiveCallbackResponder
+            )
             defer { rpc.close() }
 
             do {
@@ -413,32 +419,119 @@ public final class CodexAppServerBackend: CodexBackend, @unchecked Sendable {
     }
 }
 
+/// Every JSON-RPC method name the bridge matches on when talking to `codex app-server`.
+/// Server requests and notifications arrive as strings; parse them with
+/// `AppServerMethod(rawValue:)` and treat `nil` as an unknown method.
+public enum AppServerMethod: String, CaseIterable, Sendable {
+    case commandExecutionRequestApproval = "item/commandExecution/requestApproval"
+    case fileChangeRequestApproval = "item/fileChange/requestApproval"
+    case execCommandApproval
+    case applyPatchApproval
+    case toolCall = "item/tool/call"
+    case toolRequestUserInput = "item/tool/requestUserInput"
+    case mcpElicitationRequest = "mcpServer/elicitation/request"
+    case permissionsRequestApproval = "item/permissions/requestApproval"
+    case chatgptAuthTokensRefresh = "account/chatgptAuthTokens/refresh"
+    case attestationGenerate = "attestation/generate"
+    case threadStarted = "thread/started"
+    case turnStarted = "turn/started"
+    case agentMessageDelta = "item/agentMessage/delta"
+    case itemCompleted = "item/completed"
+    case errorNotification = "error"
+    case turnCompleted = "turn/completed"
+    case threadStatusChanged = "thread/status/changed"
+    case bridgeServerRequestResolved = "bridge/serverRequest/resolved"
+    case bridgeServerRequestUnsupported = "bridge/serverRequest/unsupported"
+}
+
+public func appServerInitializeParams() -> [String: Any] {
+    [
+        "clientInfo": [
+            "name": "messages_codex_bridge_swift",
+            "title": "Messages Codex Bridge",
+            "version": BridgeVersion.current
+        ],
+        "capabilities": [
+            "experimentalApi": true
+        ]
+    ]
+}
+
+/// The per-request RPC deadline: the configured `rpcTimeoutMs`, never longer than the
+/// overall turn timeout.
+public func appServerRequestTimeoutMs(config: BridgeConfig) -> Int {
+    min(config.codex.effectiveRpcTimeoutMs, config.timeoutMs)
+}
+
+/// One-shot timeout guard for a blocking RPC read. `markCompleted()` (called when the read
+/// finishes) cancels the pending timer; a timer that still fires after completion becomes a
+/// no-op, so a finished request can never close the connection a second time.
+public final class AppServerRequestTimeout: @unchecked Sendable {
+    private let lock = NSLock()
+    private var completed = false
+    private var fired = false
+    private var workItem: DispatchWorkItem?
+    private let onTimeout: @Sendable () -> Void
+
+    public init(onTimeout: @escaping @Sendable () -> Void) {
+        self.onTimeout = onTimeout
+    }
+
+    public func schedule(afterMs: Int, on queue: DispatchQueue = .global()) {
+        let item = DispatchWorkItem { [weak self] in self?.fire() }
+        lock.lock()
+        workItem = item
+        lock.unlock()
+        queue.asyncAfter(deadline: .now() + .milliseconds(max(0, afterMs)), execute: item)
+    }
+
+    /// Runs `onTimeout` unless the request already completed or the timeout already fired.
+    public func fire() {
+        lock.lock()
+        let shouldFire = !completed && !fired
+        fired = true
+        lock.unlock()
+        if shouldFire {
+            onTimeout()
+        }
+    }
+
+    /// Marks the request as completed and cancels the pending timer. Safe to call repeatedly.
+    public func markCompleted() {
+        lock.lock()
+        completed = true
+        let item = workItem
+        workItem = nil
+        lock.unlock()
+        item?.cancel()
+    }
+}
+
 private final class CodexAppServerRPC {
     private let connection: CodexAppServerConnection
-    private let timeoutMs: Int
+    private let requestTimeoutMs: Int
+    private let turnTimeoutMs: Int
     private let onNotification: (([String: Any]) -> Void)?
     private let interactiveCallbackResponder: CodexInteractiveCallbackResponder?
     private var nextId = 1
 
-    init(connection: CodexAppServerConnection, timeoutMs: Int, onNotification: (([String: Any]) -> Void)? = nil, interactiveCallbackResponder: CodexInteractiveCallbackResponder? = nil) {
+    init(
+        connection: CodexAppServerConnection,
+        requestTimeoutMs: Int,
+        turnTimeoutMs: Int? = nil,
+        onNotification: (([String: Any]) -> Void)? = nil,
+        interactiveCallbackResponder: CodexInteractiveCallbackResponder? = nil
+    ) {
         self.connection = connection
-        self.timeoutMs = timeoutMs
+        self.requestTimeoutMs = requestTimeoutMs
+        self.turnTimeoutMs = turnTimeoutMs ?? requestTimeoutMs
         self.onNotification = onNotification
         self.interactiveCallbackResponder = interactiveCallbackResponder
     }
 
     func initialize() throws {
         try connection.start()
-        _ = try request(method: "initialize", params: [
-            "clientInfo": [
-                "name": "messages_codex_bridge_swift",
-                "title": "Messages Codex Bridge",
-                "version": "0.3.1"
-            ],
-            "capabilities": [
-                "experimentalApi": true
-            ]
-        ])
+        _ = try request(method: "initialize", params: appServerInitializeParams())
         try connection.send(["method": "initialized", "params": [:]])
     }
 
@@ -463,14 +556,10 @@ private final class CodexAppServerRPC {
     }
 
     private func readResponse(id: Int) throws -> [String: Any] {
-        let deadline = Date().addingTimeInterval(Double(timeoutMs) / 1000)
-        let finished = LockedBool()
-        DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(timeoutMs)) { [connection] in
-            if !finished.get() {
-                connection.close()
-            }
-        }
-        defer { finished.set(true) }
+        let deadline = Date().addingTimeInterval(Double(requestTimeoutMs) / 1000)
+        let timeout = AppServerRequestTimeout { [connection] in connection.close() }
+        timeout.schedule(afterMs: requestTimeoutMs)
+        defer { timeout.markCompleted() }
         while Date() < deadline {
             guard let message = try readMessage(deadline: deadline) else { break }
             if let responseId = jsonRpcId(message["id"]), responseId == id {
@@ -480,6 +569,7 @@ private final class CodexAppServerRPC {
                 guard let result = message["result"] as? [String: Any] else {
                     throw CodexAppServerError.invalidResponse("Codex app-server response \(id) did not include an object result.")
                 }
+                timeout.markCompleted()
                 return result
             }
             if try handleServerRequestIfNeeded(message) {
@@ -492,23 +582,21 @@ private final class CodexAppServerRPC {
     }
 
     func readNotifications(until predicate: ([String: Any]) -> Bool) throws -> Bool {
-        let deadline = Date().addingTimeInterval(Double(timeoutMs) / 1000)
-        let finished = LockedBool()
-        DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(timeoutMs)) { [connection] in
-            if !finished.get() {
-                connection.close()
-            }
-        }
-        defer { finished.set(true) }
+        let deadline = Date().addingTimeInterval(Double(turnTimeoutMs) / 1000)
+        let timeout = AppServerRequestTimeout { [connection] in connection.close() }
+        timeout.schedule(afterMs: turnTimeoutMs)
+        defer { timeout.markCompleted() }
         while Date() < deadline {
             guard let message = try readMessage(deadline: deadline) else { break }
             if try handleServerRequestIfNeeded(message) {
                 if predicate(message) {
+                    timeout.markCompleted()
                     return true
                 }
                 continue
             }
             if predicate(message) {
+                timeout.markCompleted()
                 return true
             }
         }
@@ -520,8 +608,7 @@ private final class CodexAppServerRPC {
             guard let line = try connection.readLine(deadline: deadline) else {
                 return nil
             }
-            guard let data = line.data(using: .utf8),
-                  let message = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            guard let message = parseJSONObjectLine(line) else {
                 continue
             }
             return message
@@ -543,46 +630,16 @@ private final class CodexAppServerRPC {
     }
 
     private func serverRequestResponse(method: String, requestId: Any, params: [String: Any]?) throws -> [String: Any] {
-        switch method {
-        case "item/commandExecution/requestApproval", "item/fileChange/requestApproval":
-            return ["result": ["decision": "decline"]]
-        case "execCommandApproval", "applyPatchApproval":
-            return ["result": ["decision": "denied"]]
-        case "item/tool/call":
+        switch AppServerMethod(rawValue: method) {
+        case .toolCall:
             return try dynamicToolCallResponse(params: params)
-        case "item/tool/requestUserInput":
+        case .toolRequestUserInput, .mcpElicitationRequest:
             if let interactiveCallbackResponder {
                 return try interactiveCallbackResponder(method, requestId, params)
             }
-            return unsupportedInteractiveCallbackResponse(
-                "Codex app-server requires interactive user input that the Messages bridge cannot answer. Ask the user to continue in Codex Desktop or send a new Messages reply with the requested choice."
-            )
-        case "mcpServer/elicitation/request":
-            if let interactiveCallbackResponder {
-                return try interactiveCallbackResponder(method, requestId, params)
-            }
-            return unsupportedInteractiveCallbackResponse(
-                "Codex app-server requires MCP elicitation that the Messages bridge cannot answer. Ask the user to continue in Codex Desktop or send a new Messages reply with the requested confirmation."
-            )
-        case "item/permissions/requestApproval":
-            return unsupportedInteractiveCallbackResponse(
-                "Codex app-server requested a permission profile change that the Messages bridge cannot safely grant. Ask the user to continue in Codex Desktop or send a new Messages reply with a narrower request."
-            )
-        case "account/chatgptAuthTokens/refresh":
-            return unsupportedInteractiveCallbackResponse(
-                "Codex app-server requested ChatGPT auth token refresh through a client API that the Messages bridge cannot provide."
-            )
-        case "attestation/generate":
-            return unsupportedInteractiveCallbackResponse(
-                "Codex app-server requested client attestation that the Messages bridge cannot provide."
-            )
+            return appServerAutomaticServerRequestResponse(method: method)
         default:
-            return [
-                "error": [
-                    "code": -32601,
-                    "message": "Unsupported app-server request: \(method)"
-                ]
-            ]
+            return appServerAutomaticServerRequestResponse(method: method)
         }
     }
 
@@ -613,6 +670,58 @@ private final class CodexAppServerRPC {
             return ["result": dynamicToolFailure("\(name) failed through app-server MCP forwarding: \(error)")]
         }
     }
+}
+
+/// Human-readable reason attached to automatic approval declines so the Codex side can
+/// explain why the bridge refused instead of failing silently.
+public let appServerApprovalDeclineReason = "Messages bridge runs with Codex approvals disabled; approval prompts are declined automatically."
+
+/// The bridge's automatic reply for server requests it answers without user interaction.
+/// `item/tool/call` and responder-backed interactive callbacks are handled separately by the
+/// RPC loop before falling through to this function.
+public func appServerAutomaticServerRequestResponse(method: String) -> [String: Any] {
+    guard let known = AppServerMethod(rawValue: method) else {
+        return unsupportedServerRequestResponse(method)
+    }
+    switch known {
+    case .commandExecutionRequestApproval, .fileChangeRequestApproval:
+        return ["result": ["decision": "decline", "reason": appServerApprovalDeclineReason]]
+    case .execCommandApproval, .applyPatchApproval:
+        return ["result": ["decision": "denied", "reason": appServerApprovalDeclineReason]]
+    case .toolRequestUserInput:
+        return unsupportedInteractiveCallbackResponse(
+            "Codex app-server request \(known.rawValue) requires interactive user input that the Messages bridge cannot answer. Ask the user to continue in Codex Desktop or send a new Messages reply with the requested choice."
+        )
+    case .mcpElicitationRequest:
+        return unsupportedInteractiveCallbackResponse(
+            "Codex app-server request \(known.rawValue) requires MCP elicitation that the Messages bridge cannot answer. Ask the user to continue in Codex Desktop or send a new Messages reply with the requested confirmation."
+        )
+    case .permissionsRequestApproval:
+        return unsupportedInteractiveCallbackResponse(
+            "Codex app-server request \(known.rawValue) requested a permission profile change that the Messages bridge cannot safely grant. Ask the user to continue in Codex Desktop or send a new Messages reply with a narrower request."
+        )
+    case .chatgptAuthTokensRefresh:
+        return unsupportedInteractiveCallbackResponse(
+            "Codex app-server requested ChatGPT auth token refresh through a client API that the Messages bridge cannot provide."
+        )
+    case .attestationGenerate:
+        return unsupportedInteractiveCallbackResponse(
+            "Codex app-server requested client attestation that the Messages bridge cannot provide."
+        )
+    case .toolCall, .threadStarted, .turnStarted, .agentMessageDelta, .itemCompleted,
+         .errorNotification, .turnCompleted, .threadStatusChanged,
+         .bridgeServerRequestResolved, .bridgeServerRequestUnsupported:
+        return unsupportedServerRequestResponse(method)
+    }
+}
+
+private func unsupportedServerRequestResponse(_ method: String) -> [String: Any] {
+    [
+        "error": [
+            "code": -32601,
+            "message": "Unsupported app-server request: \(method)"
+        ]
+    ]
 }
 
 private func unsupportedInteractiveCallbackResponse(_ message: String) -> [String: Any] {
@@ -709,7 +818,7 @@ private func serverRequestNotification(method: String, response: [String: Any]) 
     let succeeded = response["result"] != nil
     let detail = succeeded ? "Handled app-server request \(method)." : searchableText(response["error"] ?? response)
     return [
-        "method": succeeded ? "bridge/serverRequest/resolved" : "bridge/serverRequest/unsupported",
+        "method": succeeded ? AppServerMethod.bridgeServerRequestResolved.rawValue : AppServerMethod.bridgeServerRequestUnsupported.rawValue,
         "params": [
             "method": method,
             "status": succeeded ? "handled" : "failed",
@@ -718,7 +827,50 @@ private func serverRequestNotification(method: String, response: [String: Any]) 
     ]
 }
 
-private final class CodexAppServerTurnCollector: @unchecked Sendable {
+/// Bounded, insertion-ordered accumulation of `item/agentMessage/delta` text per item.
+/// The map is capped so a turn that streams deltas for many items (or never completes
+/// them) cannot grow memory without bound; the oldest in-flight item is evicted first.
+public struct AgentMessageDeltaBuffers: Sendable {
+    public let limit: Int
+    private var texts: [String: String] = [:]
+    private var order: [String] = []
+
+    public init(limit: Int = 16) {
+        self.limit = max(1, limit)
+    }
+
+    public mutating func appendDelta(_ delta: String, forItem itemId: String) {
+        if texts[itemId] == nil {
+            texts[itemId] = ""
+            order.append(itemId)
+            while order.count > limit {
+                let evicted = order.removeFirst()
+                texts.removeValue(forKey: evicted)
+            }
+        }
+        texts[itemId, default: ""] += delta
+    }
+
+    public func text(forItem itemId: String) -> String? {
+        texts[itemId]
+    }
+
+    public mutating func removeBuffer(forItem itemId: String) {
+        guard texts.removeValue(forKey: itemId) != nil else { return }
+        order.removeAll { $0 == itemId }
+    }
+
+    public mutating func removeAll() {
+        texts.removeAll()
+        order.removeAll()
+    }
+
+    /// Item ids currently buffered, oldest first.
+    public var itemIds: [String] { order }
+    public var isEmpty: Bool { order.isEmpty }
+}
+
+public final class CodexAppServerTurnCollector: @unchecked Sendable {
     private let lock = NSLock()
     private let onEvent: (@Sendable (CodexStreamEvent) -> Void)?
     private var threadId: String?
@@ -726,23 +878,30 @@ private final class CodexAppServerTurnCollector: @unchecked Sendable {
     private var finished = false
     private var errorText: String?
     private var finalText: String?
-    private var agentMessageBuffers: [String: String] = [:]
+    private var agentMessageBuffers = AgentMessageDeltaBuffers()
     private var sessionPath: String?
 
-    init(onEvent: (@Sendable (CodexStreamEvent) -> Void)?) {
+    public init(onEvent: (@Sendable (CodexStreamEvent) -> Void)?) {
         self.onEvent = onEvent
     }
 
-    var isFinished: Bool {
+    public var isFinished: Bool {
         lock.lock()
         defer { lock.unlock() }
         return finished
     }
 
-    var finalAnswer: String? {
+    public var finalAnswer: String? {
         lock.lock()
         defer { lock.unlock() }
         return finalText.map(cleanPlainText).flatMap { $0.isEmpty ? nil : $0 }
+    }
+
+    /// Item ids with buffered agent-message deltas, oldest first (exposed for tests).
+    public var bufferedAgentMessageItemIds: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return agentMessageBuffers.itemIds
     }
 
     var outputPath: String? {
@@ -777,14 +936,14 @@ private final class CodexAppServerTurnCollector: @unchecked Sendable {
         )
     }
 
-    func handleNotification(_ message: [String: Any]) {
+    public func handleNotification(_ message: [String: Any]) {
         guard let method = message["method"] as? String else { return }
         let params = message["params"] as? [String: Any] ?? [:]
         var events: [CodexStreamEvent] = []
 
         lock.lock()
-        switch method {
-        case "thread/started":
+        switch AppServerMethod(rawValue: method) {
+        case .threadStarted:
             if let thread = params["thread"] as? [String: Any] {
                 if let id = thread["id"] as? String {
                     threadId = id
@@ -794,43 +953,47 @@ private final class CodexAppServerTurnCollector: @unchecked Sendable {
                     sessionPath = path
                 }
             }
-        case "turn/started":
+        case .turnStarted:
             if let id = (params["turn"] as? [String: Any])?["id"] as? String ?? params["turnId"] as? String {
                 turnId = id
                 events.append(.turnStarted(id))
             }
-        case "item/agentMessage/delta":
+        case .agentMessageDelta:
             if let itemId = params["itemId"] as? String, let delta = params["delta"] as? String {
-                agentMessageBuffers[itemId, default: ""] += delta
+                agentMessageBuffers.appendDelta(delta, forItem: itemId)
             }
-        case "item/completed":
+        case .itemCompleted:
             if let item = params["item"] as? [String: Any] {
                 if appServerItemIndicatesFailure(item), let block = permissionBlock(in: searchableText(item)) {
                     events.append(.blocker(block))
                 }
                 if item["type"] as? String == "agentMessage" {
                     let phase = item["phase"] as? String ?? ""
-                    let text = textValue(in: item, keys: ["text", "message", "content"]) ?? ((item["id"] as? String).flatMap { agentMessageBuffers[$0] })
+                    let text = textValue(in: item, keys: ["text", "message", "content"]) ?? ((item["id"] as? String).flatMap { agentMessageBuffers.text(forItem: $0) })
                     if phase == "final_answer" || phase == "final" {
                         finalText = text
                     }
                 }
+                if let itemId = item["id"] as? String {
+                    agentMessageBuffers.removeBuffer(forItem: itemId)
+                }
             }
-        case "error":
+        case .errorNotification:
             errorText = cleanPlainText(searchableText(params["error"] ?? params))
-        case "turn/completed":
+        case .turnCompleted:
             if let turn = params["turn"] as? [String: Any],
                let error = turn["error"], !(error is NSNull) {
                 errorText = cleanPlainText(searchableText(error))
             }
+            agentMessageBuffers.removeAll()
             finished = true
-        case "thread/status/changed":
+        case .threadStatusChanged:
             if let status = params["status"] as? [String: Any],
                status["type"] as? String == "systemError",
                errorText == nil {
                 errorText = "Codex app-server reported a system error."
             }
-        case "bridge/serverRequest/unsupported":
+        case .bridgeServerRequestUnsupported:
             if let detail = params["detail"] as? String {
                 events.append(.blocker(detail))
                 errorText = detail
@@ -861,11 +1024,11 @@ private func appServerItemIndicatesFailure(_ item: [String: Any]) -> Bool {
     return false
 }
 
-private func appServerThreadStartParams(config: BridgeConfig, paths: RuntimePaths) -> [String: Any] {
+public func appServerThreadStartParams(config: BridgeConfig, paths: RuntimePaths) -> [String: Any] {
     var params: [String: Any] = [
         "cwd": config.codex.cwd,
-        "approvalPolicy": "never",
-        "sandbox": "danger-full-access",
+        "approvalPolicy": config.codex.effectiveApprovalPolicy,
+        "sandbox": config.codex.effectiveSandboxPolicy,
         "ephemeral": false,
         "sessionStartSource": "clear",
         "threadSource": "user"
@@ -876,12 +1039,12 @@ private func appServerThreadStartParams(config: BridgeConfig, paths: RuntimePath
     return params
 }
 
-private func appServerThreadResumeParams(config: BridgeConfig, paths: RuntimePaths, threadId: String) -> [String: Any] {
+public func appServerThreadResumeParams(config: BridgeConfig, paths: RuntimePaths, threadId: String) -> [String: Any] {
     var params: [String: Any] = [
         "threadId": threadId,
         "cwd": config.codex.cwd,
-        "approvalPolicy": "never",
-        "sandbox": "danger-full-access"
+        "approvalPolicy": config.codex.effectiveApprovalPolicy,
+        "sandbox": config.codex.effectiveSandboxPolicy
     ]
     if let instructions = bridgeDeveloperInstructions(config: config, paths: paths) {
         params["developerInstructions"] = instructions
@@ -896,18 +1059,24 @@ private func appServerThreadNameParams(threadId: String, name: String) -> [Strin
     ]
 }
 
-private func appServerTurnStartParams(config: BridgeConfig, request: PromptRequest, threadId: String) -> [String: Any] {
+public func appServerTurnStartParams(config: BridgeConfig, request: PromptRequest, threadId: String) -> [String: Any] {
     [
         "threadId": threadId,
         "input": appServerInputItems(from: request),
         "cwd": config.codex.cwd,
-        "approvalPolicy": "never",
-        "sandboxPolicy": appServerSandboxPolicy(for: request)
+        "approvalPolicy": config.codex.effectiveApprovalPolicy,
+        "sandboxPolicy": ["type": appServerSandboxPolicyType(config.codex.effectiveSandboxPolicy)]
     ]
 }
 
-private func appServerSandboxPolicy(for _: PromptRequest) -> [String: Any] {
-    return ["type": "dangerFullAccess"]
+/// Maps the kebab-case config sandbox policy to the camelCase `turn/start` payload casing
+/// (`danger-full-access` → `dangerFullAccess`, `workspace-write` → `workspaceWrite`,
+/// `read-only` → `readOnly`).
+public func appServerSandboxPolicyType(_ policy: String) -> String {
+    let parts = policy.split(separator: "-")
+    guard let first = parts.first else { return policy }
+    let tail = parts.dropFirst().map { $0.prefix(1).uppercased() + $0.dropFirst() }
+    return ([String(first)] + tail).joined()
 }
 
 private func appServerInputItems(from request: PromptRequest) -> [[String: Any]] {
@@ -1008,6 +1177,9 @@ private final class ProcessCodexAppServerConnection: CodexAppServerConnection, @
     private let stdout = Pipe()
     private let stderr = Pipe()
     private let diagnosticsBuffer = LockedDataBuffer()
+    private let closedFlag = LockedBool()
+    private var lineBuffer = LineChunkBuffer()
+    private var pendingLines: [String] = []
 
     init(command: String) {
         self.command = command
@@ -1053,26 +1225,56 @@ private final class ProcessCodexAppServerConnection: CodexAppServerConnection, @
     }
 
     func readLine(deadline: Date) throws -> String? {
-        var data = Data()
+        if !pendingLines.isEmpty {
+            return pendingLines.removeFirst()
+        }
         while Date() < deadline {
-            let chunk = stdout.fileHandleForReading.readData(ofLength: 1)
+            let chunk = stdout.fileHandleForReading.availableData
             if chunk.isEmpty {
-                return data.isEmpty ? nil : String(data: data, encoding: .utf8)
+                return lineBuffer.flush()
             }
-            if chunk == Data("\n".utf8) {
-                return String(data: data, encoding: .utf8)
+            pendingLines.append(contentsOf: lineBuffer.append(chunk))
+            if !pendingLines.isEmpty {
+                return pendingLines.removeFirst()
             }
-            data.append(chunk)
         }
         return nil
     }
 
     func close() {
+        guard closedFlag.setFirstTime() else { return }
         stderr.fileHandleForReading.readabilityHandler = nil
         if process.isRunning {
             terminateProcessTree(rootPid: process.processIdentifier)
         }
         try? stdin.fileHandleForWriting.close()
+    }
+}
+
+/// Incremental splitter for newline-delimited pipe output. Chunks accumulate in an internal
+/// buffer; `append` emits every completed line (without its trailing `\n`) and keeps the
+/// partial remainder for the next chunk. `flush` drains the trailing partial line at EOF.
+public struct LineChunkBuffer: Sendable {
+    private var buffer = Data()
+
+    public init() {}
+
+    public mutating func append(_ chunk: Data) -> [String] {
+        guard !chunk.isEmpty else { return [] }
+        buffer.append(chunk)
+        var lines: [String] = []
+        while let newlineIndex = buffer.firstIndex(of: 0x0A) {
+            lines.append(String(decoding: buffer[buffer.startIndex..<newlineIndex], as: UTF8.self))
+            buffer.removeSubrange(buffer.startIndex...newlineIndex)
+        }
+        return lines
+    }
+
+    public mutating func flush() -> String? {
+        guard !buffer.isEmpty else { return nil }
+        let line = String(decoding: buffer, as: UTF8.self)
+        buffer.removeAll()
+        return line
     }
 }
 
@@ -1107,6 +1309,15 @@ private final class LockedBool: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return value
+    }
+
+    /// Sets the flag and reports whether this call was the one that flipped it.
+    func setFirstTime() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !value else { return false }
+        value = true
+        return true
     }
 }
 

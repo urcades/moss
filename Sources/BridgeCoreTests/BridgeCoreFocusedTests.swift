@@ -154,6 +154,7 @@ struct BridgeCoreFocusedTests {
         try await testOrdinaryTextDuringActiveJobQueuesNextBatchWhileCodexStatusCutsThrough()
         // Workstream test suites live in sibling files; register their entry calls below.
         try runSharedFoundationsTests()
+        try await runAppServerRobustnessTests()
         print("BridgeCoreTests passed.")
     }
 
