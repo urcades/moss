@@ -162,6 +162,7 @@ struct BridgeCoreFocusedTests {
         try runArgParserTests()
         try runActiveJobStatusTests()
         try runThreadRegistryTests()
+        try await runAggregatorServiceTests()
         print("BridgeCoreTests passed.")
     }
 
@@ -5129,7 +5130,7 @@ private func parseStreamPublishResultForTest(_ json: String) throws -> StreamPub
     )
 }
 
-private func testPaths() -> RuntimePaths {
+func testPaths() -> RuntimePaths {
     let root = URL(fileURLWithPath: NSTemporaryDirectory())
         .appendingPathComponent("MessagesCodexBridgeTests")
         .appendingPathComponent(UUID().uuidString)
@@ -5147,7 +5148,7 @@ private func testPaths() -> RuntimePaths {
     )
 }
 
-private func makeSmokeMessagesDb(paths: RuntimePaths) throws -> URL {
+func makeSmokeMessagesDb(paths: RuntimePaths) throws -> URL {
     try FileManager.default.createDirectory(at: paths.tmpDir, withIntermediateDirectories: true)
     let db = paths.tmpDir.appendingPathComponent("chat.db")
     try runSQLite(db, """
@@ -5161,7 +5162,10 @@ private func makeSmokeMessagesDb(paths: RuntimePaths) throws -> URL {
       date_delivered INTEGER,
       date INTEGER,
       service TEXT,
-      handle_id INTEGER
+      handle_id INTEGER,
+      thread_originator_guid TEXT,
+      associated_message_guid TEXT,
+      associated_message_type INTEGER
     );
     CREATE TABLE handle (
       ROWID INTEGER PRIMARY KEY,
@@ -5274,7 +5278,7 @@ private func writeAutomationToml(id: String, name: String, status: String, paths
     try Data(toml.utf8).write(to: dir.appendingPathComponent("automation.toml"))
 }
 
-private func runSQLite(_ db: URL, _ sql: String) throws {
+func runSQLite(_ db: URL, _ sql: String) throws {
     let process = Process()
     process.executableURL = URL(fileURLWithPath: "/usr/bin/sqlite3")
     process.arguments = [db.path, sql]

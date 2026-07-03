@@ -135,3 +135,12 @@ public func threadKeySlug(from preview: String, existingKeys: some Collection<St
     while taken.contains("\(slug)-\(counter)") { counter += 1 }
     return "\(slug)-\(counter)"
 }
+
+/// Messages stores tapback targets as "p:<part>/<guid>"; strip the part prefix.
+public func normalizedAssociatedMessageGuid(_ raw: String?) -> String? {
+    guard let raw, !raw.isEmpty else { return nil }
+    if let slash = raw.firstIndex(of: "/"), raw.hasPrefix("p:") {
+        return String(raw[raw.index(after: slash)...])
+    }
+    return raw
+}

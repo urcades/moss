@@ -198,6 +198,10 @@ public final class BridgeService: @unchecked Sendable {
     }
 
     private func processIncoming(config: BridgeConfig, message: MessageItem) {
+        if message.associatedMessageType != nil {
+            logBridgeServiceWarning("Ignoring tapback/associated message \(message.guid) (Phase 2 will route these).")
+            return
+        }
         if shouldRouteToPendingInteractiveCallback(message) {
             jobQueue.enqueueInteractiveCallbackReply(message)
             return

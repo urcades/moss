@@ -68,7 +68,10 @@ public final class SQLiteMessageSource: MessageSource {
           a.filename AS filename,
           a.mime_type AS mimeType,
           a.uti AS uti,
-          a.transfer_name AS transferName
+          a.transfer_name AS transferName,
+          m.thread_originator_guid AS threadOriginatorGuid,
+          m.associated_message_guid AS associatedMessageGuid,
+          m.associated_message_type AS associatedMessageType
         FROM message m
         LEFT JOIN handle h ON h.ROWID = m.handle_id
         LEFT JOIN message_attachment_join maj ON maj.message_id = m.ROWID
@@ -112,7 +115,10 @@ public final class SQLiteMessageSource: MessageSource {
                     handleId: row.string("handleId") ?? "",
                     service: row.string("service") ?? "iMessage",
                     receivedAt: appleTimestampToISO(row.string("rawDate")),
-                    attachments: []
+                    attachments: [],
+                    threadOriginatorGuid: row.string("threadOriginatorGuid"),
+                    associatedMessageGuid: row.string("associatedMessageGuid"),
+                    associatedMessageType: row.int64("associatedMessageType").flatMap { $0 == 0 ? nil : Int($0) }
                 )
                 messages.append(message)
                 indexByRowId[rowId] = messages.count - 1
@@ -122,7 +128,7 @@ public final class SQLiteMessageSource: MessageSource {
                 messages[messageIndex].attachments.append(attachment)
             }
         }
-        return messages.filter { !$0.text.isEmpty || !$0.attachments.isEmpty }
+        return messages.filter { !$0.text.isEmpty || !$0.attachments.isEmpty || $0.associatedMessageType != nil }
     }
 
     private func attachment(from row: SQLiteRow) -> AttachmentRef? {

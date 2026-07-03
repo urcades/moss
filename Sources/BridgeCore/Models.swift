@@ -411,8 +411,22 @@ public struct MessageItem: Codable, Equatable, Sendable {
     public var service: String
     public var receivedAt: String?
     public var attachments: [AttachmentRef]
+    public var threadOriginatorGuid: String?
+    public var associatedMessageGuid: String?
+    public var associatedMessageType: Int?
 
-    public init(rowId: Int64, guid: String, text: String, handleId: String, service: String, receivedAt: String?, attachments: [AttachmentRef]) {
+    public init(
+        rowId: Int64,
+        guid: String,
+        text: String,
+        handleId: String,
+        service: String,
+        receivedAt: String?,
+        attachments: [AttachmentRef],
+        threadOriginatorGuid: String? = nil,
+        associatedMessageGuid: String? = nil,
+        associatedMessageType: Int? = nil
+    ) {
         self.rowId = rowId
         self.guid = guid
         self.text = text
@@ -420,6 +434,9 @@ public struct MessageItem: Codable, Equatable, Sendable {
         self.service = service
         self.receivedAt = receivedAt
         self.attachments = attachments
+        self.threadOriginatorGuid = threadOriginatorGuid
+        self.associatedMessageGuid = associatedMessageGuid
+        self.associatedMessageType = associatedMessageType
     }
 }
 
