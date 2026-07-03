@@ -134,7 +134,10 @@ public func buildMissedMessageReplayPlan(
     missedMessages: [MessageItem],
     maxMissedRows: Int
 ) -> MissedMessageReplayPlan {
-    let boundedMissed = Array(missedMessages.prefix(max(0, maxMissedRows)))
+    // Tapback/associated rows are never prompt material; the live pipeline
+    // skips them in processIncoming and replay must match.
+    let promptMessages = missedMessages.filter { $0.associatedMessageType == nil }
+    let boundedMissed = Array(promptMessages.prefix(max(0, maxMissedRows)))
     var seen = Set<String>()
     var replayItems: [MessageItem] = []
     for item in (recoverableBatch?.items ?? []) + boundedMissed {

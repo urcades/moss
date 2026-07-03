@@ -10,6 +10,12 @@
 
 **Spec:** `docs/superpowers/specs/2026-07-03-aggregator-dispatcher-design.md` (Phase 1 scope). Deliberate Phase 1 deviations from the spec's illustrative struct: `pendingInteractiveCallback` stays a global `BridgeState` field (it only gains per-thread function in Phase 2); tapback columns are read and skipped (they gain meaning in Phase 2).
 
+**Phase 2 carry-over note (from Task 5 review):** the tapback skip in
+`processIncoming` logs at WARNING level via `logBridgeServiceWarning` — every
+routine ❤️/👍 from a trusted sender writes a WARNING line. When Phase 2
+replaces the skip with real tapback routing, drop the log or add an info-level
+helper; don't ship the WARNING noise long-term.
+
 **Conventions for every task:**
 - New tests live in a new file `Sources/BridgeCoreTests/TestsThreadRegistry.swift` (Tasks 1–4) and `Sources/BridgeCoreTests/TestsAggregatorService.swift` (Tasks 5–11), registered in `BridgeCoreFocusedTests.main()`.
 - Run a single suite with `swift run BridgeCoreTests`; expect `ALL TESTS PASSED` (the runner throws on first failure).
