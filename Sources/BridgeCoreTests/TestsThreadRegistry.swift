@@ -13,6 +13,9 @@ func testThreadKeySlugGeneration() throws {
     try expect(threadKeySlug(from: "Fix the blog header!", existingKeys: ["fix-the-blog-header"]) == "fix-the-blog-header-2", "collision appends counter")
     try expect(threadKeySlug(from: "", existingKeys: []) == "task", "empty preview falls back to task")
     try expect(threadKeySlug(from: String(repeating: "long ", count: 30), existingKeys: []).count <= 32, "slug capped at 32 chars")
+    try expect(threadKeySlug(from: "Desktop", existingKeys: []) == "desktop-2", "reserved keys get suffixed")
+    let longWord = String(repeating: "a", count: 40)
+    try expect(threadKeySlug(from: longWord, existingKeys: []) == String(repeating: "a", count: 32), "over-cap single word keeps its prefix, not the task fallback")
 }
 
 func testBridgeThreadStatusTypedView() throws {
@@ -20,6 +23,8 @@ func testBridgeThreadStatusTypedView() throws {
     thread.status = ThreadStatus.running.rawValue
     try expect(thread.threadStatus == .running, "typed view reads raw status")
     try expect(BridgeThread.forTesting(key: "x").threadStatus == .idle, "default status is idle")
+    thread.status = "someFutureStatus"
+    try expect(thread.threadStatus == .idle, "unknown raw status falls back to idle")
 }
 
 func testThreadLivenessAndExpiry() throws {
