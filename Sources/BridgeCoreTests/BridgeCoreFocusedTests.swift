@@ -155,6 +155,7 @@ struct BridgeCoreFocusedTests {
         // Workstream test suites live in sibling files; register their entry calls below.
         try runSharedFoundationsTests()
         try await runAppServerRobustnessTests()
+        try await runBridgeServiceLifecycleTests()
         print("BridgeCoreTests passed.")
     }
 

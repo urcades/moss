@@ -3,21 +3,21 @@ import Foundation
 public typealias BridgeDefaultCodexFactory = (_ config: BridgeConfig, _ interactiveCallbackResponder: CodexInteractiveCallbackResponder?) -> any CodexBackend
 
 public final class BridgeService: @unchecked Sendable {
-    private let paths: RuntimePaths
-    private let stores: RuntimeStores
+    let paths: RuntimePaths
+    let stores: RuntimeStores
     private let makeSource: (BridgeConfig) -> MessageSource
-    private let makeReplySink: (BridgeConfig) -> ReplySink
-    private let makeCodex: (BridgeConfig) -> any CodexBackend
-    private let makeDefaultCodex: BridgeDefaultCodexFactory
+    let makeReplySink: (BridgeConfig) -> ReplySink
+    let makeCodex: (BridgeConfig) -> any CodexBackend
+    let makeDefaultCodex: BridgeDefaultCodexFactory
     private let streamPublisher: StreamPublisherRunner
     private let resolveStreamPublisherNPM: StreamPublishNPMResolver
-    private let useDefaultCodexBackend: Bool
-    private let now: () -> Date
+    let useDefaultCodexBackend: Bool
+    let now: () -> Date
     private let stateBox: BridgeStateBox
     private var stopped = false
     private let jobQueue = BridgeJobQueue()
     private var activeCodexTask: Task<Void, Never>?
-    private var state: BridgeState {
+    var state: BridgeState {
         get { stateBox.snapshot() }
         set { stateBox.replace(newValue) }
     }
@@ -64,6 +64,9 @@ public final class BridgeService: @unchecked Sendable {
         var config = try stores.config.ensureExists()
         migrateTrustedSenders(&config)
         try stores.config.save(config)
+        if shouldWarnEmptyTrustedSenders(config: config) {
+            logBridgeServiceWarning(emptyTrustedSendersWarningText)
+        }
         state = try stores.state.load()
         recoverActiveJobOnStartup()
         try validateConfig(config)
@@ -76,10 +79,22 @@ public final class BridgeService: @unchecked Sendable {
 
     public func runForever() async throws {
         try await initialize()
+        var idleTicks = 0
+        var currentIntervalMs = 0
         while !stopped {
-            try await tick()
+            let didMeaningfulWork = try await tick()
             let config = try stores.config.load()
-            try await Task.sleep(nanoseconds: UInt64(config.pollIntervalMs) * 1_000_000)
+            idleTicks = didMeaningfulWork ? 0 : idleTicks + 1
+            if currentIntervalMs <= 0 {
+                currentIntervalMs = config.pollIntervalMs
+            }
+            currentIntervalMs = nextPollIntervalMs(
+                currentMs: currentIntervalMs,
+                idleTicks: idleTicks,
+                config: config,
+                hasPendingWork: didMeaningfulWork
+            )
+            try await Task.sleep(nanoseconds: UInt64(currentIntervalMs) * 1_000_000)
         }
     }
 
@@ -87,11 +102,26 @@ public final class BridgeService: @unchecked Sendable {
         stopped = true
     }
 
-    public func tick() async throws {
+    @discardableResult
+    public func tick() async throws -> Bool {
         let config = try stores.config.load()
+        try await expireAndRecover(config: config)
+        let fetchedMessages = try await processInboundMessages(config: config)
+        try await syncPendingBatch(config: config)
+        let ranQueuedJobs = try await drainQueue()
+        await forwardAutomationCompletions(config: config)
+        try pruneExpiredStreamPublishLedger()
+        try saveStateSnapshot()
+        return fetchedMessages || ranQueuedJobs || hasPendingTickWork(stateBox.snapshot())
+    }
+
+    private func expireAndRecover(config: BridgeConfig) async throws {
         try await expirePendingInteractiveCallbackIfNeeded(config: config)
         try await expirePendingStreamPublishMediaIfNeeded(config: config)
         try await recoverDetachedActiveJobIfNeeded(config: config)
+    }
+
+    private func processInboundMessages(config: BridgeConfig) async throws -> Bool {
         let messages = try await makeSource(config).fetchNewMessages(afterRowId: state.lastProcessedRowId)
         for message in messages {
             if isStreamPublishWaitingForMediaText(message.text) {
@@ -120,8 +150,10 @@ public final class BridgeService: @unchecked Sendable {
             recordInboundMediaRefs(message)
             processIncoming(config: config, message: message)
         }
-        try await syncPendingBatch(config: config)
-        try await drainQueue()
+        return !messages.isEmpty
+    }
+
+    private func forwardAutomationCompletions(config: BridgeConfig) async {
         _ = try? await forwardCompletedAutomationRunsOnce(
             paths: paths,
             stores: stores,
@@ -129,7 +161,40 @@ public final class BridgeService: @unchecked Sendable {
             now: now(),
             maximumFilesToRead: 50
         )
-        try saveStateSnapshot()
+    }
+
+    private func pruneExpiredStreamPublishLedger() throws {
+        let nowDate = now()
+        try mutateStateAndSave { state in
+            guard let ledger = state.streamPublishLedger, !ledger.isEmpty else { return }
+            let pruned = prunedStreamPublishLedger(ledger, now: nowDate)
+            guard pruned.count != ledger.count else { return }
+            state.streamPublishLedger = pruned
+        }
+    }
+
+    private func hasPendingTickWork(_ state: BridgeState) -> Bool {
+        if state.pendingBatch != nil { return true }
+        if state.activeJob != nil { return true }
+        if state.pendingInteractiveCallback?.status == "pending" { return true }
+        if let ledger = state.streamPublishLedger,
+           ledger.values.contains(where: { !streamPublishStatusIsTerminal($0.status) }) {
+            return true
+        }
+        return false
+    }
+
+    private func logBridgeServiceWarning(_ message: String) {
+        let line = "\(DateCodec.iso(now())) WARNING \(message)\n"
+        let url = paths.logsDir.appendingPathComponent("swift-helper.log")
+        guard let data = line.data(using: .utf8) else { return }
+        if FileManager.default.fileExists(atPath: url.path), let handle = try? FileHandle(forWritingTo: url) {
+            _ = try? handle.seekToEnd()
+            try? handle.write(contentsOf: data)
+            try? handle.close()
+        } else {
+            try? data.write(to: url)
+        }
     }
 
     private func processIncoming(config: BridgeConfig, message: MessageItem) {
@@ -200,8 +265,11 @@ public final class BridgeService: @unchecked Sendable {
         }
     }
 
-    private func drainQueue() async throws {
+    @discardableResult
+    private func drainQueue() async throws -> Bool {
+        var ranQueuedJob = false
         while let job = jobQueue.dequeueNext(hasActiveJob: state.activeJob != nil) {
+            ranQueuedJob = true
             switch job {
             case .localCommand(let command, let message):
                 try await handleLocalCommand(command, message: message)
@@ -217,6 +285,7 @@ public final class BridgeService: @unchecked Sendable {
                 }
             }
         }
+        return ranQueuedJob
     }
 
     private func shouldRouteToPendingInteractiveCallback(_ message: MessageItem) -> Bool {
@@ -688,7 +757,7 @@ public final class BridgeService: @unchecked Sendable {
     }
 
     @discardableResult
-    private func mutateStateAndSave<T>(_ update: (inout BridgeState) throws -> T) throws -> T {
+    func mutateStateAndSave<T>(_ update: (inout BridgeState) throws -> T) throws -> T {
         var result: Result<T, Error>?
         let snapshot = stateBox.mutate { state -> BridgeState in
             do {
@@ -706,70 +775,17 @@ public final class BridgeService: @unchecked Sendable {
         let normalized = command.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         switch normalized {
         case "/codex status", "/codex status verbose":
-            let snapshot = await cachedCodexCapabilitiesBestEffort(command: config.codex.command, paths: paths, ttlMs: Int.max, refreshTimeoutMs: 5_000)
-            let trustedGateSummary: String
-            do {
-                let evidence = try await trustedGateEvidence(config: config, recipient: recipient, service: service)
-                trustedGateSummary = trustedGateSummaryText(evidence)
-            } catch {
-                trustedGateSummary = "unavailable: \(error)"
-            }
-            if normalized == "/codex status" {
-                return codexStatusSummaryText(capabilitySnapshot: snapshot, trustedGateSummary: trustedGateSummary)
-            }
-            return codexStatusText(capabilitySnapshot: snapshot, trustedGateSummary: trustedGateSummary)
+            return await codexStatusCommandText(verbose: normalized == "/codex status verbose", config: config, recipient: recipient, service: service)
         case "/codex open":
-            guard let threadId = state.codexSession.sessionId, !threadId.isEmpty else {
-                return "There is no active Codex thread to open yet."
-            }
-            do {
-                try await openCodexThread(threadId)
-                return "Opened Codex thread \(threadId)."
-            } catch {
-                return "I found Codex thread \(threadId), but could not open it in Codex.app: \(error)"
-            }
+            return await codexOpenCommandText()
         case "/codex history":
-            guard let threadId = state.codexSession.sessionId, !threadId.isEmpty else {
-                return "There is no active Codex thread history yet."
-            }
-            do {
-                return try await readCodexThreadHistory(command: config.codex.command, threadId: threadId)
-            } catch let error as CodexAppServerError {
-                return "I could not read Codex thread history: \(error.description)"
-            } catch {
-                return "I could not read Codex thread history: \(error)"
-            }
+            return await codexHistoryCommandText(config: config)
         case "/codex automations":
             return codexAutomationRoutesText()
         case "/codex gates":
-            let trustedGateSummary: String
-            do {
-                let evidence = try await trustedGateEvidence(config: config, recipient: recipient, service: service)
-                trustedGateSummary = trustedGateSummaryText(evidence)
-            } catch {
-                trustedGateSummary = "unavailable: \(error)"
-            }
-            return bridgeGateMessagesChecklistText(context: BridgeGateChecklistContext(
-                allowedSender: config.allowedSender,
-                service: service,
-                hasActiveJob: state.activeJob != nil,
-                hasPendingInteractiveCallback: state.pendingInteractiveCallback != nil,
-                hasRecentInboundImage: hasUsableRecentMedia(direction: "inbound", recipient: recipient, service: service),
-                hasRecentOutboundImage: hasUsableRecentMedia(direction: "outbound", recipient: recipient, service: service),
-                activeBridgeSmokeAutomations: activeBridgeSmokeAutomations(in: paths.codexAutomationsDir),
-                liveSmokeResults: state.liveSmokeResults ?? []
-            ), trustedGateSummary: trustedGateSummary)
+            return await codexGatesCommandText(verbose: false, config: config, recipient: recipient, service: service)
         case "/codex gates verbose":
-            return bridgeGateChecklistText(context: BridgeGateChecklistContext(
-                allowedSender: config.allowedSender,
-                service: service,
-                hasActiveJob: state.activeJob != nil,
-                hasPendingInteractiveCallback: state.pendingInteractiveCallback != nil,
-                hasRecentInboundImage: hasUsableRecentMedia(direction: "inbound", recipient: recipient, service: service),
-                hasRecentOutboundImage: hasUsableRecentMedia(direction: "outbound", recipient: recipient, service: service),
-                activeBridgeSmokeAutomations: activeBridgeSmokeAutomations(in: paths.codexAutomationsDir),
-                liveSmokeResults: state.liveSmokeResults ?? []
-            ))
+            return await codexGatesCommandText(verbose: true, config: config, recipient: recipient, service: service)
         case "/codex trusted-gates":
             let evidence = try await trustedGateEvidence(config: config, recipient: recipient, service: service)
             return formatTrustedGateEvidence(evidence)
@@ -780,466 +796,70 @@ public final class BridgeService: @unchecked Sendable {
         }
     }
 
-    private func runCodexSmokeCommand(_ command: String, message: MessageItem, config: BridgeConfig) async throws {
-        let sink = makeReplySink(config)
-        let subcommand = codexSmokeSubcommand(command)
-        let marker = "CODEX_BRIDGE_SMOKE_\(subcommand.uppercased())_\(UUID().uuidString)"
-        let summary: String
-        switch subcommand {
-        case "text":
-            do {
-                try await sendReplyRecording(sink, recipient: message.handleId, service: message.service, text: marker)
-                summary = """
-                Smoke text passed: \(marker)
-                Evidence: \(lastOutboundSendStatusText())
-                """
-            } catch {
-                summary = """
-                Smoke text failed: \(marker)
-                Error: \(error)
-                Evidence: \(lastOutboundSendStatusText())
-                """
-            }
-        case "attachment":
-            do {
-                try FileManager.default.createDirectory(at: paths.tmpDir, withIntermediateDirectories: true)
-                let attachment = paths.tmpDir.appendingPathComponent("codex-bridge-smoke-\(marker).png")
-                try bridgeSmokePNGData().write(to: attachment)
-                try await sendAttachmentRecording(sink, recipient: message.handleId, service: message.service, filePath: attachment.path)
-                summary = """
-                Smoke attachment passed: \(marker)
-                Attachment: \(attachment.path)
-                Evidence: \(lastOutboundSendStatusText())
-                """
-            } catch {
-                summary = """
-                Smoke attachment failed: \(marker)
-                Error: \(error)
-                Evidence: \(lastOutboundSendStatusText())
-                """
-            }
-        case "bridge-attach":
-            do {
-                try FileManager.default.createDirectory(at: paths.tmpDir, withIntermediateDirectories: true)
-                let attachment = paths.tmpDir.appendingPathComponent("codex-bridge-smoke-\(marker).png")
-                try bridgeSmokePNGData().write(to: attachment)
-                try await sendOutgoingReply(
-                    "\(marker) generated image ready.\nBRIDGE_ATTACH: \(attachment.path)",
-                    replySink: sink,
-                    recipient: message.handleId,
-                    service: message.service,
-                    config: config,
-                    request: PromptRequest(promptText: command, attachments: [])
-                )
-                summary = """
-                Smoke bridge-attach passed: \(marker)
-                Attachment: \(attachment.path)
-                Evidence: \(lastOutboundSendStatusText())
-                """
-            } catch {
-                summary = """
-                Smoke bridge-attach failed: \(marker)
-                Error: \(error)
-                Evidence: \(lastOutboundSendStatusText())
-                """
-            }
-        case "generated-image":
-            do {
-                summary = try await startGeneratedImageSmoke(marker: marker, message: message)
-            } catch {
-                summary = """
-                Smoke generated-image failed: \(marker)
-                Error: \(error)
-                Evidence: \(lastOutboundSendStatusText())
-                """
-            }
-        case "edit-image-check":
-            do {
-                summary = try await startEditImageCheckSmoke(marker: marker, message: message, config: config, sink: sink)
-            } catch {
-                summary = """
-                Smoke edit-image-check failed: \(marker)
-                Error: \(error)
-                Evidence: \(lastOutboundSendStatusText())
-                """
-            }
-        case "automation":
-            do {
-                let result = try createCodexAutomationSmoke(
-                    recipient: message.handleId,
-                    service: message.service,
-                    config: config,
-                    paths: paths,
-                    stores: stores,
-                    marker: marker
-                )
-                state = try stores.state.load()
-                summary = """
-                Smoke automation passed: \(result.marker)
-                Automation id: \(result.automation.id)
-                Automation file: \(result.automation.path)
-                Route: \(result.route.recipient) via \(result.route.service)
-                """
-            } catch {
-                summary = """
-                Smoke automation failed: \(marker)
-                Error: \(error)
-                """
-            }
-        case "callback":
-            do {
-                summary = try await startBridgeCallbackSmoke(marker: marker, message: message, config: config)
-            } catch {
-                summary = """
-                Smoke callback failed: \(marker)
-                Error: \(error)
-                """
-            }
-        case "app-server-callback":
-            do {
-                summary = try await startAppServerCallbackSmoke(marker: marker, message: message, elicitation: false)
-            } catch {
-                summary = """
-                Smoke app-server-callback failed: \(marker)
-                Error: \(error)
-                """
-            }
-        case "mcp-elicitation-callback":
-            do {
-                summary = try await startAppServerCallbackSmoke(marker: marker, message: message, elicitation: true)
-            } catch {
-                summary = """
-                Smoke mcp-elicitation-callback failed: \(marker)
-                Error: \(error)
-                """
-            }
-        case "app-server":
-            if state.activeJob != nil {
-                summary = "Smoke app-server skipped: a Codex job is already active. Send /codex status or /cancel first."
-            } else {
-                var smokeConfig = config
-                smokeConfig.timeoutMs = min(config.timeoutMs, 60_000)
-                let request = PromptRequest(promptText: bridgeAppServerSmokePrompt(marker: marker), attachments: [])
-                summary = await runBridgeAppServerSmoke(label: "app-server", marker: marker, request: request, config: smokeConfig, requireSuccessToken: true)
-            }
-        case "inbound-image-check":
-            var refs = state.recentMediaRefs ?? []
-            if (try? buildInboundImageSmokeRequest(recipient: message.handleId, service: message.service, recentMediaRefs: refs)) == nil,
-               let recovered = try? await latestTrustedInboundImageMediaRef(config: config, recipient: message.handleId, service: message.service) {
-                refs.append(recovered)
-                state.recentMediaRefs = Array(refs.suffix(30))
-                try stores.state.save(state)
-            }
-            do {
-                let smoke = try buildInboundImageSmokeRequest(
-                    recipient: message.handleId,
-                    service: message.service,
-                    recentMediaRefs: refs,
-                    marker: marker
-                )
-                summary = await runBridgeAppServerSmoke(
-                    label: "inbound-image-check",
-                    marker: smoke.marker,
-                    request: smoke.request,
-                    config: config,
-                    requireSuccessToken: true
-                )
-            } catch {
-                summary = """
-                Smoke inbound-image-check failed: \(marker)
-                Error: \(error)
-                """
-            }
-        case "outbound-image-check":
-            if state.activeJob != nil {
-                summary = "Smoke outbound-image-check skipped: a Codex job is already active. Send /codex status or /cancel first."
-            } else {
-                do {
-                    try FileManager.default.createDirectory(at: paths.tmpDir, withIntermediateDirectories: true)
-                    let attachment = paths.tmpDir.appendingPathComponent("codex-bridge-smoke-\(marker).png")
-                    try bridgeSmokePNGData().write(to: attachment)
-                    try await sendAttachmentRecording(sink, recipient: message.handleId, service: message.service, filePath: attachment.path)
-                    let smoke = try buildOutboundImageSmokeRequest(
-                        recipient: message.handleId,
-                        service: message.service,
-                        recentMediaRefs: state.recentMediaRefs ?? [],
-                        marker: marker
-                    )
-                    let appServerSummary = await runBridgeAppServerSmoke(
-                        label: "outbound-image-check",
-                        marker: smoke.marker,
-                        request: smoke.request,
-                        config: config,
-                        requireSuccessToken: true
-                    )
-                    summary = """
-                    Smoke outbound-image-check delivery: \(marker)
-                    Attachment: \(attachment.path)
-                    Evidence: \(lastOutboundSendStatusText())
-                    \(appServerSummary)
-                    """
-                } catch {
-                    summary = """
-                    Smoke outbound-image-check failed: \(marker)
-                    Error: \(error)
-                    Evidence: \(lastOutboundSendStatusText())
-                    """
-                }
-            }
-        case "chrome", "browser", "computer-use":
-            if state.activeJob != nil {
-                summary = "Smoke \(subcommand) skipped: a Codex job is already active. Send /codex status or /cancel first."
-            } else {
-                var smokeConfig = config
-                smokeConfig.timeoutMs = min(config.timeoutMs, 60_000)
-                let request = PromptRequest(promptText: bridgeCapabilitySmokePrompt(capability: subcommand, marker: marker), attachments: [])
-                summary = await runBridgeAppServerSmoke(label: subcommand, marker: marker, request: request, config: smokeConfig)
-            }
-        default:
-            summary = "Use /codex smoke text, attachment, bridge-attach, generated-image, edit-image-check, automation, callback, app-server-callback, mcp-elicitation-callback, app-server, inbound-image-check, outbound-image-check, chrome, browser, or computer-use."
+    private func codexStatusCommandText(verbose: Bool, config: BridgeConfig, recipient: String, service: String) async -> String {
+        let snapshot = await cachedCodexCapabilitiesBestEffort(command: config.codex.command, paths: paths, ttlMs: Int.max, refreshTimeoutMs: 5_000)
+        let trustedGateSummary = await trustedGateSummaryTextBestEffort(config: config, recipient: recipient, service: service)
+        if verbose {
+            return codexStatusText(capabilitySnapshot: snapshot, trustedGateSummary: trustedGateSummary)
         }
-        recordMessagesSmokeResult(name: subcommand, marker: marker, summary: summary)
-        _ = try await sink.sendReply(recipient: message.handleId, service: message.service, text: summary)
+        return codexStatusSummaryText(capabilitySnapshot: snapshot, trustedGateSummary: trustedGateSummary)
     }
 
-    private func startGeneratedImageSmoke(marker: String, message: MessageItem) async throws -> String {
-        guard state.activeJob == nil else {
-            return "Smoke generated-image skipped: \(marker)\nA Codex job is already active. Send /codex status or /cancel first."
+    private func codexOpenCommandText() async -> String {
+        guard let threadId = state.codexSession.sessionId, !threadId.isEmpty else {
+            return "There is no active Codex thread to open yet."
         }
-        try FileManager.default.createDirectory(at: paths.tmpDir, withIntermediateDirectories: true)
-        let artifact = paths.tmpDir.appendingPathComponent("codex-generated-image-\(marker).png")
-        try? FileManager.default.removeItem(at: artifact)
-        let startedAt = now()
-        let batch = PendingBatch(
-            handleId: message.handleId,
-            service: message.service,
-            startedAt: DateCodec.iso(startedAt),
-            deadlineAt: DateCodec.iso(startedAt),
-            items: [
-                MessageItem(
-                    rowId: message.rowId,
-                    guid: "\(message.guid)-generated-image-smoke",
-                    text: bridgeGeneratedImageSmokePrompt(marker: marker, artifactPath: artifact.path),
-                    handleId: message.handleId,
-                    service: message.service,
-                    receivedAt: message.receivedAt,
-                    attachments: []
-                )
-            ]
-        )
-        try await startPromptBatch(batch)
-        return """
-        Smoke generated-image started: \(marker)
-        Expected artifact: \(artifact.path)
-        Success requires Codex to create that file and return BRIDGE_ATTACH for the bridge to deliver.
-        """
-    }
-
-    private func startEditImageCheckSmoke(marker: String, message: MessageItem, config: BridgeConfig, sink: ReplySink) async throws -> String {
-        guard state.activeJob == nil else {
-            return "Smoke edit-image-check skipped: \(marker)\nA Codex job is already active. Send /codex status or /cancel first."
-        }
-        try FileManager.default.createDirectory(at: paths.tmpDir, withIntermediateDirectories: true)
-        let artifact = paths.tmpDir.appendingPathComponent("codex-edited-image-\(marker).png")
-        try? FileManager.default.removeItem(at: artifact)
-        let smoke = try buildImageEditSmokeRequest(
-            recipient: message.handleId,
-            service: message.service,
-            recentMediaRefs: state.recentMediaRefs ?? [],
-            artifactPath: artifact.path,
-            marker: marker
-        )
-        let appServerSummary = await runBridgeAppServerSmoke(
-            label: "edit-image-check",
-            marker: smoke.marker,
-            request: smoke.request,
-            config: config,
-            requireSuccessToken: true
-        )
-        let outgoing = prepareOutgoingReply(appServerSummary, config: config)
-        guard outgoing.attachments == [artifact.path] else {
-            throw StoreError.validation("app-server response did not include the expected BRIDGE_ATTACH directive for \(artifact.path).")
-        }
-        guard FileManager.default.fileExists(atPath: artifact.path) else {
-            throw StoreError.validation("expected edited artifact was not created at \(artifact.path).")
-        }
-        try await sendAttachmentRecording(sink, recipient: message.handleId, service: message.service, filePath: artifact.path)
-        return """
-        Smoke edit-image-check passed: \(marker)
-        Source image: \(smoke.mediaRef.path)
-        Edited artifact: \(artifact.path)
-        Evidence: \(lastOutboundSendStatusText())
-        \(outgoing.text)
-        """
-    }
-
-    private func startBridgeCallbackSmoke(marker: String, message: MessageItem, config: BridgeConfig) async throws -> String {
-        if let callback = state.pendingInteractiveCallback, callback.status == "pending" {
-            return """
-            Smoke callback skipped: \(marker)
-            Pending callback: \(callback.callbackId)
-            Send a reply for the existing callback or /cancel first.
-            """
-        }
-        guard state.activeJob == nil else {
-            return "Smoke callback skipped: \(marker)\nA Codex job is already active. Send /codex status or /cancel first."
-        }
-        let startedAt = now()
-        let callback = PendingInteractiveCallback(
-            callbackId: UUID().uuidString,
-            jobId: nil,
-            jsonRpcId: marker,
-            method: bridgeSmokeCallbackMethod,
-            recipient: message.handleId,
-            service: message.service,
-            prompt: "Reply with any short text to complete callback smoke \(marker).",
-            createdAt: DateCodec.iso(startedAt),
-            expiresAt: DateCodec.iso(startedAt.addingTimeInterval(120)),
-            status: "pending"
-        )
-        try mutateStateAndSave { state in
-            state.setPendingInteractiveCallback(callback)
-        }
-        return """
-        Smoke callback pending: \(marker)
-        Reply here with any short text within 2 minutes. The next trusted non-command reply should complete this same pending callback instead of starting a new Codex job.
-        """
-    }
-
-    private func startAppServerCallbackSmoke(marker: String, message: MessageItem, elicitation: Bool) async throws -> String {
-        let label = elicitation ? "mcp-elicitation-callback" : "app-server-callback"
-        if let callback = state.pendingInteractiveCallback, callback.status == "pending" {
-            return """
-            Smoke \(label) skipped: \(marker)
-            Pending callback: \(callback.callbackId)
-            Send a reply for the existing callback or /cancel first.
-            """
-        }
-        guard state.activeJob == nil else {
-            return "Smoke \(label) skipped: \(marker)\nA Codex job is already active. Send /codex status or /cancel first."
-        }
-        let startedAt = now()
-        let batch = PendingBatch(
-            handleId: message.handleId,
-            service: message.service,
-            startedAt: DateCodec.iso(startedAt),
-            deadlineAt: DateCodec.iso(startedAt),
-            items: [
-                MessageItem(
-                    rowId: message.rowId,
-                    guid: "\(message.guid)-\(label)-smoke",
-                    text: elicitation ? bridgeAppServerMcpElicitationSmokePrompt(marker: marker) : bridgeAppServerCallbackSmokePrompt(marker: marker),
-                    handleId: message.handleId,
-                    service: message.service,
-                    receivedAt: message.receivedAt,
-                    attachments: []
-                )
-            ]
-        )
-        try await startPromptBatch(batch)
-        return """
-        Smoke \(label) started: \(marker)
-        Wait for Codex to ask for input, then reply here with any short text. Success requires the original app-server turn to complete after that reply.
-        """
-    }
-
-    private func runBridgeAppServerSmoke(label: String, marker: String, request: PromptRequest, config: BridgeConfig, requireSuccessToken: Bool = false) async -> String {
-        let events = BridgeSmokeEventCollector()
-        let backend = useDefaultCodexBackend
-            ? makeDefaultCodex(config, nil)
-            : makeCodex(config)
         do {
-            let response = try await backend.invoke(request, sessionId: nil) { event in
-                events.record(event)
-            }
-            if let processPid = events.processPid() {
-                _ = terminateProcessTree(rootPid: processPid)
-            }
-            let responseText = computerUseProbeDetailWithWindowDiagnostics(response.text)
-            guard responseText.contains(marker) else {
-                return """
-                Smoke \(label) failed: \(marker)
-                Error: response did not contain marker.
-                Thread id: \(response.sessionId ?? events.threadId() ?? "none")
-                Turn id: \(events.turnId() ?? "none")
-                Response: \(responseText)
-                """
-            }
-            if requireSuccessToken, !responseText.localizedCaseInsensitiveContains("SUCCESS") {
-                return """
-                Smoke \(label) failed: \(marker)
-                Error: response contained marker but did not report SUCCESS.
-                Thread id: \(response.sessionId ?? events.threadId() ?? "none")
-                Turn id: \(events.turnId() ?? "none")
-                Response: \(responseText)
-                """
-            }
-            return """
-            Smoke \(label) passed: \(marker)
-            Thread id: \(response.sessionId ?? events.threadId() ?? "none")
-            Turn id: \(events.turnId() ?? "none")
-            Response: \(responseText)
-            """
-        } catch let error as CodexBackendFailure {
-            if let processPid = events.processPid() {
-                _ = terminateProcessTree(rootPid: processPid)
-            }
-            let detail = computerUseProbeDetailWithWindowDiagnostics(error.blockedText ?? error.message)
-            return """
-            Smoke \(label) failed: \(marker)
-            Error: \(detail)
-            Thread id: \(events.threadId() ?? "none")
-            Turn id: \(events.turnId() ?? "none")
-            """
+            try await openCodexThread(threadId)
+            return "Opened Codex thread \(threadId)."
         } catch {
-            if let processPid = events.processPid() {
-                _ = terminateProcessTree(rootPid: processPid)
-            }
-            return """
-            Smoke \(label) failed: \(marker)
-            Error: \(error)
-            Thread id: \(events.threadId() ?? "none")
-            Turn id: \(events.turnId() ?? "none")
-            """
+            return "I found Codex thread \(threadId), but could not open it in Codex.app: \(error)"
         }
     }
 
-    private func recordMessagesSmokeResult(name: String, marker: String, summary: String) {
-        let status = bridgeSmokeSummaryStatus(summary)
-        let threadId = bridgeSmokeSummaryValue(prefix: "Thread id:", in: summary)
-        let turnId = bridgeSmokeSummaryValue(prefix: "Turn id:", in: summary)
-        try? mutateStateAndSave { state in
-            let result = LiveSmokeResult(
-                name: "messages-\(name)",
-                marker: marker,
-                status: status,
-                detail: cleanPlainText(summary),
-                threadId: threadId,
-                turnId: turnId,
-                updatedAt: DateCodec.iso(now())
-            )
-            state.liveSmokeResults = updatedLiveSmokeResults(state.liveSmokeResults ?? [], with: result)
+    private func codexHistoryCommandText(config: BridgeConfig) async -> String {
+        guard let threadId = state.codexSession.sessionId, !threadId.isEmpty else {
+            return "There is no active Codex thread history yet."
+        }
+        do {
+            return try await readCodexThreadHistory(command: config.codex.command, threadId: threadId)
+        } catch let error as CodexAppServerError {
+            return "I could not read Codex thread history: \(error.description)"
+        } catch {
+            return "I could not read Codex thread history: \(error)"
         }
     }
 
-    private func recordMessagesSmokeFinalResultIfNeeded(request: PromptRequest, responseText: String, jobId: String, forcedStatus: String? = nil) {
-        guard let marker = bridgeSmokeMarker(in: request.promptText),
-              let name = bridgeSmokeName(from: marker) else {
-            return
+    private func codexGatesCommandText(verbose: Bool, config: BridgeConfig, recipient: String, service: String) async -> String {
+        if verbose {
+            return bridgeGateChecklistText(context: bridgeGateChecklistContext(config: config, recipient: recipient, service: service))
         }
-        try? mutateStateAndSave { state in
-            let job = state.activeJob?.jobId == jobId ? state.activeJob : nil
-            let detectedStatus = liveSmokeStatus(from: responseText)
-            let result = LiveSmokeResult(
-                name: "messages-\(name)",
-                marker: marker,
-                status: forcedStatus ?? (detectedStatus == "unknown" ? bridgeSmokeSummaryStatus(responseText) : detectedStatus),
-                detail: cleanPlainText(responseText),
-                threadId: job?.codexSessionId,
-                turnId: job?.codexTurnId,
-                updatedAt: DateCodec.iso(now())
-            )
-            state.liveSmokeResults = updatedLiveSmokeResults(state.liveSmokeResults ?? [], with: result)
+        let trustedGateSummary = await trustedGateSummaryTextBestEffort(config: config, recipient: recipient, service: service)
+        return bridgeGateMessagesChecklistText(
+            context: bridgeGateChecklistContext(config: config, recipient: recipient, service: service),
+            trustedGateSummary: trustedGateSummary
+        )
+    }
+
+    private func bridgeGateChecklistContext(config: BridgeConfig, recipient: String, service: String) -> BridgeGateChecklistContext {
+        BridgeGateChecklistContext(
+            allowedSender: config.allowedSender,
+            service: service,
+            hasActiveJob: state.activeJob != nil,
+            hasPendingInteractiveCallback: state.pendingInteractiveCallback != nil,
+            hasRecentInboundImage: hasUsableRecentMedia(direction: "inbound", recipient: recipient, service: service),
+            hasRecentOutboundImage: hasUsableRecentMedia(direction: "outbound", recipient: recipient, service: service),
+            activeBridgeSmokeAutomations: activeBridgeSmokeAutomations(in: paths.codexAutomationsDir),
+            liveSmokeResults: state.liveSmokeResults ?? []
+        )
+    }
+
+    private func trustedGateSummaryTextBestEffort(config: BridgeConfig, recipient: String, service: String) async -> String {
+        do {
+            let evidence = try await trustedGateEvidence(config: config, recipient: recipient, service: service)
+            return trustedGateSummaryText(evidence)
+        } catch {
+            return "unavailable: \(error)"
         }
     }
 
@@ -1532,7 +1152,7 @@ public final class BridgeService: @unchecked Sendable {
         return "Unsupported local command: \(verb)"
     }
 
-    private func startPromptBatch(_ batch: PendingBatch) async throws {
+    func startPromptBatch(_ batch: PendingBatch) async throws {
         let config = try stores.config.load()
         let replySink = makeReplySink(config)
         try await recoverPreviousImageReferenceIfNeeded(for: batch)
@@ -1773,7 +1393,7 @@ public final class BridgeService: @unchecked Sendable {
         return result.text
     }
 
-    private func sendOutgoingReply(_ text: String, replySink: ReplySink, recipient: String, service: String, config: BridgeConfig, request: PromptRequest) async throws {
+    func sendOutgoingReply(_ text: String, replySink: ReplySink, recipient: String, service: String, config: BridgeConfig, request: PromptRequest) async throws {
         let safeText = safeUserVisibleText(text)
         let outgoing = prepareOutgoingReply(safeText, config: config)
         if !outgoing.attachments.isEmpty {
@@ -1797,7 +1417,7 @@ public final class BridgeService: @unchecked Sendable {
         }
     }
 
-    private func sendReplyRecording(_ replySink: ReplySink, recipient: String, service: String, text: String) async throws {
+    func sendReplyRecording(_ replySink: ReplySink, recipient: String, service: String, text: String) async throws {
         let attemptId = recordOutboundSendStarted(kind: "text", recipient: recipient, service: service, artifact: nil, body: text)
         do {
             let evidence = try await replySink.sendReply(recipient: recipient, service: service, text: text)
@@ -1808,7 +1428,7 @@ public final class BridgeService: @unchecked Sendable {
         }
     }
 
-    private func sendAttachmentRecording(_ replySink: ReplySink, recipient: String, service: String, filePath: String) async throws {
+    func sendAttachmentRecording(_ replySink: ReplySink, recipient: String, service: String, filePath: String) async throws {
         let attemptId = recordOutboundSendStarted(kind: "attachment", recipient: recipient, service: service, artifact: filePath)
         do {
             let evidence = try await replySink.sendAttachment(recipient: recipient, service: service, filePath: filePath)
@@ -1873,7 +1493,7 @@ public final class BridgeService: @unchecked Sendable {
         return "sentToMessages"
     }
 
-    private func lastOutboundSendStatusText() -> String {
+    func lastOutboundSendStatusText() -> String {
         outboundSendStatusText(state.lastOutboundSend)
     }
 
@@ -2310,59 +1930,10 @@ private func isCodexSmokeCommand(_ text: String) -> Bool {
     return supportedBridgeCodexSmokeSubcommands.contains(subcommand)
 }
 
-private func codexSmokeSubcommand(_ text: String) -> String {
+func codexSmokeSubcommand(_ text: String) -> String {
     let parts = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().split(separator: " ").map(String.init)
     guard parts.count == 3, parts[0] == "/codex", parts[1] == "smoke" else { return "" }
     return parts[2]
-}
-
-private func bridgeSmokeSummaryStatus(_ summary: String) -> String {
-    let normalized = summary.lowercased()
-    if normalized.contains(" blocked ") || normalized.contains(" blocked:") || normalized.contains("blocked ") {
-        return "blocked"
-    }
-    if normalized.contains("smoke ") && normalized.contains(" passed:") {
-        return "passed"
-    }
-    if normalized.contains("smoke ") && normalized.contains(" failed:") {
-        return "failed"
-    }
-    if normalized.contains("smoke ") && normalized.contains(" skipped:") {
-        return "skipped"
-    }
-    if normalized.contains("smoke ") && (normalized.contains(" pending:") || normalized.contains(" started:")) {
-        return "pending"
-    }
-    if normalized.contains("success") {
-        return "passed"
-    }
-    return "unknown"
-}
-
-private func bridgeSmokeSummaryValue(prefix: String, in summary: String) -> String? {
-    summary
-        .split(separator: "\n", omittingEmptySubsequences: false)
-        .compactMap { line -> String? in
-            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard trimmed.range(of: prefix, options: [.caseInsensitive, .anchored]) != nil else { return nil }
-            let value = trimmed.dropFirst(prefix.count).trimmingCharacters(in: .whitespacesAndNewlines)
-            return value.isEmpty || value == "none" ? nil : value
-        }
-        .first
-}
-
-private func bridgeSmokeMarker(in text: String) -> String? {
-    text
-        .components(separatedBy: CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters).subtracting(CharacterSet(charactersIn: "_-")))
-        .first { $0.hasPrefix("CODEX_BRIDGE_SMOKE_") }
-}
-
-private func bridgeSmokeName(from marker: String) -> String? {
-    let prefix = "CODEX_BRIDGE_SMOKE_"
-    guard marker.hasPrefix(prefix) else { return nil }
-    let suffix = String(marker.dropFirst(prefix.count))
-    guard let separator = suffix.firstIndex(of: "_") else { return nil }
-    return suffix[..<separator].lowercased()
 }
 
 private let supportedBridgeCodexSmokeSubcommands: Set<String> = [
@@ -2382,104 +1953,6 @@ private let supportedBridgeCodexSmokeSubcommands: Set<String> = [
     "browser",
     "computer-use"
 ]
-
-private let bridgeSmokeCallbackMethod = "bridge/smoke/interactiveCallback"
-
-private func bridgeAppServerSmokePrompt(marker: String) -> String {
-    "Reply only with \(marker) SUCCESS. Do not call tools, plugins, apps, browser, or Computer Use."
-}
-
-public func bridgeAppServerCallbackSmokePrompt(marker: String) -> String {
-    """
-    This is an Apple Messages bridge callback smoke test.
-    Before giving a final answer, call the app-server interactive user input/requestUserInput facility and ask the user to reply with any short text for marker \(marker).
-    After the user responds through that callback, reply only with \(marker) SUCCESS callback reply: <the user's reply>.
-    If you cannot call the interactive user input/requestUserInput facility, reply only with \(marker) BLOCKED <exact blocker text>.
-    """
-}
-
-public func bridgeAppServerMcpElicitationSmokePrompt(marker: String) -> String {
-    """
-    This is an Apple Messages bridge MCP elicitation smoke test.
-    Before giving a final answer, call an MCP elicitation/request facility and ask the user to reply with any short text for marker \(marker).
-    After the user responds through that elicitation callback, reply only with \(marker) SUCCESS elicitation reply: <the user's reply>.
-    If you cannot call an MCP elicitation/request facility, reply only with \(marker) BLOCKED <exact blocker text>.
-    """
-}
-
-public func bridgeGeneratedImageSmokePrompt(marker: String, artifactPath: String) -> String {
-    """
-    This is an Apple Messages bridge generated-image smoke test.
-    Create a small valid PNG image file at this exact path: \(artifactPath)
-    The image can be simple, but it must be a real PNG file and should visibly contain or represent the marker \(marker).
-    After creating the file, reply only with:
-    \(marker) SUCCESS generated image ready.
-    BRIDGE_ATTACH: \(artifactPath)
-    If you cannot create the file, reply only with \(marker) BLOCKED <exact blocker text>.
-    """
-}
-
-public func bridgeCapabilitySmokePrompt(capability: String, marker: String) -> String {
-    switch capability {
-    case "computer-use":
-        return "Use Computer Use to inspect Safari. First call list_apps, then get_app_state for Safari. Do not navigate, click, type, or change any app state. Reply only with \(marker) SUCCESS and the Safari window title, or \(marker) BLOCKED and the exact blocker text."
-    case "chrome":
-        return "Use @Chrome to inspect the current Chrome tabs or current Chrome page without navigating, clicking, typing, or changing browser state. Reply only with \(marker) SUCCESS and a short observed title or URL, or \(marker) BLOCKED and the exact blocker text."
-    case "browser":
-        let encodedMarker = marker.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? marker
-        return "Use @Browser to open this local data URL and read the page text: data:text/html,<title>\(encodedMarker)</title><main>\(encodedMarker)</main>. Reply only with \(marker) SUCCESS if the browser page contained the marker, or \(marker) BLOCKED and the exact blocker text."
-    default:
-        return "Use \(capability) and reply only with \(marker) SUCCESS, or \(marker) BLOCKED and the exact blocker text."
-    }
-}
-
-private final class BridgeSmokeEventCollector: @unchecked Sendable {
-    private let lock = NSLock()
-    private var pid: Int32?
-    private var thread: String?
-    private var turn: String?
-
-    func record(_ event: CodexStreamEvent) {
-        lock.lock()
-        switch event {
-        case .processStarted(let value):
-            pid = value
-        case .sessionStarted(let value):
-            thread = value
-        case .turnStarted(let value):
-            turn = value
-        case .progress, .milestone, .blocker, .question:
-            break
-        }
-        lock.unlock()
-    }
-
-    func processPid() -> Int32? {
-        lock.lock()
-        defer { lock.unlock() }
-        return pid
-    }
-
-    func threadId() -> String? {
-        lock.lock()
-        defer { lock.unlock() }
-        return thread
-    }
-
-    func turnId() -> String? {
-        lock.lock()
-        defer { lock.unlock() }
-        return turn
-    }
-}
-
-public func bridgeSmokePNGData() throws -> Data {
-    let encoded = "iVBORw0KGgoAAAANSUhEUgAAANsAAAAhCAIAAADf6EloAAABD0lEQVR42u3cTQ6CMBAGUA7hxo0b11zNw7r2LnoAiNrp30De5FsZWkp5JrUQl9dtFcmTxRRIRpFvpWYXkYpIpYhUhxd5ud5/Zttdv1bb5rFzxZrHRlhUsfH802HRuYr6+XJMeMaIJJJIIomsERkbR2ymBhwTc1OprXnPRV+efjNW6Ti4jiSSSCKJJJLIY4qs/KRVz0QSSSSRRCYROWD3J4nIfjtNlbs/SUTG7mDpjBFJJJFEElkjcsCaI9s6stVV9Ftrzr32Y/+yIZJIIokksvUmPpGZRZ7kmQ2RRBJJ5BlFpn2X7hzvR46c51Y7Tf3uKZFEEkkkkTGRSk2pHZHr4ykyPkQKkSJFIkX8W5/ITj4lX83iLEYIcQAAAABJRU5ErkJggg=="
-    guard let data = Data(base64Encoded: encoded) else {
-        throw StoreError.validation("Could not decode smoke PNG fixture.")
-    }
-    return data
-}
 
 private func failureText(_ error: CodexBackendFailure) -> String {
     if let blocked = error.blockedText {
@@ -2560,6 +2033,42 @@ public func shouldDeferMessageForMissingAttachments(
     return message.attachments.contains { attachment in
         guard let path = attachment.absolutePath else { return false }
         return !FileManager.default.fileExists(atPath: path)
+    }
+}
+
+public let emptyTrustedSendersWarningText = "No trusted senders configured: the bridge is running but will ignore all inbound messages until one is added via Trusted Senders or mossctl."
+
+public func shouldWarnEmptyTrustedSenders(config: BridgeConfig) -> Bool {
+    config.effectiveTrustedSenders.isEmpty
+}
+
+public let pollIdleBackoffThresholdTicks = 30
+
+public func nextPollIntervalMs(currentMs: Int, idleTicks: Int, config: BridgeConfig, hasPendingWork: Bool) -> Int {
+    let base = config.pollIntervalMs
+    guard config.effectivePollIdleBackoffEnabled, !hasPendingWork, idleTicks > pollIdleBackoffThresholdTicks else {
+        return base
+    }
+    let cap = max(base, config.effectivePollIdleMaxIntervalMs)
+    let grown = Double(max(base, currentMs)) * 1.5
+    return min(cap, max(base, Int(grown.rounded())))
+}
+
+public let streamPublishLedgerTTLSeconds: TimeInterval = 7 * 24 * 60 * 60
+
+public func streamPublishStatusIsTerminal(_ status: String) -> Bool {
+    status == StreamPublishStatus.succeeded || status == StreamPublishStatus.failed
+}
+
+public func prunedStreamPublishLedger(
+    _ ledger: [String: StreamPublishRecord],
+    now: Date,
+    maxAgeSeconds: TimeInterval = streamPublishLedgerTTLSeconds
+) -> [String: StreamPublishRecord] {
+    ledger.filter { _, record in
+        guard streamPublishStatusIsTerminal(record.status) else { return true }
+        guard let timestamp = DateCodec.parse(record.finishedAt ?? record.receivedAt) else { return true }
+        return now.timeIntervalSince(timestamp) <= maxAgeSeconds
     }
 }
 
