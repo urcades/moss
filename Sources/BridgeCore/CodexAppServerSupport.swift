@@ -457,10 +457,12 @@ public func appServerInitializeParams() -> [String: Any] {
     ]
 }
 
-/// The per-request RPC deadline: the configured `rpcTimeoutMs`, never longer than the
-/// overall turn timeout.
+/// The per-request RPC deadline. Defaults to the overall turn timeout so that
+/// long-running mid-turn server requests (for example forwarded `mcpServer/tool/call`
+/// work) keep the same deadline they had historically; an explicit
+/// `codex.rpcTimeoutMs` opts into a shorter per-request deadline.
 public func appServerRequestTimeoutMs(config: BridgeConfig) -> Int {
-    min(config.codex.effectiveRpcTimeoutMs, config.timeoutMs)
+    config.codex.rpcTimeoutMs ?? config.timeoutMs
 }
 
 /// One-shot timeout guard for a blocking RPC read. `markCompleted()` (called when the read

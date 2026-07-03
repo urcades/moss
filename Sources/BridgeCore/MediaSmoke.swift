@@ -182,11 +182,10 @@ public func latestTrustedInboundImageMediaRef(
     let phoneExpression = normalizedSQLHandleExpression("h.id")
     let textExpression = "lower(coalesce(h.id, ''))"
     let senderClause = values.map { value in
-        let escaped = value.replacingOccurrences(of: "'", with: "''")
         if value.allSatisfy(\.isNumber) {
-            return "\(phoneExpression) = '\(escaped)'"
+            return "\(phoneExpression) = \(sqlQuotedLiteral(value))"
         }
-        return "\(textExpression) = '\(escaped.lowercased())'"
+        return "\(textExpression) = \(sqlQuotedLiteral(value.lowercased()))"
     }.joined(separator: " OR ")
     let serviceLiteral = sqliteStringLiteral(service)
     let sql = """

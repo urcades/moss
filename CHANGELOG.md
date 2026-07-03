@@ -10,7 +10,11 @@
 - Made automation completion delivery crash-safe by persisting delivery state
   before sending and rolling it back on send failure.
 - Decomposed `BridgeService` into focused helpers and added idle poll backoff,
-  an empty-trusted-senders startup warning, and stream-publish ledger pruning.
+  an empty-trusted-senders startup warning, and stream-publish ledger pruning
+  that also holds across concurrent state saves.
+- Typed active job statuses and app-server method names with new
+  `ActiveJobStatus` and `AppServerMethod` enums while keeping the serialized
+  state format unchanged.
 - Centralized SQL literal escaping and extracted the trusted-gate query
   builders.
 - Filtered permission broker scans down to trusted apps and skipped scan

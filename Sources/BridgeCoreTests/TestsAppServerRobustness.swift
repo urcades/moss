@@ -329,15 +329,15 @@ func testInitializeParamsUseBridgeVersion() throws {
 
 func testAppServerRequestTimeoutMsRespectsConfig() throws {
     let (_, defaultConfig) = appServerRobustnessFixture()
-    try expect(appServerRequestTimeoutMs(config: defaultConfig) == 15_000, "default request timeout is the 15s rpc default")
+    try expect(appServerRequestTimeoutMs(config: defaultConfig) == defaultConfig.timeoutMs, "default request timeout matches the overall turn timeout, as on main")
 
     var custom = defaultConfig
     custom.codex.rpcTimeoutMs = 5_000
     try expect(appServerRequestTimeoutMs(config: custom) == 5_000, "configured rpcTimeoutMs drives the request deadline")
 
-    var clamped = defaultConfig
-    clamped.timeoutMs = 1_000
-    try expect(appServerRequestTimeoutMs(config: clamped) == 1_000, "request deadline never exceeds the overall turn timeout")
+    var shortTurn = defaultConfig
+    shortTurn.timeoutMs = 1_000
+    try expect(appServerRequestTimeoutMs(config: shortTurn) == 1_000, "without explicit rpcTimeoutMs the deadline follows timeoutMs")
 }
 
 // MARK: - Fixtures

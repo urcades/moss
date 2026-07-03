@@ -26,7 +26,7 @@ func runSharedFoundationsTests() throws {
     var config = defaultBridgeConfig(paths: paths)
     try expect(config.codex.effectiveSandboxPolicy == "danger-full-access", "sandbox policy defaults to danger-full-access")
     try expect(config.codex.effectiveApprovalPolicy == "never", "approval policy defaults to never")
-    try expect(config.codex.effectiveRpcTimeoutMs == 15_000, "rpc timeout defaults to 15s")
+    try expect(config.codex.rpcTimeoutMs == nil, "rpc timeout is unset by default so requests follow the turn timeout")
     try expect(config.effectivePollIdleBackoffEnabled, "poll idle backoff defaults to enabled")
     try expect(config.effectivePollIdleMaxIntervalMs == 10_000, "poll idle max interval defaults to 10s")
     try validateConfig(config)
@@ -42,8 +42,12 @@ func runSharedFoundationsTests() throws {
     config.codex.approvalPolicy = nil
 
     config.pollIdleMaxIntervalMs = config.pollIntervalMs - 1
-    try expect((try? validateConfig(config)) == nil, "pollIdleMaxIntervalMs below pollIntervalMs is rejected")
+    try expect((try? validateConfig(config)) == nil, "explicit pollIdleMaxIntervalMs below pollIntervalMs is rejected")
     config.pollIdleMaxIntervalMs = nil
+
+    config.pollIntervalMs = 15_000
+    try validateConfig(config)
+    config.pollIntervalMs = BridgeConstants.defaultPollIntervalMs
 
     try expect(!BridgeVersion.current.isEmpty, "bridge version constant is set")
 

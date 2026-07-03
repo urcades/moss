@@ -22,7 +22,6 @@ public enum BridgeConstants {
     public static let defaultActiveJobAckText = "I'm on it. I'll send updates here as I make progress."
     public static let defaultCodexSandboxPolicy = "danger-full-access"
     public static let defaultCodexApprovalPolicy = "never"
-    public static let defaultAppServerRpcTimeoutMs = 15_000
     public static let defaultPollIdleMaxIntervalMs = 10_000
     public static let allowedCodexSandboxPolicies: Set<String> = ["danger-full-access", "workspace-write", "read-only"]
     public static let allowedCodexApprovalPolicies: Set<String> = ["never", "untrusted", "on-request", "on-failure"]

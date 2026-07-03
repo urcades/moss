@@ -164,7 +164,7 @@ public func validateConfig(_ config: BridgeConfig) throws {
     if let rpcTimeout = config.codex.rpcTimeoutMs, rpcTimeout <= 0 {
         throw StoreError.validation("Config.codex.rpcTimeoutMs must be positive.")
     }
-    if config.effectivePollIdleMaxIntervalMs < config.pollIntervalMs {
+    if let idleMax = config.pollIdleMaxIntervalMs, idleMax < config.pollIntervalMs {
         throw StoreError.validation("Config field pollIdleMaxIntervalMs must be greater than or equal to pollIntervalMs.")
     }
 }
@@ -199,7 +199,6 @@ public extension BridgeConfig {
 public extension CodexConfig {
     var effectiveSandboxPolicy: String { sandboxPolicy ?? BridgeConstants.defaultCodexSandboxPolicy }
     var effectiveApprovalPolicy: String { approvalPolicy ?? BridgeConstants.defaultCodexApprovalPolicy }
-    var effectiveRpcTimeoutMs: Int { rpcTimeoutMs ?? BridgeConstants.defaultAppServerRpcTimeoutMs }
 }
 
 

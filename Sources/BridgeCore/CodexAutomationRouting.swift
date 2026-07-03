@@ -151,7 +151,10 @@ public func forwardCompletedAutomationRunsOnce(
         let currentState = try stores.state.load()
         guard let route = currentState.automationRoutes?.first(where: { $0.automationId == run.automationId }) else { continue }
         guard route.lastDeliveredSessionId != run.sessionId else { continue }
-        let deliveredAt = run.completedAt ?? DateCodec.iso(now)
+        // Bump deliveredAt to at least the route's prior lastDeliveredAt so the
+        // forward-biased state merge cannot reject the pre-send mark (which would
+        // otherwise skip this run on every poll instead of retrying it).
+        let deliveredAt = [run.completedAt ?? DateCodec.iso(now), route.lastDeliveredAt ?? ""].max() ?? DateCodec.iso(now)
         let persisted = try stores.state.update { state in
             state.markAutomationRouteDelivered(automationId: run.automationId, sessionId: run.sessionId, deliveredAt: deliveredAt)
         }
