@@ -124,16 +124,15 @@ extension BridgeState {
             .filter { $0.activeJob != nil && $0.closedAt == nil }
             .sorted { ($0.activeJob?.startedAt ?? "") < ($1.activeJob?.startedAt ?? "") }
         activeJob = running.first?.activeJob
-        if let main = thread(forKey: "main") {
-            if main.closedAt == nil {
-                codexSession.sessionId = main.codexThreadId
-                codexSession.expiresAt = main.expiresAt
-            } else {
-                // A closed main must stop advertising a resumable session to
-                // legacy readers (session-expiry checks resume on sessionId).
-                codexSession.sessionId = nil
-                codexSession.expiresAt = nil
-            }
-        }
+        // Session mirror: prefer the migrated "main" thread; otherwise the
+        // most recently active open thread, so legacy readers (/codex open,
+        // /codex history, status) keep working for slug-keyed threads. When
+        // no open thread remains, stop advertising a resumable session
+        // (session-expiry checks resume on sessionId).
+        let openThreads = (threads ?? []).filter { $0.closedAt == nil }
+        let sessionSource = openThreads.first { $0.key == "main" }
+            ?? openThreads.max { $0.lastActivityAt < $1.lastActivityAt }
+        codexSession.sessionId = sessionSource?.codexThreadId
+        codexSession.expiresAt = sessionSource?.expiresAt
     }
 }

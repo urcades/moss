@@ -451,21 +451,23 @@ struct CodexMsgCtlSwift {
         guard let matched, matched.dbError == 0, matched.transferState != 6 else {
             throw StoreError.validation("Smoke generated-image failed: marker was not found in a successful outgoing attachment DB row.")
         }
-        var state = try stores.state.load()
-        var refs = state.recentMediaRefs ?? []
-        refs.append(RecentMediaRef(
-            direction: "outbound",
-            rowId: matched.rowId,
-            handleId: recipient,
-            service: service,
-            path: artifact.path,
-            transferName: artifact.lastPathComponent,
-            kind: "image",
-            createdAt: DateCodec.iso(Date()),
-            exists: FileManager.default.fileExists(atPath: artifact.path)
-        ))
-        state.recentMediaRefs = Array(refs.suffix(30))
-        try stores.state.save(state)
+        // Transform under the file lock against fresh disk state: a stale
+        // snapshot held across the awaits above could clobber helper writes.
+        _ = try stores.state.update { state in
+            var refs = state.recentMediaRefs ?? []
+            refs.append(RecentMediaRef(
+                direction: "outbound",
+                rowId: matched.rowId,
+                handleId: recipient,
+                service: service,
+                path: artifact.path,
+                transferName: artifact.lastPathComponent,
+                kind: "image",
+                createdAt: DateCodec.iso(Date()),
+                exists: FileManager.default.fileExists(atPath: artifact.path)
+            ))
+            state.recentMediaRefs = Array(refs.suffix(30))
+        }
         print("Generated image row: \(matched.rowId)")
         print("Generated image path: \(artifact.path)")
         print("Smoke generated-image passed.")
@@ -525,21 +527,23 @@ struct CodexMsgCtlSwift {
         guard let matched, matched.dbError == 0, matched.transferState != 6 else {
             throw StoreError.validation("Smoke edit-image-check failed: marker was not found in a successful outgoing attachment DB row.")
         }
-        var reloaded = try stores.state.load()
-        var refs = reloaded.recentMediaRefs ?? []
-        refs.append(RecentMediaRef(
-            direction: "outbound",
-            rowId: matched.rowId,
-            handleId: recipient,
-            service: service,
-            path: artifact.path,
-            transferName: artifact.lastPathComponent,
-            kind: "image",
-            createdAt: DateCodec.iso(Date()),
-            exists: FileManager.default.fileExists(atPath: artifact.path)
-        ))
-        reloaded.recentMediaRefs = Array(refs.suffix(30))
-        try stores.state.save(reloaded)
+        // Transform under the file lock against fresh disk state: a stale
+        // snapshot held across the awaits above could clobber helper writes.
+        _ = try stores.state.update { state in
+            var refs = state.recentMediaRefs ?? []
+            refs.append(RecentMediaRef(
+                direction: "outbound",
+                rowId: matched.rowId,
+                handleId: recipient,
+                service: service,
+                path: artifact.path,
+                transferName: artifact.lastPathComponent,
+                kind: "image",
+                createdAt: DateCodec.iso(Date()),
+                exists: FileManager.default.fileExists(atPath: artifact.path)
+            ))
+            state.recentMediaRefs = Array(refs.suffix(30))
+        }
         print("Edited image row: \(matched.rowId)")
         print("Edited image path: \(artifact.path)")
         print("Smoke edit-image-check passed.")

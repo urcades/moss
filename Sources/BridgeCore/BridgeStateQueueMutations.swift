@@ -101,8 +101,19 @@ extension BridgeState {
             return nil
         }
         lastRecoverablePromptBatch = nil
-        pendingBatch = nil
-        pendingBatches = nil
+        // Clear only the pending batch that shares the recoverable batch's
+        // destination (threadKey/handleId/service): the replayed batch already
+        // contains any repair-staged rows for that destination, while other
+        // destinations' batches are unrelated and dropping them would lose
+        // messages (the row cursor has already advanced past them).
+        foldLegacyPendingBatchIfNeeded()
+        var batches = pendingBatches ?? []
+        batches.removeAll { pending in
+            pending.threadKey == batch.threadKey
+                && pending.handleId == batch.handleId
+                && pending.service == batch.service
+        }
+        pendingBatches = batches.isEmpty ? nil : batches
         return batch
     }
 

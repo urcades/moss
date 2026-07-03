@@ -2299,15 +2299,25 @@ struct BridgeCoreFocusedTests {
         queue.enqueueLocalCommand("/codex", command)
         queue.enqueueInteractiveCallbackReply(callback)
 
-        guard case .localCommand? = queue.dequeueNext(hasActiveJob: true) else {
-            throw TestFailure(description: "active job lets local command cut through prompt batch")
+        // Gating policy equivalent to "a job is running": prompt batches
+        // stay queued while commands and callback replies cut through.
+        let blockPromptBatches: (BridgeJob) -> Bool = { job in
+            switch job {
+            case .localCommand, .interactiveCallbackReply:
+                return false
+            case .streamPublish, .promptBatch:
+                return true
+            }
         }
-        guard case .interactiveCallbackReply? = queue.dequeueNext(hasActiveJob: true) else {
-            throw TestFailure(description: "active job lets callback reply cut through prompt batch")
+        guard case .localCommand? = queue.dequeueNext(isBlocked: blockPromptBatches) else {
+            throw TestFailure(description: "gating lets local command cut through prompt batch")
         }
-        try expect(queue.dequeueNext(hasActiveJob: true) == nil, "active job keeps prompt batch queued")
-        guard case .promptBatch? = queue.dequeueNext(hasActiveJob: false) else {
-            throw TestFailure(description: "prompt batch drains when no active job remains")
+        guard case .interactiveCallbackReply? = queue.dequeueNext(isBlocked: blockPromptBatches) else {
+            throw TestFailure(description: "gating lets callback reply cut through prompt batch")
+        }
+        try expect(queue.dequeueNext(isBlocked: blockPromptBatches) == nil, "gating keeps prompt batch queued")
+        guard case .promptBatch? = queue.dequeueNext(isBlocked: { _ in false }) else {
+            throw TestFailure(description: "prompt batch drains once nothing blocks it")
         }
         try expect(queue.isEmpty, "queue drains after prompt batch")
     }
@@ -4595,6 +4605,7 @@ struct BridgeCoreFocusedTests {
         config.messagesDbPath = db.path
         config.batchWindowMs = 10_000
         config.allowedSender = "+1"
+        config.codex.maxConcurrentThreads = 1
         try stores.config.save(config)
         try writeCapabilityCache(paths: paths)
         try stores.state.save(BridgeState(
@@ -4645,7 +4656,11 @@ struct BridgeCoreFocusedTests {
         try await service.tick()
 
         let state = try stores.state.load()
-        try expect(state.pendingBatches?.first?.items.map(\.text) == ["ordinary follow up"], "ordinary active-job text queues as next batch")
+        // The command finalizes the pending batch into the job queue, where
+        // the concurrency cap (1) keeps it parked behind the running job.
+        try expect(state.pendingBatches?.isEmpty != false, "ordinary active-job text is finalized out of the pending set")
+        try expect((state.threads ?? []).count == 1, "capped queue does not start a second thread while the job runs")
+        try expect(state.thread(forKey: "main")?.activeJob?.jobId == "job-1", "running job is untouched by the queued follow-up")
         let replies = await sink.repliesSnapshot()
         try expect(replies.count == 1, "status command cuts through active job")
         let reply = try expectReply(replies.first)

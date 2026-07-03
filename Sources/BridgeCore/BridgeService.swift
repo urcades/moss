@@ -16,7 +16,8 @@ public final class BridgeService: @unchecked Sendable {
     private let stateBox: BridgeStateBox
     private var stopped = false
     private let jobQueue = BridgeJobQueue()
-    private var activeCodexTask: Task<Void, Never>?
+    private let activeCodexTasksLock = NSLock()
+    private var activeCodexTasks: [String: Task<Void, Never>] = [:]
     var state: BridgeState {
         get { stateBox.snapshot() }
         set { stateBox.replace(newValue) }
@@ -68,6 +69,10 @@ public final class BridgeService: @unchecked Sendable {
             logBridgeServiceWarning(emptyTrustedSendersWarningText)
         }
         state = try stores.state.load()
+        try mutateStateAndSave { state in
+            let recipient = config.effectiveTrustedSenders.first ?? config.allowedSender
+            state.migrateLegacySessionToThreadRegistryIfNeeded(recipient: recipient, service: "iMessage", now: now())
+        }
         recoverActiveJobOnStartup()
         try validateConfig(config)
         backfillExistingAutomationRoutes(config: config)
@@ -100,6 +105,34 @@ public final class BridgeService: @unchecked Sendable {
 
     public func stop() {
         stopped = true
+        cancelAllActiveCodexTasks()
+    }
+
+    private func registerActiveCodexTask(jobId: String, task: Task<Void, Never>) {
+        activeCodexTasksLock.lock()
+        activeCodexTasks[jobId] = task
+        activeCodexTasksLock.unlock()
+    }
+
+    private func unregisterActiveCodexTask(jobId: String) {
+        activeCodexTasksLock.lock()
+        activeCodexTasks[jobId] = nil
+        activeCodexTasksLock.unlock()
+    }
+
+    private func activeCodexTask(forJobId jobId: String) -> Task<Void, Never>? {
+        activeCodexTasksLock.lock()
+        defer { activeCodexTasksLock.unlock() }
+        return activeCodexTasks[jobId]
+    }
+
+    private func cancelAllActiveCodexTasks() {
+        activeCodexTasksLock.lock()
+        let tasks = Array(activeCodexTasks.values)
+        activeCodexTasksLock.unlock()
+        for task in tasks {
+            task.cancel()
+        }
     }
 
     @discardableResult
@@ -107,7 +140,7 @@ public final class BridgeService: @unchecked Sendable {
         let config = try stores.config.load()
         try await expireAndRecover(config: config)
         let fetchedMessages = try await processInboundMessages(config: config)
-        try await syncPendingBatch(config: config)
+        syncPendingBatch()
         let ranQueuedJobs = try await drainQueue()
         await forwardAutomationCompletions(config: config)
         try pruneExpiredStreamPublishLedger()
@@ -178,7 +211,8 @@ public final class BridgeService: @unchecked Sendable {
         // snapshot without mutating, so a freshly loaded old state may still
         // hold pendingBatch until the first batching mutation folds it.
         if state.pendingBatch != nil || state.pendingBatches?.isEmpty == false { return true }
-        if state.activeJob != nil { return true }
+        if !state.runningThreadKeys(now: now()).isEmpty { return true }
+        if !jobQueue.isEmpty { return true }
         if state.pendingInteractiveCallback?.status == "pending" { return true }
         if let ledger = state.streamPublishLedger,
            ledger.values.contains(where: { !streamPublishStatusIsTerminal($0.status) }) {
@@ -209,15 +243,7 @@ public final class BridgeService: @unchecked Sendable {
             jobQueue.enqueueInteractiveCallbackReply(message)
             return
         }
-        if state.activeJob == nil, replayLastRecoverableBatchIfRequested(message) {
-            return
-        }
-        if state.activeJob != nil {
-            if let command = localCommandName(message.text), message.attachments.isEmpty {
-                jobQueue.enqueueLocalCommand(command, message)
-            } else {
-                appendToPendingBatch(config: config, message: message, threadKey: nil)
-            }
+        if state.runningThreadKeys(now: now()).isEmpty, replayLastRecoverableBatchIfRequested(message) {
             return
         }
         if let command = localCommandName(message.text), message.attachments.isEmpty {
@@ -225,7 +251,16 @@ public final class BridgeService: @unchecked Sendable {
             jobQueue.enqueueLocalCommand(command, message)
             return
         }
-        appendToPendingBatch(config: config, message: message, threadKey: nil)
+        appendToPendingBatch(config: config, message: message, threadKey: resolveAnchoredThreadKey(message))
+    }
+
+    /// Phase 1 routing: inline-reply anchor or nothing.
+    private func resolveAnchoredThreadKey(_ message: MessageItem) -> String? {
+        guard let originator = message.threadOriginatorGuid,
+              let key = state.threadKey(forSentGuid: originator),
+              let thread = state.thread(forKey: key),
+              thread.closedAt == nil else { return nil }
+        return key
     }
 
     private func replayLastRecoverableBatchIfRequested(_ message: MessageItem) -> Bool {
@@ -262,7 +297,7 @@ public final class BridgeService: @unchecked Sendable {
         return batches
     }
 
-    private func syncPendingBatch(config: BridgeConfig) async throws {
+    private func syncPendingBatch() {
         let expired = stateBox.mutate { state in
             state.finalizeExpiredPendingBatches(now: now())
         }
@@ -272,7 +307,24 @@ public final class BridgeService: @unchecked Sendable {
     @discardableResult
     private func drainQueue() async throws -> Bool {
         var ranQueuedJob = false
-        while let job = jobQueue.dequeueNext(hasActiveJob: state.activeJob != nil) {
+        while true {
+            let nowDate = now()
+            let running = state.runningThreadKeys(now: nowDate)
+            let cap = (try? stores.config.load())?.codex.effectiveMaxConcurrentThreads
+                ?? BridgeConstants.defaultMaxConcurrentThreads
+            let job = jobQueue.dequeueNext { job in
+                switch job {
+                case .localCommand, .interactiveCallbackReply:
+                    return false
+                case .streamPublish:
+                    return !running.isEmpty
+                case .promptBatch(let batch):
+                    if running.count >= cap { return true }
+                    if let key = batch.threadKey, running.contains(key) { return true }
+                    return false
+                }
+            }
+            guard let job else { break }
             ranQueuedJob = true
             switch job {
             case .localCommand(let command, let message):
@@ -280,13 +332,9 @@ public final class BridgeService: @unchecked Sendable {
             case .interactiveCallbackReply(let message):
                 try await handleInteractiveCallbackReply(message)
             case .streamPublish(let message):
-                if state.activeJob == nil {
-                    try await handleStreamPublish(message)
-                }
+                try await handleStreamPublish(message)
             case .promptBatch(let batch):
-                if state.activeJob == nil {
-                    try await startPromptBatch(batch)
-                }
+                try await startPromptBatch(batch)
             }
         }
         return ranQueuedJob
@@ -404,17 +452,14 @@ public final class BridgeService: @unchecked Sendable {
             expiresAt: DateCodec.iso(deadline),
             status: "pending"
         )
-        let stateToSave = stateBox.mutate { state in
+        try mutateStateAndSave { state in
             state.setPendingInteractiveCallback(callback)
-            if var job = state.activeJob, job.jobId == jobId {
-                job.setStatus(.waitingForUser)
-                job.lastObservedSummary = "Codex is waiting for a Messages reply to continue."
-                job.lastEventAt = DateCodec.iso(startedAt)
-                state.activeJob = job
-            }
-            return state
         }
-        try stores.state.save(stateToSave)
+        updateActiveJob(jobId: jobId) { job in
+            job.setStatus(.waitingForUser)
+            job.lastObservedSummary = "Codex is waiting for a Messages reply to continue."
+            job.lastEventAt = DateCodec.iso(startedAt)
+        }
         try runAsyncBlocking {
             try await self.sendReplyRecording(
                 replySink,
@@ -1184,6 +1229,9 @@ public final class BridgeService: @unchecked Sendable {
         }
         let jobStartedAt = now()
         let jobId = UUID().uuidString
+        let threadKey = try mutateStateAndSave { state -> String in
+            resolveOrCreateThread(for: batch, state: &state, config: config, now: jobStartedAt)
+        }
         let activeJob = ActiveJob(
             jobId: jobId,
             guid: batch.items.last?.guid,
@@ -1207,14 +1255,15 @@ public final class BridgeService: @unchecked Sendable {
             permissionRecoveryAttempts: 0,
             waitingForPermissionSince: nil,
             lastPermissionEventId: nil,
-            recoverableBatch: batch
+            recoverableBatch: batch,
+            threadKey: threadKey
         )
         let request = try mutateStateAndSave { state -> PromptRequest in
-            var session = state.codexSession
-            session.lastPromptAt = DateCodec.iso(jobStartedAt)
-            state.codexSession = session
             let request = buildPromptRequest(from: batch, recentMediaRefs: state.recentMediaRefs ?? [])
-            state.activeJob = activeJob
+            _ = state.updateThread(key: threadKey, now: jobStartedAt) { thread in
+                thread.activeJob = activeJob
+                thread.status = ThreadStatus.running.rawValue
+            }
             return request
         }
         let longTask = usesLongTaskTimeout(request.promptText)
@@ -1222,15 +1271,57 @@ public final class BridgeService: @unchecked Sendable {
         let effectiveConfig = configForPrompt(config, request: request)
 
         if longTask, effectiveConfig.effectiveActiveJobAckEnabled {
-            try? await sendReplyRecording(replySink, recipient: batch.handleId, service: batch.service, text: effectiveConfig.effectiveActiveJobAckText)
+            try? await sendReplyRecording(
+                replySink,
+                recipient: batch.handleId,
+                service: batch.service,
+                text: taggedText(effectiveConfig.effectiveActiveJobAckText, threadKey: threadKey),
+                threadKey: threadKey,
+                kind: .progress
+            )
             updateActiveJob(jobId: jobId) { job in
                 job.lastUserUpdateAt = DateCodec.iso(now())
             }
         }
 
-        activeCodexTask = Task { [weak self] in
-            await self?.runActiveCodexJob(jobId: jobId, config: effectiveConfig, request: request, batch: batch)
+        let task = Task { [weak self] in
+            guard let self else { return }
+            await self.runActiveCodexJob(jobId: jobId, threadKey: threadKey, config: effectiveConfig, request: request, batch: batch)
         }
+        registerActiveCodexTask(jobId: jobId, task: task)
+    }
+
+    /// Reuses the batch's routed thread while it is still open; otherwise
+    /// creates a fresh thread keyed by a slug of the batch preview.
+    private func resolveOrCreateThread(for batch: PendingBatch, state: inout BridgeState, config: BridgeConfig, now nowDate: Date) -> String {
+        if let key = batch.threadKey, let existing = state.thread(forKey: key), existing.closedAt == nil {
+            return key
+        }
+        let existingKeys = (state.threads ?? []).map(\.key)
+        let key = threadKeySlug(from: buildBatchPreview(batch), existingKeys: existingKeys)
+        let ttlMs = config.codex.effectiveThreadTtlMs(sessionTtlMs: config.sessionTtlMs)
+        let thread = BridgeThread(
+            key: key,
+            displayName: key,
+            recipient: batch.handleId,
+            service: batch.service,
+            cwd: config.codex.cwd,
+            createdAt: DateCodec.iso(nowDate),
+            lastActivityAt: DateCodec.iso(nowDate),
+            expiresAt: DateCodec.iso(nowDate.addingTimeInterval(Double(ttlMs) / 1000))
+        )
+        state.upsertThread(thread)
+        state.enforceThreadCap(maxThreads: config.codex.effectiveMaxThreads, now: nowDate)
+        return key
+    }
+
+    /// Prefixes outbound text with the thread's display name, but only while
+    /// more than one thread is live: single-thread replies stay untagged so
+    /// behavior is unchanged until concurrency is actually in use.
+    private func taggedText(_ text: String, threadKey: String) -> String {
+        let live = state.liveThreads(now: now())
+        guard live.count > 1, let thread = state.thread(forKey: threadKey) else { return text }
+        return "【\(thread.displayName)】 \(text)"
     }
 
     private func draftCodexAutomationSpec(for batch: PendingBatch, config: BridgeConfig) async -> CodexAutomationSpec? {
@@ -1328,79 +1419,94 @@ public final class BridgeService: @unchecked Sendable {
         }
     }
 
-    private func sessionIsExpired(config: BridgeConfig) -> Bool {
-        guard let sessionId = state.codexSession.sessionId, !sessionId.isEmpty else { return true }
-        guard let expiresAt = DateCodec.parse(state.codexSession.expiresAt) else { return false }
-        return expiresAt <= now()
-    }
-
-    private func runActiveCodexJob(jobId: String, config: BridgeConfig, request: PromptRequest, batch: PendingBatch) async {
+    private func runActiveCodexJob(jobId: String, threadKey: String, config: BridgeConfig, request: PromptRequest, batch: PendingBatch) async {
         let replySink = makeReplySink(config)
         do {
-            let response = try await invokeCodexWithRecovery(config: config, request: request, jobId: jobId, replySink: replySink, recipient: batch.handleId, service: batch.service)
-            try await sendOutgoingReply(response, replySink: replySink, recipient: batch.handleId, service: batch.service, config: config, request: request)
+            let response = try await invokeCodexWithRecovery(config: config, request: request, jobId: jobId, threadKey: threadKey, replySink: replySink, recipient: batch.handleId, service: batch.service)
+            try await sendOutgoingReply(response, replySink: replySink, recipient: batch.handleId, service: batch.service, config: config, request: request, threadKey: threadKey)
             recordMessagesSmokeFinalResultIfNeeded(request: request, responseText: response, jobId: jobId)
             updateActiveJob(jobId: jobId) { job in
                 job.setStatus(.completed)
                 job.lastObservedSummary = "Completed."
             }
-            updateCodexSession { session in
-                session.lastCompletedAt = DateCodec.iso(now())
-                session.lastErrorAt = nil
+            _ = try? mutateStateAndSave { state in
+                state.updateThread(key: threadKey, now: now()) { thread in
+                    thread.status = ThreadStatus.idle.rawValue
+                }
             }
         } catch let error as CodexBackendFailure {
             if activeJobStatus(jobId: jobId) == .canceling {
+                markThreadIdle(threadKey)
                 clearActiveJob(jobId: jobId)
                 return
-            }
-            updateCodexSession { session in
-                session.lastErrorAt = DateCodec.iso(now())
             }
             updateActiveJob(jobId: jobId) { job in
                 job.setStatus(.failed)
                 job.lastObservedSummary = error.blockedText ?? error.message
             }
+            _ = try? mutateStateAndSave { state in
+                state.updateThread(key: threadKey, now: now()) { thread in
+                    thread.status = ThreadStatus.failed.rawValue
+                }
+            }
             recordMessagesSmokeFinalResultIfNeeded(request: request, responseText: error.blockedText ?? error.message, jobId: jobId, forcedStatus: "failed")
-            try? await sendReplyRecording(replySink, recipient: batch.handleId, service: batch.service, text: failureText(error))
+            try? await sendReplyRecording(replySink, recipient: batch.handleId, service: batch.service, text: taggedText(failureText(error), threadKey: threadKey), threadKey: threadKey)
         } catch {
             if activeJobStatus(jobId: jobId) == .canceling {
+                markThreadIdle(threadKey)
                 clearActiveJob(jobId: jobId)
                 return
             }
             let detail = String(describing: error)
-            updateCodexSession { session in
-                session.lastErrorAt = DateCodec.iso(now())
-            }
             updateActiveJob(jobId: jobId) { job in
                 job.setStatus(.failed)
                 job.lastObservedSummary = detail
             }
+            _ = try? mutateStateAndSave { state in
+                state.updateThread(key: threadKey, now: now()) { thread in
+                    thread.status = ThreadStatus.failed.rawValue
+                }
+            }
             recordMessagesSmokeFinalResultIfNeeded(request: request, responseText: detail, jobId: jobId, forcedStatus: "failed")
-            try? await sendReplyRecording(replySink, recipient: batch.handleId, service: batch.service, text: "I hit an error while working on that:\n\(detail)")
+            try? await sendReplyRecording(replySink, recipient: batch.handleId, service: batch.service, text: taggedText("I hit an error while working on that:\n\(detail)", threadKey: threadKey), threadKey: threadKey)
         }
         clearActiveJob(jobId: jobId)
     }
 
-    private func invokeCodexWithRecovery(config: BridgeConfig, request: PromptRequest, jobId: String, replySink: ReplySink, recipient: String, service: String) async throws -> String {
-        let expired = sessionIsExpired(config: config)
-        if expired {
-            resetCodexSession(config: config)
+    private func markThreadIdle(_ threadKey: String) {
+        _ = try? mutateStateAndSave { state in
+            state.updateThread(key: threadKey, now: now()) { thread in
+                thread.status = ThreadStatus.idle.rawValue
+            }
         }
-        return try await invokeCodex(config: config, request: request, sessionId: expired ? nil : state.codexSession.sessionId, jobId: jobId, replySink: replySink, recipient: recipient, service: service)
     }
 
-    private func invokeCodex(config: BridgeConfig, request: PromptRequest, sessionId: String?, jobId: String, replySink: ReplySink, recipient: String, service: String) async throws -> String {
+    private func invokeCodexWithRecovery(config: BridgeConfig, request: PromptRequest, jobId: String, threadKey: String, replySink: ReplySink, recipient: String, service: String) async throws -> String {
+        let nowDate = now()
+        let thread = state.thread(forKey: threadKey)
+        let expired = thread.map { $0.isExpired(now: nowDate) || $0.codexThreadId == nil } ?? true
+        let sessionId = expired ? nil : thread?.codexThreadId
+        return try await invokeCodex(config: config, request: request, sessionId: sessionId, jobId: jobId, threadKey: threadKey, replySink: replySink, recipient: recipient, service: service)
+    }
+
+    private func invokeCodex(config: BridgeConfig, request: PromptRequest, sessionId: String?, jobId: String, threadKey: String, replySink: ReplySink, recipient: String, service: String) async throws -> String {
+        var backendConfig = config
+        if let threadCwd = state.thread(forKey: threadKey)?.cwd {
+            backendConfig.codex.cwd = threadCwd
+        }
         let backend: any CodexBackend = useDefaultCodexBackend
-            ? makeDefaultCodex(config, interactiveCallbackResponder(jobId: jobId, replySink: replySink, recipient: recipient, service: service, config: config))
-            : makeCodex(config)
+            ? makeDefaultCodex(backendConfig, interactiveCallbackResponder(jobId: jobId, replySink: replySink, recipient: recipient, service: service, config: config))
+            : makeCodex(backendConfig)
         let result = try await backend.invoke(request, sessionId: sessionId) { [weak self] event in
             guard let self else { return }
-            self.handleCodexStreamEvent(event, jobId: jobId, config: config, replySink: replySink, recipient: recipient, service: service)
+            self.handleCodexStreamEvent(event, jobId: jobId, threadKey: threadKey, config: config, replySink: replySink, recipient: recipient, service: service)
         }
-        updateCodexSession { session in
-            session.sessionId = result.sessionId ?? session.sessionId
-            if session.startedAt == nil { session.startedAt = DateCodec.iso(now()) }
-            session.expiresAt = DateCodec.iso(now().addingTimeInterval(Double(config.sessionTtlMs) / 1000))
+        let ttlMs = config.codex.effectiveThreadTtlMs(sessionTtlMs: config.sessionTtlMs)
+        _ = try? mutateStateAndSave { state in
+            state.updateThread(key: threadKey, now: now()) { thread in
+                thread.codexThreadId = result.sessionId ?? thread.codexThreadId
+                thread.expiresAt = DateCodec.iso(now().addingTimeInterval(Double(ttlMs) / 1000))
+            }
         }
         updateActiveJob(jobId: jobId) { job in
             job.codexSessionId = result.sessionId ?? job.codexSessionId
@@ -1413,6 +1519,13 @@ public final class BridgeService: @unchecked Sendable {
     public func sendOutgoingReply(_ text: String, replySink: ReplySink, recipient: String, service: String, config: BridgeConfig, request: PromptRequest, threadKey: String? = nil) async throws {
         let safeText = safeUserVisibleText(text)
         let outgoing = prepareOutgoingReply(safeText, config: config)
+        // Tag after directive parsing so 【thread】 prefixes never corrupt
+        // BRIDGE_ATTACH extraction; taggedText no-ops while a single thread
+        // is live.
+        let tag = { (body: String) -> String in
+            guard let threadKey else { return body }
+            return self.taggedText(body, threadKey: threadKey)
+        }
         if !outgoing.attachments.isEmpty {
             for attachment in outgoing.attachments {
                 do {
@@ -1422,14 +1535,14 @@ public final class BridgeService: @unchecked Sendable {
                 }
             }
             if !outgoing.text.isEmpty {
-                try await sendReplyRecording(replySink, recipient: recipient, service: service, text: outgoing.text, threadKey: threadKey)
+                try await sendReplyRecording(replySink, recipient: recipient, service: service, text: tag(outgoing.text), threadKey: threadKey)
             }
         } else {
             if !outgoing.text.isEmpty {
-                try await sendReplyRecording(replySink, recipient: recipient, service: service, text: outgoing.text, threadKey: threadKey)
+                try await sendReplyRecording(replySink, recipient: recipient, service: service, text: tag(outgoing.text), threadKey: threadKey)
             }
             if outgoing.text.isEmpty {
-                try await sendReplyRecording(replySink, recipient: recipient, service: service, text: safeText, threadKey: threadKey)
+                try await sendReplyRecording(replySink, recipient: recipient, service: service, text: tag(safeText), threadKey: threadKey)
             }
         }
     }
@@ -1622,9 +1735,10 @@ public final class BridgeService: @unchecked Sendable {
         }) == true
     }
 
-    private func handleCodexStreamEvent(_ event: CodexStreamEvent, jobId: String, config: BridgeConfig, replySink: ReplySink, recipient: String, service: String) {
+    private func handleCodexStreamEvent(_ event: CodexStreamEvent, jobId: String, threadKey: String, config: BridgeConfig, replySink: ReplySink, recipient: String, service: String) {
         let message: String?
         let immediate: Bool
+        var kind = SentMessageKind.progress
         switch event {
         case .processStarted(let pid):
             updateActiveJob(jobId: jobId) { job in
@@ -1638,8 +1752,10 @@ public final class BridgeService: @unchecked Sendable {
                 job.codexSessionId = sessionId
                 job.lastEventAt = DateCodec.iso(now())
             }
-            updateCodexSession { session in
-                session.sessionId = sessionId
+            _ = try? mutateStateAndSave { state in
+                state.updateThread(key: threadKey, now: now()) { thread in
+                    thread.codexThreadId = sessionId
+                }
             }
             return
         case .turnStarted(let turnId):
@@ -1658,6 +1774,7 @@ public final class BridgeService: @unchecked Sendable {
         case .question(let text):
             message = text
             immediate = true
+            kind = .question
             updateActiveJob(jobId: jobId) { $0.setStatus(.waitingForUser) }
         case .blocker(let text):
             message = safeUserVisibleBlockerText(text) ?? internalBridgeLeakReplacement
@@ -1679,16 +1796,16 @@ public final class BridgeService: @unchecked Sendable {
             job.lastUserUpdateAt = DateCodec.iso(now())
             job.lastEventAt = DateCodec.iso(now())
         }
+        let sendKind = kind
         Task {
-            try? await self.sendReplyRecording(replySink, recipient: recipient, service: service, text: message)
+            try? await self.sendReplyRecording(replySink, recipient: recipient, service: service, text: self.taggedText(message, threadKey: threadKey), threadKey: threadKey, kind: sendKind)
         }
     }
 
     private func shouldSendProgress(jobId: String, config: BridgeConfig, immediate: Bool) -> Bool {
         if immediate { return true }
         guard config.effectiveLongTaskProgressIntervalMs >= 0 else { return false }
-        let snapshot = stateBox.snapshot()
-        guard let job = snapshot.activeJob, job.jobId == jobId else { return false }
+        guard let job = findActiveJob(jobId: jobId) else { return false }
         let anchor = DateCodec.parse(job.lastUserUpdateAt)
             ?? DateCodec.parse(job.lastProgressAt)
             ?? DateCodec.parse(job.startedAt)
@@ -1697,139 +1814,153 @@ public final class BridgeService: @unchecked Sendable {
         return now().timeIntervalSince(anchor) >= interval
     }
 
+    /// Finds a job inside its owning thread; the legacy `state.activeJob`
+    /// mirror only exposes the oldest running job, so per-job reads must
+    /// scan the registry.
+    private func findActiveJob(jobId: String) -> ActiveJob? {
+        let snapshot = stateBox.snapshot()
+        return (snapshot.threads ?? []).first { $0.activeJob?.jobId == jobId }?.activeJob
+    }
+
     private func shouldSendMilestone(jobId: String, config: BridgeConfig) -> Bool {
         false
     }
 
     private func updateActiveJob(jobId: String, _ update: (inout ActiveJob) -> Void) {
-        let stateToSave = stateBox.mutate { state -> BridgeState? in
-            guard var job = state.activeJob, job.jobId == jobId else { return nil }
-            update(&job)
-            state.activeJob = job
-            return state
-        }
-        if let stateToSave {
-            try? stores.state.save(stateToSave)
-        }
-    }
-
-    private func updateCodexSession(_ update: (inout CodexSessionState) -> Void) {
         try? mutateStateAndSave { state in
-            var session = state.codexSession
-            update(&session)
-            state.codexSession = session
-        }
-    }
-
-    private func resetCodexSession(config: BridgeConfig) {
-        let fresh = CodexSessionState(
-            startedAt: DateCodec.iso(now()),
-            expiresAt: DateCodec.iso(now().addingTimeInterval(Double(config.sessionTtlMs) / 1000))
-        )
-        try? mutateStateAndSave { state in
-            state.codexSession = fresh
+            guard let key = state.threads?.first(where: { $0.activeJob?.jobId == jobId })?.key else { return }
+            state.updateThread(key: key, now: now()) { thread in
+                guard var job = thread.activeJob, job.jobId == jobId else { return }
+                update(&job)
+                thread.activeJob = job
+            }
         }
     }
 
     private func activeJobStatus(jobId: String) -> ActiveJobStatus? {
-        let snapshot = stateBox.snapshot()
-        guard snapshot.activeJob?.jobId == jobId else { return nil }
-        return snapshot.activeJob?.statusKind
+        findActiveJob(jobId: jobId)?.statusKind
     }
 
     private func clearActiveJob(jobId: String) {
-        let cleared = stateBox.mutate { state -> Bool in
-            guard state.activeJob?.jobId == jobId else { return false }
-            state.activeJob = nil
-            return true
+        unregisterActiveCodexTask(jobId: jobId)
+        try? mutateStateAndSave { state in
+            guard let key = state.threads?.first(where: { $0.activeJob?.jobId == jobId })?.key else { return }
+            state.updateThread(key: key, now: now()) { thread in
+                thread.activeJob = nil
+            }
         }
-        guard cleared else { return }
-        activeCodexTask = nil
-        try? saveStateSnapshot()
     }
 
+    /// Cancels the oldest running job (via the legacy mirror). Multi-thread
+    /// disambiguation of `/cancel` arrives with Task 10; the pid-kill and
+    /// task-cancel behavior here targets the mirrored job's own thread/task.
     private func cancelActiveJob() -> String {
-        let transition = stateBox.mutate { state -> CancelTransition in
-            var snapshots: [BridgeState] = []
-            let callbackWasPending = state.pendingInteractiveCallback?.status == "pending"
-            if state.cancelPendingInteractiveCallback(failureText: "Canceled by /cancel from Messages.") {
-                snapshots.append(state)
+        let callbackWasPending = state.pendingInteractiveCallback?.status == "pending"
+        if callbackWasPending {
+            // Persist the terminal callback status before clearing it: the
+            // concurrent-save merge only lets a cleared callback stay cleared
+            // when the disk side last saw a terminal status.
+            try? mutateStateAndSave { state in
+                _ = state.cancelPendingInteractiveCallback(failureText: "Canceled by /cancel from Messages.")
             }
-            guard let job = state.activeJob else {
+        }
+        let transition = (try? mutateStateAndSave { state -> CancelTransition in
+            guard let job = state.activeJob, let jobId = job.jobId else {
                 state.clearPendingInteractiveCallback()
-                snapshots.append(state)
                 return CancelTransition(
                     message: callbackWasPending ? "Canceled the pending Codex prompt." : "No active job is running.",
                     processPid: nil,
-                    cancelTask: false,
-                    snapshots: snapshots
+                    cancelTaskJobId: nil
                 )
             }
-            state.activeJob?.setStatus(.canceling)
+            let owningKey = state.threads?.first(where: { $0.activeJob?.jobId == jobId })?.key
             if let pid = job.codexPid {
+                if let owningKey {
+                    state.updateThread(key: owningKey, now: now()) { thread in
+                        thread.activeJob?.setStatus(.canceling)
+                    }
+                }
                 state.clearPendingInteractiveCallback()
-                snapshots.append(state)
                 return CancelTransition(
                     message: callbackWasPending ? "Canceling the active Codex job and pending prompt." : "Canceling the active Codex job.",
                     processPid: pid,
-                    cancelTask: true,
-                    snapshots: snapshots
+                    cancelTaskJobId: jobId
                 )
             }
-            state.activeJob = nil
+            if let owningKey {
+                state.updateThread(key: owningKey, now: now()) { thread in
+                    thread.activeJob = nil
+                    thread.status = ThreadStatus.idle.rawValue
+                }
+            }
             state.clearPendingInteractiveCallback()
-            snapshots.append(state)
             return CancelTransition(
                 message: callbackWasPending ? "Canceled the active Codex job and pending prompt." : "Canceled the active Codex job.",
                 processPid: nil,
-                cancelTask: true,
-                snapshots: snapshots
+                cancelTaskJobId: jobId
             )
-        }
+        }) ?? CancelTransition(message: "I couldn't update bridge state to cancel the job.", processPid: nil, cancelTaskJobId: nil)
         if let pid = transition.processPid {
             _ = terminateProcessTree(rootPid: pid)
         }
-        if transition.cancelTask {
-            activeCodexTask?.cancel()
-        }
-        for snapshot in transition.snapshots {
-            try? stores.state.save(snapshot)
+        if let jobId = transition.cancelTaskJobId {
+            activeCodexTask(forJobId: jobId)?.cancel()
         }
         return transition.message
     }
 
+    /// Runs after the legacy migration, so every persisted job lives inside
+    /// its owning thread by the time this executes.
     private func recoverActiveJobOnStartup() {
-        guard var job = state.activeJob else { return }
-        if let pid = job.codexPid, processIsRunning(pid) {
-            job.status = job.status ?? ActiveJobStatus.running.rawValue
-            job.lastObservedSummary = job.lastObservedSummary ?? "Recovered a running Codex process after helper restart."
-            state.activeJob = job
-        } else {
-            job.setStatus(.failed)
-            job.lastObservedSummary = "The helper restarted while this job was active, and the Codex process is no longer running."
-            state.activeJob = job
+        let nowDate = now()
+        let keysWithJobs = (state.threads ?? []).filter { $0.activeJob != nil }.map(\.key)
+        guard !keysWithJobs.isEmpty else { return }
+        try? mutateStateAndSave { state in
+            for key in keysWithJobs {
+                state.updateThread(key: key, now: nowDate) { thread in
+                    guard var job = thread.activeJob else { return }
+                    if let pid = job.codexPid, self.processIsRunning(pid) {
+                        job.status = job.status ?? ActiveJobStatus.running.rawValue
+                        job.lastObservedSummary = job.lastObservedSummary ?? "Recovered a running Codex process after helper restart."
+                    } else {
+                        job.setStatus(.failed)
+                        job.lastObservedSummary = "The helper restarted while this job was active, and the Codex process is no longer running."
+                    }
+                    thread.activeJob = job
+                }
+            }
         }
     }
 
     private func recoverDetachedActiveJobIfNeeded(config: BridgeConfig) async throws {
-        guard activeCodexTask == nil, var job = state.activeJob, let pid = job.codexPid, !processIsRunning(pid) else { return }
-        let lastActivity = DateCodec.parse(job.lastEventAt) ?? DateCodec.parse(job.startedAt) ?? now()
-        guard now().timeIntervalSince(lastActivity) >= 30 else { return }
-        job.setStatus(.failed)
-        job.lastObservedSummary = "The active Codex process is no longer running."
-        let recoverableBatch = job.recoverableBatch
-        try mutateStateAndSave { state in
-            state.activeJob = nil
-            state.setLastRecoverablePromptBatch(recoverableBatch)
+        let snapshot = stateBox.snapshot()
+        let detachedKeys = (snapshot.threads ?? []).compactMap { thread -> String? in
+            guard let job = thread.activeJob, let jobId = job.jobId else { return nil }
+            guard activeCodexTask(forJobId: jobId) == nil else { return nil }
+            guard let pid = job.codexPid, !processIsRunning(pid) else { return nil }
+            let lastActivity = DateCodec.parse(job.lastEventAt) ?? DateCodec.parse(job.startedAt) ?? now()
+            guard now().timeIntervalSince(lastActivity) >= 30 else { return nil }
+            return thread.key
         }
-        if let recipient = job.recipient, let service = job.service {
-            let retryHint = recoverableBatch == nil ? "Please send the request again." : "Reply \"try again\" to rerun the original request."
-            try? await sendReplyRecording(
-                makeReplySink(config),
-                recipient: recipient,
-                service: service,
-                text: "That active job stopped before it could finish, so I cleared it. \(retryHint)"
-            )
+        for key in detachedKeys {
+            guard let job = stateBox.snapshot().thread(forKey: key)?.activeJob else { continue }
+            let recoverableBatch = job.recoverableBatch
+            try mutateStateAndSave { state in
+                state.updateThread(key: key, now: now()) { thread in
+                    thread.activeJob = nil
+                    thread.status = ThreadStatus.failed.rawValue
+                }
+                state.setLastRecoverablePromptBatch(recoverableBatch)
+            }
+            if let recipient = job.recipient, let service = job.service {
+                let retryHint = recoverableBatch == nil ? "Please send the request again." : "Reply \"try again\" to rerun the original request."
+                try? await sendReplyRecording(
+                    makeReplySink(config),
+                    recipient: recipient,
+                    service: service,
+                    text: "That active job stopped before it could finish, so I cleared it. \(retryHint)"
+                )
+            }
         }
     }
 
@@ -1934,8 +2065,7 @@ private final class LockedResultBox<T>: @unchecked Sendable {
 private struct CancelTransition {
     var message: String
     var processPid: Int32?
-    var cancelTask: Bool
-    var snapshots: [BridgeState]
+    var cancelTaskJobId: String?
 }
 
 public func bridgeLocalCommandName(_ text: String) -> String? {

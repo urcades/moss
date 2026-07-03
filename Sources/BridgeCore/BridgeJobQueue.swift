@@ -5,17 +5,6 @@ public enum BridgeJob: Sendable {
     case interactiveCallbackReply(MessageItem)
     case streamPublish(MessageItem)
     case promptBatch(PendingBatch)
-
-    var canRunDuringActiveJob: Bool {
-        switch self {
-        case .localCommand, .interactiveCallbackReply:
-            return true
-        case .streamPublish:
-            return false
-        case .promptBatch:
-            return false
-        }
-    }
 }
 
 public final class BridgeJobQueue: @unchecked Sendable {
@@ -52,19 +41,13 @@ public final class BridgeJobQueue: @unchecked Sendable {
         lock.unlock()
     }
 
-    public func dequeueNext(hasActiveJob: Bool) -> BridgeJob? {
+    /// Returns the first job the caller's gating policy does not block,
+    /// leaving blocked jobs queued in order. The caller recomputes the
+    /// policy (running threads, concurrency cap) before each call.
+    public func dequeueNext(isBlocked: (BridgeJob) -> Bool) -> BridgeJob? {
         lock.lock()
         defer { lock.unlock() }
-        guard !jobs.isEmpty else { return nil }
-        let index: Int
-        if hasActiveJob {
-            guard let cutThroughIndex = jobs.firstIndex(where: { $0.canRunDuringActiveJob }) else {
-                return nil
-            }
-            index = cutThroughIndex
-        } else {
-            index = 0
-        }
+        guard let index = jobs.firstIndex(where: { !isBlocked($0) }) else { return nil }
         return jobs.remove(at: index)
     }
 }
