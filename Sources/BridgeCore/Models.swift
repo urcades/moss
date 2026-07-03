@@ -23,6 +23,8 @@ public enum BridgeConstants {
     public static let defaultCodexSandboxPolicy = "danger-full-access"
     public static let defaultCodexApprovalPolicy = "never"
     public static let defaultPollIdleMaxIntervalMs = 10_000
+    public static let defaultMaxConcurrentThreads = 3
+    public static let defaultMaxThreads = 12
     public static let allowedCodexSandboxPolicies: Set<String> = ["danger-full-access", "workspace-write", "read-only"]
     public static let allowedCodexApprovalPolicies: Set<String> = ["never", "untrusted", "on-request", "on-failure"]
     public static let localCommands: Set<String> = ["/status", "/cancel", "/reset", "/new", "/help", "/permissions", "/codex"]

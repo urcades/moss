@@ -148,8 +148,8 @@ public func validateConfig(_ config: BridgeConfig) throws {
         ("permissionBroker.scanIntervalMs", config.effectivePermissionBroker.scanIntervalMs),
         ("permissionBroker.recoveryTimeoutMs", config.effectivePermissionBroker.recoveryTimeoutMs),
         ("permissionBroker.maxRecoveryAttempts", config.effectivePermissionBroker.maxRecoveryAttempts),
-        ("codex.maxConcurrentThreads", config.codex.maxConcurrentThreads ?? 3),
-        ("codex.maxThreads", config.codex.maxThreads ?? 12),
+        ("codex.maxConcurrentThreads", config.codex.maxConcurrentThreads ?? BridgeConstants.defaultMaxConcurrentThreads),
+        ("codex.maxThreads", config.codex.maxThreads ?? BridgeConstants.defaultMaxThreads),
         ("codex.threadTtlMs", config.codex.threadTtlMs ?? config.sessionTtlMs)
     ] where value <= 0 {
         throw StoreError.validation("Config field \(name) must be positive.")
@@ -202,8 +202,8 @@ public extension BridgeConfig {
 public extension CodexConfig {
     var effectiveSandboxPolicy: String { sandboxPolicy ?? BridgeConstants.defaultCodexSandboxPolicy }
     var effectiveApprovalPolicy: String { approvalPolicy ?? BridgeConstants.defaultCodexApprovalPolicy }
-    var effectiveMaxConcurrentThreads: Int { maxConcurrentThreads ?? 3 }
-    var effectiveMaxThreads: Int { maxThreads ?? 12 }
+    var effectiveMaxConcurrentThreads: Int { maxConcurrentThreads ?? BridgeConstants.defaultMaxConcurrentThreads }
+    var effectiveMaxThreads: Int { maxThreads ?? BridgeConstants.defaultMaxThreads }
     func effectiveThreadTtlMs(sessionTtlMs: Int) -> Int { threadTtlMs ?? sessionTtlMs }
 }
 
