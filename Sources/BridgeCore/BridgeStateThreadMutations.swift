@@ -92,6 +92,7 @@ extension BridgeState {
 
     public mutating func migrateLegacySessionToThreadRegistryIfNeeded(recipient: String, service: String, now: Date) {
         guard threads == nil else { return }
+        foldLegacyPendingBatchIfNeeded()
         let hasLegacySession = (codexSession.sessionId?.isEmpty == false)
         guard hasLegacySession || activeJob != nil else {
             threads = []

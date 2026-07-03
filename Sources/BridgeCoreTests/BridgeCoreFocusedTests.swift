@@ -4645,7 +4645,7 @@ struct BridgeCoreFocusedTests {
         try await service.tick()
 
         let state = try stores.state.load()
-        try expect(state.pendingBatch?.items.map(\.text) == ["ordinary follow up"], "ordinary active-job text queues as next batch")
+        try expect(state.pendingBatches?.first?.items.map(\.text) == ["ordinary follow up"], "ordinary active-job text queues as next batch")
         let replies = await sink.repliesSnapshot()
         try expect(replies.count == 1, "status command cuts through active job")
         let reply = try expectReply(replies.first)

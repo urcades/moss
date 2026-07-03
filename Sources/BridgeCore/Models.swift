@@ -446,13 +446,15 @@ public struct PendingBatch: Codable, Equatable, Sendable {
     public var startedAt: String
     public var deadlineAt: String
     public var items: [MessageItem]
+    public var threadKey: String?
 
-    public init(handleId: String, service: String, startedAt: String, deadlineAt: String, items: [MessageItem]) {
+    public init(handleId: String, service: String, startedAt: String, deadlineAt: String, items: [MessageItem], threadKey: String? = nil) {
         self.handleId = handleId
         self.service = service
         self.startedAt = startedAt
         self.deadlineAt = deadlineAt
         self.items = items
+        self.threadKey = threadKey
     }
 }
 
@@ -678,8 +680,9 @@ public struct BridgeState: Codable, Equatable, Sendable {
     public var streamPublishLedger: [String: StreamPublishRecord]?
     public var threads: [BridgeThread]?
     public var sentMessageIndex: [SentMessageRef]?
+    public var pendingBatches: [PendingBatch]?
 
-    public init(lastProcessedGuid: String?, lastProcessedRowId: Int64, pendingBatch: PendingBatch?, activeJob: ActiveJob?, codexSession: CodexSessionState, automationRoutes: [CodexAutomationRoute]? = nil, lastOutboundSend: OutboundSendRecord? = nil, recentMediaRefs: [RecentMediaRef]? = nil, liveSmokeResults: [LiveSmokeResult]? = nil, automationCreationStatus: AutomationCreationStatus? = nil, pendingInteractiveCallback: PendingInteractiveCallback? = nil, lastRecoverablePromptBatch: PendingBatch? = nil, streamPublishLedger: [String: StreamPublishRecord]? = nil, threads: [BridgeThread]? = nil, sentMessageIndex: [SentMessageRef]? = nil) {
+    public init(lastProcessedGuid: String?, lastProcessedRowId: Int64, pendingBatch: PendingBatch?, activeJob: ActiveJob?, codexSession: CodexSessionState, automationRoutes: [CodexAutomationRoute]? = nil, lastOutboundSend: OutboundSendRecord? = nil, recentMediaRefs: [RecentMediaRef]? = nil, liveSmokeResults: [LiveSmokeResult]? = nil, automationCreationStatus: AutomationCreationStatus? = nil, pendingInteractiveCallback: PendingInteractiveCallback? = nil, lastRecoverablePromptBatch: PendingBatch? = nil, streamPublishLedger: [String: StreamPublishRecord]? = nil, threads: [BridgeThread]? = nil, sentMessageIndex: [SentMessageRef]? = nil, pendingBatches: [PendingBatch]? = nil) {
         self.lastProcessedGuid = lastProcessedGuid
         self.lastProcessedRowId = lastProcessedRowId
         self.pendingBatch = pendingBatch
@@ -695,6 +698,7 @@ public struct BridgeState: Codable, Equatable, Sendable {
         self.streamPublishLedger = streamPublishLedger
         self.threads = threads
         self.sentMessageIndex = sentMessageIndex
+        self.pendingBatches = pendingBatches
     }
 }
 

@@ -1,43 +1,84 @@
 import Foundation
 
 extension BridgeState {
-    mutating func appendPendingBatchMessage(
+    /// Folds the legacy singular pendingBatch into the keyed set so a batch
+    /// persisted by an older build can never be stranded.
+    mutating func foldLegacyPendingBatchIfNeeded() {
+        guard let legacy = pendingBatch else { return }
+        pendingBatch = nil
+        var batches = pendingBatches ?? []
+        if let index = batches.firstIndex(where: { $0.threadKey == nil && $0.handleId == legacy.handleId && $0.service == legacy.service }) {
+            batches[index].items = legacy.items + batches[index].items
+            if legacy.deadlineAt > batches[index].deadlineAt { batches[index].deadlineAt = legacy.deadlineAt }
+        } else {
+            batches.insert(legacy, at: 0)
+        }
+        pendingBatches = batches
+    }
+
+    public mutating func appendPendingBatchMessage(
         _ message: MessageItem,
+        threadKey: String?,
         batchWindowMs: Int,
         messageDate: Date
     ) -> PendingBatch? {
+        foldLegacyPendingBatchIfNeeded()
         let deadline = DateCodec.iso(messageDate.addingTimeInterval(Double(batchWindowMs) / 1000))
-        guard var pendingBatch else {
-            self.pendingBatch = PendingBatch(
+        var batches = pendingBatches ?? []
+        guard let index = batches.firstIndex(where: { $0.threadKey == threadKey && $0.handleId == message.handleId && $0.service == message.service }) else {
+            var batch = PendingBatch(
                 handleId: message.handleId,
                 service: message.service,
                 startedAt: DateCodec.iso(messageDate),
                 deadlineAt: deadline,
                 items: [message]
             )
+            batch.threadKey = threadKey
+            batches.append(batch)
+            pendingBatches = batches
             return nil
         }
-        if let currentDeadline = DateCodec.parse(pendingBatch.deadlineAt), messageDate > currentDeadline {
-            let finalized = pendingBatch
-            self.pendingBatch = PendingBatch(
+        if let currentDeadline = DateCodec.parse(batches[index].deadlineAt), messageDate > currentDeadline {
+            let finalized = batches.remove(at: index)
+            var batch = PendingBatch(
                 handleId: message.handleId,
                 service: message.service,
                 startedAt: DateCodec.iso(messageDate),
                 deadlineAt: deadline,
                 items: [message]
             )
+            batch.threadKey = threadKey
+            batches.append(batch)
+            pendingBatches = batches
             return finalized
         }
-        pendingBatch.items.append(message)
-        pendingBatch.deadlineAt = deadline
-        self.pendingBatch = pendingBatch
+        batches[index].items.append(message)
+        batches[index].deadlineAt = deadline
+        pendingBatches = batches
         return nil
     }
 
-    mutating func finalizePendingBatchForQueue() -> PendingBatch? {
-        guard let batch = pendingBatch else { return nil }
-        pendingBatch = nil
-        return batch
+    public mutating func finalizeExpiredPendingBatches(now: Date) -> [PendingBatch] {
+        foldLegacyPendingBatchIfNeeded()
+        var batches = pendingBatches ?? []
+        var finalized: [PendingBatch] = []
+        batches.removeAll { batch in
+            guard let deadline = DateCodec.parse(batch.deadlineAt) else {
+                finalized.append(batch)
+                return true
+            }
+            if deadline <= now { finalized.append(batch); return true }
+            return false
+        }
+        pendingBatches = batches.isEmpty ? nil : batches
+        return finalized
+    }
+
+    public mutating func finalizeAllPendingBatches() -> [PendingBatch] {
+        foldLegacyPendingBatchIfNeeded()
+        let batches = pendingBatches ?? []
+        pendingBatches = nil
+        return batches
     }
 
     mutating func takeLastRecoverablePromptBatch(for message: MessageItem) -> PendingBatch? {
@@ -48,6 +89,7 @@ extension BridgeState {
         }
         lastRecoverablePromptBatch = nil
         pendingBatch = nil
+        pendingBatches = nil
         return batch
     }
 

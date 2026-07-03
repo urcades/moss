@@ -174,7 +174,7 @@ public final class BridgeService: @unchecked Sendable {
     }
 
     private func hasPendingTickWork(_ state: BridgeState) -> Bool {
-        if state.pendingBatch != nil { return true }
+        if state.pendingBatch != nil || state.pendingBatches?.isEmpty == false { return true }
         if state.activeJob != nil { return true }
         if state.pendingInteractiveCallback?.status == "pending" { return true }
         if let ledger = state.streamPublishLedger,
@@ -213,7 +213,7 @@ public final class BridgeService: @unchecked Sendable {
             if let command = localCommandName(message.text), message.attachments.isEmpty {
                 jobQueue.enqueueLocalCommand(command, message)
             } else {
-                appendToPendingBatch(config: config, message: message)
+                appendToPendingBatch(config: config, message: message, threadKey: nil)
             }
             return
         }
@@ -222,7 +222,7 @@ public final class BridgeService: @unchecked Sendable {
             jobQueue.enqueueLocalCommand(command, message)
             return
         }
-        appendToPendingBatch(config: config, message: message)
+        appendToPendingBatch(config: config, message: message, threadKey: nil)
     }
 
     private func replayLastRecoverableBatchIfRequested(_ message: MessageItem) -> Bool {
@@ -240,10 +240,10 @@ public final class BridgeService: @unchecked Sendable {
         shouldDeferMessageForMissingAttachments(message, now: now)
     }
 
-    private func appendToPendingBatch(config: BridgeConfig, message: MessageItem) {
+    private func appendToPendingBatch(config: BridgeConfig, message: MessageItem, threadKey: String?) {
         let messageDate = DateCodec.parse(message.receivedAt) ?? now()
         let finalized = stateBox.mutate { state in
-            state.appendPendingBatchMessage(message, batchWindowMs: config.batchWindowMs, messageDate: messageDate)
+            state.appendPendingBatchMessage(message, threadKey: threadKey, batchWindowMs: config.batchWindowMs, messageDate: messageDate)
         }
         if let finalized {
             jobQueue.enqueuePromptBatch(finalized)
@@ -251,22 +251,19 @@ public final class BridgeService: @unchecked Sendable {
     }
 
     @discardableResult
-    private func finalizePendingBatch() -> PendingBatch? {
-        let batch = stateBox.mutate { state in
-            state.finalizePendingBatchForQueue()
+    private func finalizePendingBatch() -> [PendingBatch] {
+        let batches = stateBox.mutate { state in
+            state.finalizeAllPendingBatches()
         }
-        if let batch {
-            jobQueue.enqueuePromptBatch(batch)
-        }
-        return batch
+        for batch in batches { jobQueue.enqueuePromptBatch(batch) }
+        return batches
     }
 
     private func syncPendingBatch(config: BridgeConfig) async throws {
-        guard let pending = state.pendingBatch else { return }
-        guard let deadline = DateCodec.parse(pending.deadlineAt), deadline > now() else {
-            finalizePendingBatch()
-            return
+        let expired = stateBox.mutate { state in
+            state.finalizeExpiredPendingBatches(now: now())
         }
+        for batch in expired { jobQueue.enqueuePromptBatch(batch) }
     }
 
     @discardableResult
@@ -1010,6 +1007,19 @@ public final class BridgeService: @unchecked Sendable {
         }
     }
 
+    /// Prefers the legacy singular batch (pre-fold) then falls back to the
+    /// first keyed batch, since /status is display-only and should not
+    /// trigger a fold as a side effect.
+    private func firstPendingBatchStatusText() -> String {
+        if let batch = state.pendingBatch {
+            return "\(batch.items.count) item(s)"
+        }
+        if let batch = state.pendingBatches?.first {
+            return "\(batch.items.count) item(s)"
+        }
+        return "none"
+    }
+
     private func repairStatusText() -> String {
         var parts: [String] = []
         if state.activeJob != nil {
@@ -1140,14 +1150,14 @@ public final class BridgeService: @unchecked Sendable {
             Messages Codex Bridge status:
             Last processed row id: \(state.lastProcessedRowId)
             Last processed guid: \(state.lastProcessedGuid ?? "none")
-            Pending batch: \(state.pendingBatch.map { "\($0.items.count) item(s)" } ?? "none")
+            Pending batch: \(firstPendingBatchStatusText())
             Active job: \(state.activeJob?.promptPreview ?? "none")
             Active job status: \(state.activeJob?.status ?? "none")
             Active job last update: \(state.activeJob?.lastObservedSummary ?? "none")
             Repair status: \(repairStatusText())
             Pending interactive callback: \(pendingInteractiveCallbackStatusText())
             Last outbound send: \(lastOutboundSendStatusText())
-            Queued next batch: \(state.pendingBatch.map { "\($0.items.count) item(s)" } ?? "none")
+            Queued next batch: \(firstPendingBatchStatusText())
             Codex session id: \(state.codexSession.sessionId ?? "none")
             Codex thread link: \(state.codexSession.sessionId.map(codexThreadDeepLink) ?? "none")
             Session expires at: \(state.codexSession.expiresAt ?? "none")

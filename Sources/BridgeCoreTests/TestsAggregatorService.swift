@@ -7,6 +7,39 @@ func runAggregatorServiceTests() async throws {
     try await testTextDeliveryEvidenceCapturesGuid()
     try await testAttachmentDeliveryEvidenceCapturesGuid()
     try await testSendReplyRecordingIndexesSentGuidByThread()
+    try testPendingBatchesKeyedByThread()
+    try testLegacyPendingBatchFoldsIntoKeyedBatches()
+}
+
+func testPendingBatchesKeyedByThread() throws {
+    var state = defaultBridgeState()
+    let base = DateCodec.parse("2026-07-03T12:00:00.000Z")!
+    let m1 = MessageItem.forTesting(rowId: 1, guid: "g1", text: "anchored msg")
+    let m2 = MessageItem.forTesting(rowId: 2, guid: "g2", text: "unrouted msg")
+    var finalized = state.appendPendingBatchMessage(m1, threadKey: "blog", batchWindowMs: 11_000, messageDate: base)
+    try expect(finalized == nil, "first message opens a batch")
+    finalized = state.appendPendingBatchMessage(m2, threadKey: nil, batchWindowMs: 11_000, messageDate: base)
+    try expect(finalized == nil, "different destination opens a second batch, does not finalize the first")
+    try expect(state.pendingBatches?.count == 2, "two concurrent destination batches")
+    let expired = state.finalizeExpiredPendingBatches(now: base.addingTimeInterval(12))
+    try expect(expired.count == 2, "past-deadline batches finalize")
+    try expect(state.pendingBatches?.isEmpty != false, "finalized batches leave the pending set")
+}
+
+func testLegacyPendingBatchFoldsIntoKeyedBatches() throws {
+    var state = defaultBridgeState()
+    let base = DateCodec.parse("2026-07-03T12:00:00.000Z")!
+    let legacyItem = MessageItem.forTesting(rowId: 5, guid: "legacy-5", text: "old message")
+    state.pendingBatch = PendingBatch(
+        handleId: "+15206099095", service: "iMessage",
+        startedAt: "2026-07-03T11:59:50.000Z", deadlineAt: "2026-07-03T12:00:01.000Z",
+        items: [legacyItem]
+    )
+    let m = MessageItem.forTesting(rowId: 6, guid: "g6", text: "new message")
+    _ = state.appendPendingBatchMessage(m, threadKey: nil, batchWindowMs: 11_000, messageDate: base)
+    try expect(state.pendingBatch == nil, "legacy singular batch is folded on first touch")
+    try expect(state.pendingBatches?.count == 1, "legacy batch and new message share the unrouted destination batch")
+    try expect(state.pendingBatches?.first?.items.map(\.guid) == ["legacy-5", "g6"], "legacy items precede new ones")
 }
 
 func testMessageSourceReadsReplyAndTapbackColumns() async throws {

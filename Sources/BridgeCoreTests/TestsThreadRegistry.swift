@@ -312,6 +312,12 @@ extension BridgeThread {
     }
 }
 
+extension MessageItem {
+    static func forTesting(rowId: Int64, guid: String, text: String) -> MessageItem {
+        MessageItem(rowId: rowId, guid: guid, text: text, handleId: "+15206099095", service: "iMessage", receivedAt: "2026-07-03T12:00:00.000Z", attachments: [])
+    }
+}
+
 extension ActiveJob {
     static func forTesting(jobId: String, threadKey: String? = nil) -> ActiveJob {
         var job = ActiveJob(

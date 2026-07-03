@@ -109,7 +109,10 @@ struct CodexMsgCtlSwift {
             print("Codex cwd: \(config.codex.cwd)")
             print("Last processed row id: \(state.lastProcessedRowId)")
             print("Last processed guid: \(state.lastProcessedGuid ?? "none")")
-            print("Pending batch: \(state.pendingBatch.map { "\($0.items.count) item(s)" } ?? "none")")
+            let pendingBatchStatus = state.pendingBatch.map { "\($0.items.count) item(s)" }
+                ?? state.pendingBatches?.first.map { "\($0.items.count) item(s)" }
+                ?? "none"
+            print("Pending batch: \(pendingBatchStatus)")
             print("Active job: \(state.activeJob?.promptPreview ?? "none")")
             print("Active job status: \(state.activeJob?.status ?? "none")")
             print("Active job latest progress: \(state.activeJob?.lastObservedSummary ?? "none")")
