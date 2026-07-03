@@ -26,6 +26,64 @@ func runAggregatorServiceTests() async throws {
     try testRecoverableSlotsMergeUnion()
     try await testThreadsCommandListsRegistry()
     try await testStatusListsEachRunningThread()
+    try await testAnchoredCancelAtIdleThreadDoesNotRedirect()
+    try testRemoveRecoverablePromptBatchPreservesOtherDestinations()
+}
+
+func testAnchoredCancelAtIdleThreadDoesNotRedirect() async throws {
+    let paths = testPaths()
+    try ensureRuntimeDirectories(paths)
+    let stores = RuntimeStores(paths: paths)
+    var config = defaultBridgeConfig(paths: paths)
+    config.allowedSender = "+15206099095"
+    try stores.config.save(config)
+    var seeded = defaultBridgeState()
+    var runningThread = BridgeThread.forTesting(key: "running")
+    runningThread.activeJob = ActiveJob.forTesting(jobId: "job-running", threadKey: "running")
+    runningThread.status = ThreadStatus.running.rawValue
+    seeded.upsertThread(runningThread)
+    seeded.upsertThread(BridgeThread.forTesting(key: "idle"))
+    try stores.state.save(seeded)
+    let fixedNow = DateCodec.parse("2026-07-03T12:00:00.000Z")!
+    let service = BridgeService(
+        paths: paths,
+        stores: stores,
+        makeSource: { _ in AggregatorQueueMessageSource(messages: []) },
+        makeReplySink: { _ in AggregatorCapturingReplySink() },
+        makeCodex: { _ in AggregatorRecordingCodexBackend(response: "unused", sessionIdToReturn: "sess-unused") },
+        now: { fixedNow }
+    )
+    try await service.initialize()
+
+    let reply = service.runLocalCommand("/cancel", anchorKey: "idle")
+
+    try expect(reply == "No active job is running in 【idle】.", "anchored cancel at an idle thread reports that thread instead of redirecting")
+    let after = try stores.state.load()
+    try expect(after.thread(forKey: "running")?.activeJob?.jobId == "job-running", "the other thread's running job is untouched")
+}
+
+func testRemoveRecoverablePromptBatchPreservesOtherDestinations() throws {
+    var state = defaultBridgeState()
+    var blogBatch = PendingBatch(
+        handleId: "+15206099095", service: "iMessage",
+        startedAt: "2026-07-03T11:00:00.000Z", deadlineAt: "2026-07-03T11:00:11.000Z",
+        items: [MessageItem.forTesting(rowId: 1, guid: "b1", text: "blog work")]
+    )
+    blogBatch.threadKey = "blog"
+    var docsBatch = PendingBatch(
+        handleId: "+15206099095", service: "iMessage",
+        startedAt: "2026-07-03T11:30:00.000Z", deadlineAt: "2026-07-03T11:30:11.000Z",
+        items: [MessageItem.forTesting(rowId: 2, guid: "d1", text: "docs work")]
+    )
+    docsBatch.threadKey = "docs"
+    state.setLastRecoverablePromptBatch(blogBatch)
+    state.setLastRecoverablePromptBatch(docsBatch)
+
+    state.removeRecoverablePromptBatch(matching: docsBatch)
+
+    try expect(state.lastRecoverablePromptBatches?.count == 1, "only the matching destination's slot is removed")
+    try expect(state.lastRecoverablePromptBatches?.first?.threadKey == "blog", "the other destination's slot survives")
+    try expect(state.lastRecoverablePromptBatch?.threadKey == "blog", "the legacy mirror re-points at the newest survivor")
 }
 
 func testTickExpiresIdleThreads() async throws {

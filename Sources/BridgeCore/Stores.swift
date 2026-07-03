@@ -566,6 +566,11 @@ private func mergeThread(incoming: BridgeThread, existing: BridgeThread) -> Brid
     return merged
 }
 
+// Union has a deliberate forward-biased cost: a batch consumed by "try again"
+// can resurrect on disk when another destination's save unions it back
+// (removal has no tombstone). Bounded by the cap, replace-by-destination, and
+// consume-on-take; the fold clears everything only when the legacy mirror is
+// nil. Don't "fix" either half in isolation.
 private func mergeRecoverablePromptBatches(incoming: [PendingBatch], existing: [PendingBatch]) -> [PendingBatch] {
     var byDestination: [String: PendingBatch] = [:]
     // existing first, then incoming with >=: the newest startedAt wins per

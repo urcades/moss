@@ -27,7 +27,7 @@ public enum BridgeConstants {
     public static let defaultMaxThreads = 12
     public static let allowedCodexSandboxPolicies: Set<String> = ["danger-full-access", "workspace-write", "read-only"]
     public static let allowedCodexApprovalPolicies: Set<String> = ["never", "untrusted", "on-request", "on-failure"]
-    public static let localCommands: Set<String> = ["/status", "/cancel", "/reset", "/new", "/help", "/permissions", "/codex"]
+    public static let localCommands: Set<String> = ["/status", "/threads", "/cancel", "/reset", "/new", "/help", "/permissions", "/codex"]
     public static let baseBridgeInstructions = """
     You are replying through Apple Messages on a Mac.
     Return plain text only.

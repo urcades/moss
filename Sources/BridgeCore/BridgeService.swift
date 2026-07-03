@@ -869,7 +869,7 @@ public final class BridgeService: @unchecked Sendable {
         case "/codex trusted-gates runbook":
             return trustedGateRunbookText()
         default:
-            return "Use /codex status, /codex status verbose, /codex open, /codex history, /codex automations, /codex gates, /codex gates verbose, /codex trusted-gates, /codex trusted-gates runbook, /codex retry-last-send, or /codex smoke text|attachment|automation|callback|bridge-attach|generated-image|edit-image-check|app-server-callback|mcp-elicitation-callback|app-server|inbound-image-check|outbound-image-check|chrome|browser|computer-use."
+            return "Use /codex status, /codex status verbose, /codex open, /codex history, /codex automations, /codex gates, /codex gates verbose, /codex trusted-gates, /codex trusted-gates runbook, /codex retry-last-send, or /codex smoke text|attachment|automation|callback|bridge-attach|generated-image|edit-image-check|app-server-callback|mcp-elicitation-callback|app-server|inbound-image-check|outbound-image-check|chrome|browser|computer-use|multithread|reply-anchor."
         }
     }
 
@@ -1237,6 +1237,8 @@ public final class BridgeService: @unchecked Sendable {
             /codex smoke bridge-attach - verify BRIDGE_ATTACH sends media before success text
             /codex smoke generated-image - ask Codex to create and BRIDGE_ATTACH a marked image
             /codex smoke edit-image-check - ask Codex to edit the latest chat image and BRIDGE_ATTACH the result
+            /codex smoke multithread - run two tagged probe threads through the registry pipeline
+            /codex smoke reply-anchor - verify inline-reply anchoring resolves to the probe thread
             /codex smoke automation - create an inactive marked automation and route
             /codex smoke callback - create a pending callback and verify the next reply is routed to it
             /codex smoke app-server-callback - start a real app-server requestUserInput callback turn and reply to finish it
@@ -2006,6 +2008,12 @@ public final class BridgeService: @unchecked Sendable {
         if let anchorKey, let anchored = running.first(where: { $0.key == anchorKey }) {
             return cancelJob(threadKey: anchored.key)
         }
+        if let anchorKey, let anchoredThread = state.thread(forKey: anchorKey), anchoredThread.closedAt == nil {
+            // An anchored /cancel must never redirect to a different
+            // thread's job; falling through here would kill whichever
+            // other thread happens to be running.
+            return "No active job is running in 【\(anchoredThread.displayName)】."
+        }
         if running.count > 1 {
             let names = running.map { "【\($0.displayName)】" }.joined(separator: ", ")
             return "Multiple threads are running: \(names). Reply to one of that thread's messages with /cancel to pick it."
@@ -2018,7 +2026,8 @@ public final class BridgeService: @unchecked Sendable {
     /// targeted. A pending interactive callback is canceled only when it
     /// belongs to the targeted job (or when no job is targeted at all,
     /// matching the legacy single-job behavior); a different running job's
-    /// pending prompt is left untouched.
+    /// pending prompt is left untouched. Smoke callbacks are created with a
+    /// nil jobId and are deliberately swept by any targeted cancel.
     private func cancelJob(threadKey: String?) -> String {
         let pendingCallback = state.pendingInteractiveCallback
         let targetJobId = threadKey.flatMap { state.thread(forKey: $0)?.activeJob?.jobId }
@@ -2250,11 +2259,6 @@ public func bridgeLocalCommandName(_ text: String) -> String? {
         return "/codex"
     }
     let command = normalized.split(separator: " ").first.map(String.init)
-    // "/threads" is not (yet) in BridgeConstants.localCommands, which this
-    // task's file ownership boundary keeps off-limits; recognize it here
-    // alongside the allowlist so /threads dispatches like the other
-    // Task-11-owned commands without touching Models.swift.
-    if command == "/threads" { return "/threads" }
     guard let command, command != "/codex", BridgeConstants.localCommands.contains(command) else { return nil }
     return command
 }
@@ -2289,7 +2293,9 @@ private let supportedBridgeCodexSmokeSubcommands: Set<String> = [
     "outbound-image-check",
     "chrome",
     "browser",
-    "computer-use"
+    "computer-use",
+    "multithread",
+    "reply-anchor"
 ]
 
 private func failureText(_ error: CodexBackendFailure) -> String {

@@ -163,7 +163,7 @@ extension BridgeState {
     /// into the legacy singular field for external readers. A nil batch is a
     /// no-op on the keyed list: the legacy clear-everything behavior would
     /// drop another thread's recoverable work under concurrency.
-    mutating func setLastRecoverablePromptBatch(_ batch: PendingBatch?) {
+    public mutating func setLastRecoverablePromptBatch(_ batch: PendingBatch?) {
         foldLegacyRecoverablePromptBatchIfNeeded()
         guard let batch else { return }
         var batches = lastRecoverablePromptBatches ?? []
@@ -174,6 +174,18 @@ extension BridgeState {
         }
         lastRecoverablePromptBatches = batches
         lastRecoverablePromptBatch = batch
+    }
+
+    /// Removes the keyed recoverable slot matching `batch`'s destination and
+    /// re-points the legacy mirror at the newest survivor. Repair uses this
+    /// after staging a replay: a bare nil write to the legacy mirror would
+    /// clear every destination's slot via the fold rule above.
+    public mutating func removeRecoverablePromptBatch(matching batch: PendingBatch) {
+        foldLegacyRecoverablePromptBatchIfNeeded()
+        var batches = lastRecoverablePromptBatches ?? []
+        batches.removeAll { recoverableBatchDestinationMatches($0, batch) }
+        lastRecoverablePromptBatches = batches.isEmpty ? nil : batches
+        lastRecoverablePromptBatch = batches.last
     }
 
     mutating func setPendingInteractiveCallback(_ callback: PendingInteractiveCallback) {

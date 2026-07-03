@@ -78,13 +78,26 @@ public func runBridgeRepair(
         var next = originalState
         if let staleJob {
             next.activeJob = nil
-            next.lastRecoverablePromptBatch = staleJob.recoverableBatch
+            // The job lives inside its owning thread post-migration; clearing
+            // only the legacy mirror would be undone by the next mirror sync.
+            if let jobId = staleJob.jobId, var threads = next.threads,
+               let index = threads.firstIndex(where: { $0.activeJob?.jobId == jobId }) {
+                threads[index].activeJob = nil
+                threads[index].status = ThreadStatus.idle.rawValue
+                next.threads = threads
+            }
+            if next.threads != nil {
+                next.syncLegacyMirrors()
+            }
+            next.setLastRecoverablePromptBatch(staleJob.recoverableBatch)
         }
         if options.replay {
             next.pendingBatch = replayPlan.replayBatch
             replayStaged = replayPlan.replayBatch != nil
-            if replayStaged {
-                next.lastRecoverablePromptBatch = nil
+            if replayStaged, let consumed = staleJob?.recoverableBatch {
+                // Consume only the replayed destination's slot; other
+                // threads' recoverable batches must survive the repair.
+                next.removeRecoverablePromptBatch(matching: consumed)
             }
         }
         if let last = replayPlan.replayBatch?.items.last ?? missedMessages.last {
