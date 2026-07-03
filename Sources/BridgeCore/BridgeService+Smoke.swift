@@ -323,6 +323,13 @@ extension BridgeService {
             }
             return created
         }
+        func closeProbeThreads() {
+            try? mutateStateAndSave { state in
+                for key in keys {
+                    state.closeThread(key: key, now: now())
+                }
+            }
+        }
         func probeBatch(ordinal: String, key: String) -> PendingBatch {
             PendingBatch(
                 handleId: message.handleId,
@@ -345,34 +352,45 @@ extension BridgeService {
         }
         let cap = config.codex.effectiveMaxConcurrentThreads
         let runMode: String
-        if cap >= 2 {
-            runMode = "concurrent"
-            try await startPromptBatch(probeBatch(ordinal: "one", key: keys[0]))
-            try await startPromptBatch(probeBatch(ordinal: "two", key: keys[1]))
-            guard try await waitForThreadJobsToFinish(keys: keys) else {
-                return multithreadTimeoutSummary(marker: marker, keys: keys)
-            }
-        } else {
-            runMode = "sequential (maxConcurrentThreads is \(cap))"
-            for (ordinal, key) in zip(["one", "two"], keys) {
-                try await startPromptBatch(probeBatch(ordinal: ordinal, key: key))
-                guard try await waitForThreadJobsToFinish(keys: [key]) else {
+        // A thrown IO/pipeline error must not leave the probes open: lingering
+        // probe threads flip 【thread】 tagging on for ordinary replies until
+        // TTL expiry. The timeout path deliberately returns without closing
+        // (a probe job may still be running; /codex status or /cancel owns it).
+        do {
+            if cap >= 2 {
+                runMode = "concurrent"
+                try await startPromptBatch(probeBatch(ordinal: "one", key: keys[0]))
+                try await startPromptBatch(probeBatch(ordinal: "two", key: keys[1]))
+                guard try await waitForThreadJobsToFinish(keys: keys) else {
                     return multithreadTimeoutSummary(marker: marker, keys: keys)
                 }
+            } else {
+                runMode = "sequential (maxConcurrentThreads is \(cap))"
+                for (ordinal, key) in zip(["one", "two"], keys) {
+                    try await startPromptBatch(probeBatch(ordinal: ordinal, key: key))
+                    guard try await waitForThreadJobsToFinish(keys: [key]) else {
+                        return multithreadTimeoutSummary(marker: marker, keys: keys)
+                    }
+                }
             }
+        } catch {
+            closeProbeThreads()
+            throw error
         }
-        let finished = try stores.state.load()
+        let finished: BridgeState
+        do {
+            finished = try stores.state.load()
+        } catch {
+            closeProbeThreads()
+            throw error
+        }
         let liveCount = finished.liveThreads(now: now()).count
         let threadLines = keys.map { key -> String in
             let thread = finished.thread(forKey: key)
             return "【\(thread?.displayName ?? key)】 \(thread?.threadStatus.rawValue ?? "missing") session=\(thread?.codexThreadId ?? "none")"
         }
         let failedKeys = keys.filter { finished.thread(forKey: $0)?.threadStatus != .idle }
-        try mutateStateAndSave { state in
-            for key in keys {
-                state.closeThread(key: key, now: now())
-            }
-        }
+        closeProbeThreads()
         guard keys.count == 2, keys[0] != keys[1], failedKeys.isEmpty else {
             return """
             SMOKE multithread FAILED
@@ -460,7 +478,13 @@ extension BridgeService {
             closeProbeThread()
             throw error
         }
-        let recorded = try stores.state.load()
+        let recorded: BridgeState
+        do {
+            recorded = try stores.state.load()
+        } catch {
+            closeProbeThread()
+            throw error
+        }
         guard let ref = recorded.sentMessageIndex?.last(where: { $0.threadKey == key }) else {
             closeProbeThread()
             return """
