@@ -46,4 +46,55 @@ func runSharedFoundationsTests() throws {
     config.pollIdleMaxIntervalMs = nil
 
     try expect(!BridgeVersion.current.isEmpty, "bridge version constant is set")
+
+    try testConcurrentSaveMergeDoesNotResurrectPrunedLedgerEntries()
+}
+
+private func ledgerRecord(guid: String, status: String, finishedAt: String?) -> StreamPublishRecord {
+    StreamPublishRecord(
+        rowId: 1,
+        guid: guid,
+        receivedAt: "2026-01-01T00:00:00.000Z",
+        rawTextHash: "hash-\(guid)",
+        attachmentIds: [],
+        eventJsonPath: nil,
+        resultJsonPath: nil,
+        status: status,
+        startedAt: nil,
+        finishedAt: finishedAt,
+        exitCode: nil,
+        stdoutTail: nil,
+        stderrTail: nil,
+        publicUrl: nil,
+        commitHash: nil,
+        failureReason: nil
+    )
+}
+
+func testConcurrentSaveMergeDoesNotResurrectPrunedLedgerEntries() throws {
+    let root = URL(fileURLWithPath: NSTemporaryDirectory())
+        .appendingPathComponent("MessagesCodexBridgeTests")
+        .appendingPathComponent(UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let store = JSONFileStore<BridgeState>(url: root.appendingPathComponent("state.json")) {
+        BridgeState(lastProcessedGuid: nil, lastProcessedRowId: 0, pendingBatch: nil, activeJob: nil, codexSession: CodexSessionState())
+    }
+
+    let oldFinished = DateCodec.iso(Date().addingTimeInterval(-30 * 24 * 3600))
+    let recentFinished = DateCodec.iso(Date().addingTimeInterval(-3600))
+    var state = try store.load()
+    state.streamPublishLedger = [
+        "old-guid": ledgerRecord(guid: "old-guid", status: StreamPublishStatus.succeeded, finishedAt: oldFinished),
+        "recent-guid": ledgerRecord(guid: "recent-guid", status: StreamPublishStatus.succeeded, finishedAt: recentFinished)
+    ]
+    try store.save(state)
+
+    var pruned = try store.load()
+    pruned.streamPublishLedger = prunedStreamPublishLedger(pruned.streamPublishLedger ?? [:], now: Date())
+    try expect(pruned.streamPublishLedger?["old-guid"] == nil, "in-memory pruning drops the old terminal entry")
+    try store.save(pruned)
+
+    let reloaded = try store.load()
+    try expect(reloaded.streamPublishLedger?["old-guid"] == nil, "pruned terminal entry stays pruned on disk after merge")
+    try expect(reloaded.streamPublishLedger?["recent-guid"] != nil, "recent terminal entry survives the merge")
 }

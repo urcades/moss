@@ -332,8 +332,11 @@ private func mergeBridgeStateForConcurrentSave(incoming: BridgeState, existing: 
     return merged
 }
 
-private func mergeStreamPublishLedger(incoming: [String: StreamPublishRecord], existing: [String: StreamPublishRecord]) -> [String: StreamPublishRecord] {
-    var merged = existing
+private func mergeStreamPublishLedger(incoming: [String: StreamPublishRecord], existing: [String: StreamPublishRecord], now: Date = Date()) -> [String: StreamPublishRecord] {
+    // Prune the disk side with the same TTL policy as in-memory pruning, so
+    // entries dropped by prunedStreamPublishLedger stay dropped across the
+    // concurrent-save merge instead of being resurrected from disk.
+    var merged = prunedStreamPublishLedger(existing, now: now)
     for (guid, record) in incoming {
         merged[guid] = latestStreamPublishRecord(incoming: record, existing: existing[guid])
     }
