@@ -208,10 +208,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func resetSession() {
         do {
             let stores = RuntimeStores(paths: paths)
-            var state = try stores.state.load()
-            state.codexSession = CodexSessionState()
-            try stores.state.save(state)
-            alert("Codex session reset.", "The next message will start fresh.")
+            var closedCount = 0
+            _ = try stores.state.update { state in
+                // Post-migration the registry is authoritative: clearing only
+                // the legacy codexSession mirror would be re-derived from the
+                // still-open threads on the next save.
+                let now = Date()
+                let live = state.liveThreads(now: now).filter { $0.activeJob == nil }
+                for thread in live {
+                    state.closeThread(key: thread.key, now: now)
+                }
+                state.codexSession = CodexSessionState()
+                closedCount = live.count
+            }
+            alert("Codex session reset.", "Closed \(closedCount) idle thread(s). The next message will start fresh.")
         } catch {
             alert("Could not reset session.", "\(error)")
         }

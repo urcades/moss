@@ -1350,6 +1350,12 @@ public final class BridgeService: @unchecked Sendable {
         let threadKey = try mutateStateAndSave { state -> String in
             resolveOrCreateThread(for: batch, state: &state, config: config, now: jobStartedAt)
         }
+        // Stamp the resolved key onto the recoverable copy: an unanchored
+        // batch arrives with threadKey nil, and an unkeyed recoverable slot
+        // would collide with other destinations and replay into a fresh
+        // thread instead of the one that failed.
+        var recoverableBatch = batch
+        recoverableBatch.threadKey = threadKey
         let activeJob = ActiveJob(
             jobId: jobId,
             guid: batch.items.last?.guid,
@@ -1373,7 +1379,7 @@ public final class BridgeService: @unchecked Sendable {
             permissionRecoveryAttempts: 0,
             waitingForPermissionSince: nil,
             lastPermissionEventId: nil,
-            recoverableBatch: batch,
+            recoverableBatch: recoverableBatch,
             threadKey: threadKey
         )
         let request = try mutateStateAndSave { state -> PromptRequest in

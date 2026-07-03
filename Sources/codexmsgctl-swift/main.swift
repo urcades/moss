@@ -201,13 +201,23 @@ struct CodexMsgCtlSwift {
             try await runAutomationForwardCommand(rest, paths: paths, stores: stores)
         case "reset":
             _ = try parseCommandArgs(rest, spec: CodexMsgCtlSpec.reset)
-            var state = try stores.state.load()
-            if state.activeJob != nil {
-                throw StoreError.validation("Cannot reset while Codex is actively processing a prompt.")
+            var closedCount = 0
+            _ = try stores.state.update { state in
+                if state.activeJob != nil || !state.runningThreadKeys().isEmpty {
+                    throw StoreError.validation("Cannot reset while Codex is actively processing a prompt.")
+                }
+                // Post-migration the registry is authoritative: clearing only
+                // the legacy codexSession mirror would be re-derived from the
+                // still-open threads on the next save.
+                let now = Date()
+                let live = state.liveThreads(now: now)
+                for thread in live {
+                    state.closeThread(key: thread.key, now: now)
+                }
+                state.codexSession = CodexSessionState()
+                closedCount = live.count
             }
-            state.codexSession = CodexSessionState()
-            try stores.state.save(state)
-            print("Reset Codex session. The next prompt will start fresh.")
+            print("Reset Codex session (closed \(closedCount) thread(s)). The next prompt will start fresh.")
         case "broker":
             try await runBrokerCommand(rest, paths: paths)
         default:

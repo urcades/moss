@@ -10,6 +10,14 @@
 
 **Spec:** `docs/superpowers/specs/2026-07-03-aggregator-dispatcher-design.md` (Phase 1 scope). Deliberate Phase 1 deviations from the spec's illustrative struct: `pendingInteractiveCallback` stays a global `BridgeState` field (it only gains per-thread function in Phase 2); tapback columns are read and skipped (they gain meaning in Phase 2).
 
+**Documented Phase 1 descopes (from the final whole-branch review):**
+- Doctor is NOT extended with registry counts (spec §12.4); the gate evidence
+  for thread counts comes from `/status`'s `Threads: N live (M running)` line
+  vs state.json. Doctor extension is Phase 2 work.
+- Spec §11's anchor-miss notice line (a reply to an evicted/closed anchor
+  falls through silently to a new thread) and the "second consecutive failure
+  suggests /reset" hint are not implemented in Phase 1.
+
 **Phase 2 carry-over note (from Task 5 review):** the tapback skip in
 `processIncoming` logs at WARNING level via `logBridgeServiceWarning` — every
 routine ❤️/👍 from a trusted sender writes a WARNING line. When Phase 2
