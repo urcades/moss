@@ -216,6 +216,23 @@ Success means the bridge continuously reports what Codex can really do from Mess
   - Post-restart `swift run codexmsgctl-swift smoke chrome` passed with marker `CODEXMSGCTL_SMOKE_CHROME_33E4142A-6BDF-4224-A9BD-2D7148DAACCA` and exact blocker `privileged native pipe bridge is not available; browser-client is not trusted`.
   - Latest capability smokes passed with exact results: Chrome marker `CODEXMSGCTL_SMOKE_CHROME_C2CBB592-630B-4B75-80C3-92C20E4757E9` blocked by `privileged native pipe bridge is not available; browser-client is not trusted`; Browser marker `CODEXMSGCTL_SMOKE_BROWSER_711A4E9A-D50F-4B1D-B0A0-F6BBA5F1A86D` blocked by `Browser is not available: iab`; Computer Use marker `CODEXMSGCTL_SMOKE_COMPUTER_USE_C2AED373-CC7A-4A76-8443-A45744CD9722` succeeded with `Start Page`.
 
+## Goal 7: Aggregator Thread Registry And Concurrency (Phase 1)
+
+Success means one chat can hold several named Codex threads at once: batches route by inline-reply anchor, jobs run concurrently under `codex.maxConcurrentThreads`, replies are tagged 【thread】 only while more than one thread is live, and Doctor/status agree with `state.json` about thread counts.
+
+- Deterministic gates:
+  - `swift run BridgeCoreTests` includes the thread-registry, aggregator-service, and smoke-variant suites (config knobs, slug generation, registry mutations and legacy mirrors, forward-biased concurrent-save merge, per-destination pending batches, inline-reply anchoring, concurrency-cap gating, tagging on/off by live-thread count, per-thread cancel/reset, keyed recoverable batches, `/threads`).
+  - `/codex smoke multithread` runs two synthetic batches through the real `startPromptBatch` registry/job pipeline and reports `SMOKE multithread OK <key1> <key2>`; deterministic coverage asserts both replies carry 【thread】 tags and both probe threads close afterward.
+  - `/codex smoke reply-anchor` sends a probe on behalf of a fresh thread, indexes the delivery guid in `sentMessageIndex`, and self-verifies that an inline reply anchored to that guid resolves back to the probe thread, reporting `SMOKE reply-anchor OK <threadKey>`; deterministic coverage includes the missing-delivery-guid failure path.
+- Live gates:
+  - `/codex smoke multithread` from the trusted number replies `SMOKE multithread OK` with two distinct thread keys and visibly tagged probe replies.
+  - `/codex smoke reply-anchor` from the trusted number replies `SMOKE reply-anchor OK <threadKey>`.
+  - `/threads` lists the live registry; two concurrent prompts produce interleaved tagged replies; an inline reply continues its anchored thread's Codex session.
+  - Doctor/status agree with `state.json` on thread counts (no stale legacy `activeJob`/`codexSession` mirror drift).
+- Current status:
+  - Phase 1 landed on `feature/aggregator-dispatcher`: `BridgeState.threads` registry with legacy mirrors and migration, per-destination pending batches, inline-reply anchoring via `sentMessageIndex`, concurrent per-thread jobs capped by `codex.maxConcurrentThreads`, 【thread】-tagged replies while more than one thread is live, per-thread `/cancel`/`/reset`, keyed recoverable batches, `/threads`, and the `multithread`/`reply-anchor` smokes with deterministic coverage.
+  - Live trusted-number evidence for `/codex smoke multithread`, `/codex smoke reply-anchor`, `/threads`, concurrent tagged threads, an inline-reply continuation, and Doctor/status thread-count agreement is still pending (pre-merge gate).
+
 ## Required Green Gate Set
 
 Before this workstream is complete, the installed helper must satisfy:
@@ -236,6 +253,9 @@ Before this workstream is complete, the installed helper must satisfy:
 - `swift run codexmsgctl-swift smoke inbound-image-check`
 - `swift run codexmsgctl-swift smoke outbound-image-check`
 - `/codex status` from the trusted Messages chat
+- `/codex smoke multithread` from the trusted Messages chat
+- `/codex smoke reply-anchor` from the trusted Messages chat
+- Doctor/status thread counts agree with `state.json`
 - A live inbound-image follow-up edit probe
 - A live automation creation/list/delivery probe
 - A live Browser/Chrome/Computer Use blocker-or-success probe

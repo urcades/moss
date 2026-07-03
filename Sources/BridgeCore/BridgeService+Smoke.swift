@@ -35,11 +35,26 @@ extension BridgeService {
             summary = await runOutboundImageCheckSmoke(marker: marker, message: message, config: config, sink: sink)
         case "chrome", "browser", "computer-use":
             summary = await runCapabilitySmokeCommand(subcommand, marker: marker, config: config)
+        case "multithread":
+            summary = await runMultithreadSmokeCommand(marker: marker, message: message, config: config)
+        case "reply-anchor":
+            summary = await runReplyAnchorSmokeCommand(marker: marker, message: message, config: config, sink: sink)
         default:
-            summary = "Use /codex smoke text, attachment, bridge-attach, generated-image, edit-image-check, automation, callback, app-server-callback, mcp-elicitation-callback, app-server, inbound-image-check, outbound-image-check, chrome, browser, or computer-use."
+            summary = "Use /codex smoke text, attachment, bridge-attach, generated-image, edit-image-check, automation, callback, app-server-callback, mcp-elicitation-callback, app-server, inbound-image-check, outbound-image-check, chrome, browser, computer-use, multithread, or reply-anchor."
         }
         recordMessagesSmokeResult(name: subcommand, marker: marker, summary: summary)
         _ = try await sink.sendReply(recipient: message.handleId, service: message.service, text: summary)
+    }
+
+    /// Test seam: runs a `/codex smoke ...` command exactly as
+    /// `handleLocalCommand` would after dispatch (same config load and
+    /// post-command state save), mirroring the `forTesting`/`ForTesting`
+    /// exposure style used elsewhere. Deterministic suites use this to cover
+    /// smoke subcommands independently of the Messages routing whitelist.
+    public func runCodexSmokeCommandForTesting(_ command: String, message: MessageItem) async throws {
+        let config = try stores.config.load()
+        try await runCodexSmokeCommand(command, message: message, config: config)
+        try stores.state.save(state)
     }
 
     private func runTextSmoke(marker: String, message: MessageItem, sink: ReplySink) async -> String {
@@ -262,6 +277,228 @@ extension BridgeService {
         smokeConfig.timeoutMs = min(config.timeoutMs, 60_000)
         let request = PromptRequest(promptText: bridgeCapabilitySmokePrompt(capability: subcommand, marker: marker), attachments: [])
         return await runBridgeAppServerSmoke(label: subcommand, marker: marker, request: request, config: smokeConfig)
+    }
+
+    private func runMultithreadSmokeCommand(marker: String, message: MessageItem, config: BridgeConfig) async -> String {
+        do {
+            return try await startMultithreadSmoke(marker: marker, message: message, config: config)
+        } catch {
+            return """
+            SMOKE multithread FAILED
+            Smoke multithread failed: \(marker)
+            Error: \(error)
+            """
+        }
+    }
+
+    /// Seeds two synthetic prompt batches keyed to two freshly created
+    /// destination threads and runs them through the real
+    /// `startPromptBatch` registry/job pipeline (same in-process harness as
+    /// the generated-image and app-server-callback smokes). Both threads are
+    /// created before either job starts so `taggedText` deterministically
+    /// tags both replies, then both probe threads are closed so the smoke
+    /// leaves single-thread reply behavior unchanged.
+    private func startMultithreadSmoke(marker: String, message: MessageItem, config: BridgeConfig) async throws -> String {
+        let runningBefore = state.runningThreadKeys()
+        guard runningBefore.isEmpty else {
+            return "Smoke multithread skipped: \(marker)\nCodex jobs are already running (\(runningBefore.sorted().joined(separator: ", "))). Send /codex status or /cancel first."
+        }
+        let startedAt = now()
+        let ttlMs = config.codex.effectiveThreadTtlMs(sessionTtlMs: config.sessionTtlMs)
+        let keys = try mutateStateAndSave { state -> [String] in
+            var created: [String] = []
+            for ordinal in ["one", "two"] {
+                let key = threadKeySlug(from: "multithread probe \(ordinal)", existingKeys: (state.threads ?? []).map(\.key))
+                state.upsertThread(BridgeThread(
+                    key: key,
+                    displayName: key,
+                    recipient: message.handleId,
+                    service: message.service,
+                    cwd: config.codex.cwd,
+                    createdAt: DateCodec.iso(startedAt),
+                    lastActivityAt: DateCodec.iso(startedAt),
+                    expiresAt: DateCodec.iso(startedAt.addingTimeInterval(Double(ttlMs) / 1000))
+                ))
+                created.append(key)
+            }
+            return created
+        }
+        func probeBatch(ordinal: String, key: String) -> PendingBatch {
+            PendingBatch(
+                handleId: message.handleId,
+                service: message.service,
+                startedAt: DateCodec.iso(startedAt),
+                deadlineAt: DateCodec.iso(startedAt),
+                items: [
+                    MessageItem(
+                        rowId: message.rowId,
+                        guid: "\(message.guid)-multithread-smoke-\(ordinal)",
+                        text: "Reply only with \(marker)_\(ordinal.uppercased()) SUCCESS. Do not call tools, plugins, apps, browser, or Computer Use.",
+                        handleId: message.handleId,
+                        service: message.service,
+                        receivedAt: message.receivedAt,
+                        attachments: []
+                    )
+                ],
+                threadKey: key
+            )
+        }
+        let cap = config.codex.effectiveMaxConcurrentThreads
+        let runMode: String
+        if cap >= 2 {
+            runMode = "concurrent"
+            try await startPromptBatch(probeBatch(ordinal: "one", key: keys[0]))
+            try await startPromptBatch(probeBatch(ordinal: "two", key: keys[1]))
+            guard try await waitForThreadJobsToFinish(keys: keys) else {
+                return multithreadTimeoutSummary(marker: marker, keys: keys)
+            }
+        } else {
+            runMode = "sequential (maxConcurrentThreads is \(cap))"
+            for (ordinal, key) in zip(["one", "two"], keys) {
+                try await startPromptBatch(probeBatch(ordinal: ordinal, key: key))
+                guard try await waitForThreadJobsToFinish(keys: [key]) else {
+                    return multithreadTimeoutSummary(marker: marker, keys: keys)
+                }
+            }
+        }
+        let finished = try stores.state.load()
+        let liveCount = finished.liveThreads(now: now()).count
+        let threadLines = keys.map { key -> String in
+            let thread = finished.thread(forKey: key)
+            return "【\(thread?.displayName ?? key)】 \(thread?.threadStatus.rawValue ?? "missing") session=\(thread?.codexThreadId ?? "none")"
+        }
+        let failedKeys = keys.filter { finished.thread(forKey: $0)?.threadStatus != .idle }
+        try mutateStateAndSave { state in
+            for key in keys {
+                state.closeThread(key: key, now: now())
+            }
+        }
+        guard keys.count == 2, keys[0] != keys[1], failedKeys.isEmpty else {
+            return """
+            SMOKE multithread FAILED
+            Smoke multithread failed: \(marker)
+            Error: probe threads did not both finish idle (\(failedKeys.joined(separator: ", "))).
+            \(threadLines.joined(separator: "\n"))
+            """
+        }
+        return """
+        SMOKE multithread OK \(keys[0]) \(keys[1])
+        Smoke multithread passed: \(marker)
+        Run mode: \(runMode); two distinct thread keys ran through the registry pipeline.
+        \(threadLines.joined(separator: "\n"))
+        Replies were sent while \(liveCount) threads were live, so both carried 【thread】 tags. Probe threads are now closed.
+        """
+    }
+
+    private func multithreadTimeoutSummary(marker: String, keys: [String]) -> String {
+        """
+        SMOKE multithread FAILED
+        Smoke multithread failed: \(marker)
+        Error: timed out waiting for probe jobs to finish on \(keys.joined(separator: ", ")). Send /codex status or /cancel to inspect them.
+        """
+    }
+
+    /// Bounded poll (iteration-capped, not wall-clock, so a frozen injected
+    /// `now` cannot turn this into an unbounded spin) until none of `keys`
+    /// holds an active job on the persisted registry.
+    private func waitForThreadJobsToFinish(keys: [String], pollNanoseconds: UInt64 = 200_000_000, maxPolls: Int = 600) async throws -> Bool {
+        for _ in 0..<maxPolls {
+            let snapshot = try stores.state.load()
+            if keys.allSatisfy({ snapshot.thread(forKey: $0)?.activeJob == nil }) {
+                return true
+            }
+            try await Task.sleep(nanoseconds: pollNanoseconds)
+        }
+        return false
+    }
+
+    private func runReplyAnchorSmokeCommand(marker: String, message: MessageItem, config: BridgeConfig, sink: ReplySink) async -> String {
+        do {
+            return try await startReplyAnchorSmoke(marker: marker, message: message, config: config, sink: sink)
+        } catch {
+            return """
+            SMOKE reply-anchor FAILED
+            Smoke reply-anchor failed: \(marker)
+            Error: \(error)
+            Evidence: \(lastOutboundSendStatusText())
+            """
+        }
+    }
+
+    /// Self-verifying Phase 1 variant: sends a probe text on behalf of a
+    /// fresh thread through the real recording path (which indexes the
+    /// delivery guid in `sentMessageIndex`), then resolves a simulated
+    /// inline reply anchored to that guid the way the router does
+    /// (`threadKey(forSentGuid:)` plus open-thread liveness — the same
+    /// contract `resolveAnchoredThreadKey` applies). A live-reply-waiting
+    /// variant in the `case "callback"` shape is deferred past Phase 1.
+    private func startReplyAnchorSmoke(marker: String, message: MessageItem, config: BridgeConfig, sink: ReplySink) async throws -> String {
+        let startedAt = now()
+        let ttlMs = config.codex.effectiveThreadTtlMs(sessionTtlMs: config.sessionTtlMs)
+        let key = try mutateStateAndSave { state -> String in
+            let key = threadKeySlug(from: "reply anchor probe", existingKeys: (state.threads ?? []).map(\.key))
+            state.upsertThread(BridgeThread(
+                key: key,
+                displayName: key,
+                recipient: message.handleId,
+                service: message.service,
+                cwd: config.codex.cwd,
+                createdAt: DateCodec.iso(startedAt),
+                lastActivityAt: DateCodec.iso(startedAt),
+                expiresAt: DateCodec.iso(startedAt.addingTimeInterval(Double(ttlMs) / 1000))
+            ))
+            return key
+        }
+        func closeProbeThread() {
+            try? mutateStateAndSave { state in
+                state.closeThread(key: key, now: now())
+            }
+        }
+        do {
+            try await sendReplyRecording(sink, recipient: message.handleId, service: message.service, text: "\(marker) reply-anchor probe.", threadKey: key, kind: .reply)
+        } catch {
+            closeProbeThread()
+            throw error
+        }
+        let recorded = try stores.state.load()
+        guard let ref = recorded.sentMessageIndex?.last(where: { $0.threadKey == key }) else {
+            closeProbeThread()
+            return """
+            SMOKE reply-anchor FAILED
+            Smoke reply-anchor failed: \(marker)
+            Error: the probe send captured no delivery guid, so no anchor entry landed in the sent-message index.
+            Evidence: \(lastOutboundSendStatusText())
+            """
+        }
+        // Resolve exactly what an inbound inline reply to the probe would carry.
+        let simulatedReply = MessageItem(
+            rowId: message.rowId,
+            guid: "\(message.guid)-reply-anchor-simulated",
+            text: "anchored follow-up",
+            handleId: message.handleId,
+            service: message.service,
+            receivedAt: message.receivedAt,
+            attachments: [],
+            threadOriginatorGuid: ref.guid
+        )
+        let resolvedKey = simulatedReply.threadOriginatorGuid.flatMap { recorded.threadKey(forSentGuid: $0) }
+        let resolvedThread = resolvedKey.flatMap { recorded.thread(forKey: $0) }
+        let resolvedOpen = resolvedThread.map { $0.closedAt == nil } ?? false
+        closeProbeThread()
+        guard resolvedKey == key, resolvedOpen else {
+            return """
+            SMOKE reply-anchor FAILED
+            Smoke reply-anchor failed: \(marker)
+            Error: anchor guid \(ref.guid) resolved to \(resolvedKey ?? "no thread") (open: \(resolvedOpen)) instead of \(key).
+            Evidence: \(lastOutboundSendStatusText())
+            """
+        }
+        return """
+        SMOKE reply-anchor OK \(key)
+        Smoke reply-anchor passed: \(marker)
+        Probe guid \(ref.guid) anchors inline replies back to 【\(key)】 (self-verified via the sent-message index; the probe thread is now closed).
+        Evidence: \(lastOutboundSendStatusText())
+        """
     }
 
     private func startGeneratedImageSmoke(marker: String, message: MessageItem) async throws -> String {

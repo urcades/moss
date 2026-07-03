@@ -1,7 +1,25 @@
 # Changelog
 
-## Unreleased
+## v0.4.0
 
+- Added a per-chat thread registry (`BridgeState.threads`) with concurrent
+  per-thread Codex jobs capped by `codex.maxConcurrentThreads`, per-thread
+  sessions and TTL expiry, and legacy `activeJob`/`codexSession` mirrors plus
+  migration so existing tooling keeps working.
+- Routed inline replies to their anchored thread via a new `sentMessageIndex`
+  of bridge-sent message GUIDs; unanchored prompts open new slug-named
+  threads, and pending batches are keyed per destination thread.
+- Tagged outbound replies with 【thread】 names while more than one thread is
+  live; single-thread replies stay unchanged.
+- Made `/cancel` and `/reset` thread-aware (anchored or sole-thread targeting
+  with an ambiguity listing), keyed recoverable batches by destination, and
+  added idle-thread expiry plus multi-job crash recovery.
+- Added the `/threads` command, multi-thread `/status` output, and thread
+  policy config knobs (`maxConcurrentThreads`, `maxThreads`, `threadTtlMs`).
+- Added `/codex smoke multithread` (two synthetic batches through the real
+  registry/job pipeline with tagged replies) and `/codex smoke reply-anchor`
+  (self-verifying inline-reply anchor resolution) with deterministic
+  coverage.
 - Hardened the Codex app-server transport with a SIGKILL fallback after the
   termination grace window, buffered stdout line reads, and a fixed RPC
   timeout race with idempotent connection close.
