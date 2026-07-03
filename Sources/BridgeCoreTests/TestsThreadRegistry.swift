@@ -3,6 +3,35 @@ import Foundation
 
 func runThreadRegistryTests() throws {
     try testThreadPolicyConfigDefaultsAndValidation()
+    try testThreadKeySlugGeneration()
+    try testBridgeThreadStatusTypedView()
+    try testThreadLivenessAndExpiry()
+}
+
+func testThreadKeySlugGeneration() throws {
+    try expect(threadKeySlug(from: "Fix the blog header!", existingKeys: []) == "fix-the-blog-header", "slug should kebab-case and strip punctuation")
+    try expect(threadKeySlug(from: "Fix the blog header!", existingKeys: ["fix-the-blog-header"]) == "fix-the-blog-header-2", "collision appends counter")
+    try expect(threadKeySlug(from: "", existingKeys: []) == "task", "empty preview falls back to task")
+    try expect(threadKeySlug(from: String(repeating: "long ", count: 30), existingKeys: []).count <= 32, "slug capped at 32 chars")
+}
+
+func testBridgeThreadStatusTypedView() throws {
+    var thread = BridgeThread.forTesting(key: "t1")
+    thread.status = ThreadStatus.running.rawValue
+    try expect(thread.threadStatus == .running, "typed view reads raw status")
+    try expect(BridgeThread.forTesting(key: "x").threadStatus == .idle, "default status is idle")
+}
+
+func testThreadLivenessAndExpiry() throws {
+    let now = DateCodec.parse("2026-07-03T12:00:00.000Z")!
+    var thread = BridgeThread.forTesting(key: "t1")
+    thread.expiresAt = "2026-07-03T11:59:00.000Z"
+    try expect(thread.isExpired(now: now), "past expiresAt is expired")
+    thread.pinned = true
+    try expect(!thread.isExpired(now: now), "pinned threads never expire")
+    thread.pinned = nil
+    thread.closedAt = "2026-07-03T10:00:00.000Z"
+    try expect(!thread.isLive(now: now), "closed thread is not live")
 }
 
 func testThreadPolicyConfigDefaultsAndValidation() throws {
@@ -47,5 +76,18 @@ func testThreadPolicyConfigDefaultsAndValidation() throws {
         throw TestFailure(description: "threadTtlMs=0 must fail validation")
     } catch StoreError.validation(let message) {
         try expect(message.contains("codex.threadTtlMs"), "threadTtlMs validation error names the field")
+    }
+}
+
+extension BridgeThread {
+    static func forTesting(key: String, recipient: String = "+15206099095", service: String = "iMessage") -> BridgeThread {
+        BridgeThread(
+            key: key,
+            displayName: key,
+            recipient: recipient,
+            service: service,
+            createdAt: "2026-07-03T00:00:00.000Z",
+            lastActivityAt: "2026-07-03T00:00:00.000Z"
+        )
     }
 }
