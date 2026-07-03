@@ -317,6 +317,10 @@ private func mergeBridgeStateForConcurrentSave(incoming: BridgeState, existing: 
     merged.liveSmokeResults = liveSmokeResults.isEmpty ? nil : liveSmokeResults
     let streamPublishLedger = mergeStreamPublishLedger(incoming: incoming.streamPublishLedger ?? [:], existing: existing.streamPublishLedger ?? [:])
     merged.streamPublishLedger = streamPublishLedger.isEmpty ? nil : streamPublishLedger
+    let threads = mergeThreads(incoming: incoming.threads ?? [], existing: existing.threads ?? [])
+    merged.threads = incoming.threads == nil && existing.threads == nil ? nil : threads
+    let sentIndex = mergeSentMessageIndex(incoming: incoming.sentMessageIndex ?? [], existing: existing.sentMessageIndex ?? [])
+    merged.sentMessageIndex = sentIndex.isEmpty ? nil : sentIndex
     merged.automationCreationStatus = latestAutomationCreationStatus(
         incoming: incoming.automationCreationStatus,
         existing: existing.automationCreationStatus
@@ -499,6 +503,60 @@ private func mergeActiveJob(incoming: ActiveJob?, existing: ActiveJob?) -> Activ
     return incoming
 }
 
+private func mergeThreads(incoming: [BridgeThread], existing: [BridgeThread]) -> [BridgeThread] {
+    var byKey = Dictionary(uniqueKeysWithValues: existing.map { ($0.key, $0) })
+    for thread in incoming {
+        if let current = byKey[thread.key] {
+            byKey[thread.key] = mergeThread(incoming: thread, existing: current)
+        } else {
+            byKey[thread.key] = thread
+        }
+    }
+    return byKey.values.sorted { lhs, rhs in
+        if lhs.createdAt == rhs.createdAt { return lhs.key < rhs.key }
+        return lhs.createdAt < rhs.createdAt
+    }
+}
+
+private func mergeThread(incoming: BridgeThread, existing: BridgeThread) -> BridgeThread {
+    let (newer, older) = incoming.lastActivityAt >= existing.lastActivityAt
+        ? (incoming, existing)
+        : (existing, incoming)
+    var merged = newer
+    merged.codexThreadId = newer.codexThreadId ?? older.codexThreadId
+    merged.cwd = newer.cwd ?? older.cwd
+    merged.summary = newer.summary ?? older.summary
+    merged.createdAt = min(newer.createdAt, older.createdAt)
+    merged.pinned = newer.pinned ?? older.pinned
+    // Tombstones win: a close newer than the other side's activity sticks.
+    if let closedAt = newer.closedAt ?? older.closedAt {
+        let liveSide = newer.closedAt == nil ? newer : older
+        if closedAt >= liveSide.lastActivityAt || (newer.closedAt != nil && older.closedAt != nil) {
+            merged.closedAt = closedAt
+            merged.activeJob = nil
+            merged.status = ThreadStatus.idle.rawValue
+        } else {
+            merged.closedAt = nil
+        }
+    }
+    if merged.closedAt == nil {
+        merged.activeJob = mergeActiveJob(incoming: newer.activeJob, existing: older.activeJob)
+    }
+    return merged
+}
+
+private func mergeSentMessageIndex(incoming: [SentMessageRef], existing: [SentMessageRef]) -> [SentMessageRef] {
+    var byGuid = Dictionary(uniqueKeysWithValues: existing.map { ($0.guid, $0) })
+    for ref in incoming {
+        byGuid[ref.guid] = ref
+    }
+    let merged = byGuid.values.sorted { lhs, rhs in
+        if lhs.sentAt == rhs.sentAt { return lhs.guid < rhs.guid }
+        return lhs.sentAt < rhs.sentAt
+    }
+    return Array(merged.suffix(maxSentMessageIndexEntries))
+}
+
 private func latestActiveJobSummary(incoming: ActiveJob, existing: ActiveJob) -> String? {
     guard let incomingSummary = incoming.lastObservedSummary else { return existing.lastObservedSummary }
     guard let existingSummary = existing.lastObservedSummary else { return incomingSummary }
@@ -553,4 +611,11 @@ public final class RuntimeStores {
         self.config = JSONFileStore(url: paths.configPath) { defaultBridgeConfig(paths: paths) }
         self.state = JSONFileStore(url: paths.statePath) { defaultBridgeState() }
     }
+}
+
+public func mergeThreadsForTesting(incoming: [BridgeThread], existing: [BridgeThread]) -> [BridgeThread] {
+    mergeThreads(incoming: incoming, existing: existing)
+}
+public func mergeSentMessageIndexForTesting(incoming: [SentMessageRef], existing: [SentMessageRef]) -> [SentMessageRef] {
+    mergeSentMessageIndex(incoming: incoming, existing: existing)
 }

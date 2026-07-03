@@ -13,6 +13,9 @@ func runThreadRegistryTests() throws {
     try testClosedMainThreadClearsSessionMirror()
     try testExpireIdleThreadsSkipsRunningAndPinned()
     try testSentMessageIndexDedupesAndTrims()
+    try testThreadMergeUnionsAndPrefersNewestActivity()
+    try testThreadMergeTombstoneWins()
+    try testSentMessageIndexMergePrunesAfterUnion()
 }
 
 func testThreadKeySlugGeneration() throws {
@@ -197,6 +200,46 @@ func testSentMessageIndexDedupesAndTrims() throws {
     try expect(state.sentMessageIndex?.count == maxSentMessageIndexEntries, "cap holds after overflow")
     try expect(state.threadKey(forSentGuid: "g1") == nil, "oldest entry is trimmed on overflow")
     try expect(state.threadKey(forSentGuid: "fresh") == "c", "new entry survives the trim")
+}
+
+func testThreadMergeUnionsAndPrefersNewestActivity() throws {
+    var incoming = BridgeThread.forTesting(key: "blog")
+    incoming.lastActivityAt = "2026-07-03T12:00:00.000Z"
+    incoming.summary = "newer"
+    var existing = incoming
+    existing.lastActivityAt = "2026-07-03T11:00:00.000Z"
+    existing.summary = "older"
+    existing.codexThreadId = "sess-9"
+    var other = BridgeThread.forTesting(key: "desktop")
+    other.lastActivityAt = "2026-07-03T10:00:00.000Z"
+    let merged = mergeThreadsForTesting(incoming: [incoming], existing: [existing, other])
+    try expect(merged.count == 2, "union by key")
+    let blog = merged.first { $0.key == "blog" }
+    try expect(blog?.summary == "newer", "newest lastActivityAt wins field-wise")
+    try expect(blog?.codexThreadId == "sess-9", "nil fields backfill from the older side")
+}
+
+func testThreadMergeTombstoneWins() throws {
+    var incoming = BridgeThread.forTesting(key: "blog")
+    incoming.lastActivityAt = "2026-07-03T11:30:00.000Z"   // older writer still active
+    var existing = BridgeThread.forTesting(key: "blog")
+    existing.lastActivityAt = "2026-07-03T11:00:00.000Z"
+    existing.closedAt = "2026-07-03T12:00:00.000Z"          // newer close
+    let merged = mergeThreadsForTesting(incoming: [incoming], existing: [existing])
+    try expect(merged.first?.closedAt != nil, "a close newer than the other side's activity persists")
+}
+
+func testSentMessageIndexMergePrunesAfterUnion() throws {
+    let older = (0..<maxSentMessageIndexEntries).map { index -> SentMessageRef in
+        let minute = String(format: "%02d", index % 60)
+        let hour = String(format: "%02d", index / 60)
+        return SentMessageRef(guid: "g\(index)", threadKey: "a", sentAt: "2026-07-03T\(hour):\(minute):00.000Z", kind: .reply)
+    }
+    let newer = [SentMessageRef(guid: "new", threadKey: "b", sentAt: "2026-07-03T23:00:00.000Z", kind: .reply)]
+    let merged = mergeSentMessageIndexForTesting(incoming: newer, existing: older)
+    try expect(merged.count == maxSentMessageIndexEntries, "cap enforced after union")
+    try expect(merged.contains { $0.guid == "new" }, "newest entry survives")
+    try expect(!merged.contains { $0.guid == "g0" }, "oldest entry pruned after union")
 }
 
 extension BridgeThread {
