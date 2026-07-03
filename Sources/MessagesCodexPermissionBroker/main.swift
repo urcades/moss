@@ -27,6 +27,7 @@ private final class PermissionBroker {
     private let paths: RuntimePaths
     private let config: PermissionBrokerConfig
     private var recentActions: [String: Date] = [:]
+    private var lastKnownAccessibilityTrusted: Bool?
 
     init(paths: RuntimePaths, config: PermissionBrokerConfig) {
         self.paths = paths
@@ -43,7 +44,7 @@ private final class PermissionBroker {
     }
 
     func scan(dryRun: Bool) {
-        let trusted = AXIsProcessTrusted() || requestAccessibilityTrust()
+        let trusted = checkAccessibilityTrust()
         var status = PermissionBrokerStatus(
             running: true,
             accessibilityTrusted: trusted,
@@ -113,6 +114,26 @@ private final class PermissionBroker {
         }
     }
 
+    /// Checks Accessibility trust at the start of a scan cycle. When untrusted,
+    /// the caller skips window enumeration entirely for the cycle. The system
+    /// trust prompt is requested only on the transition into the untrusted
+    /// state, and the condition is logged only when it changes — never once per
+    /// cycle.
+    private func checkAccessibilityTrust() -> Bool {
+        var trusted = AXIsProcessTrusted()
+        if !trusted, lastKnownAccessibilityTrusted != false {
+            trusted = requestAccessibilityTrust()
+        }
+        if trusted != lastKnownAccessibilityTrusted {
+            let message = trusted
+                ? "accessibility trust granted; window scanning enabled"
+                : "accessibility not granted; skipping window scans until granted"
+            fputs("MessagesCodexPermissionBroker: \(message)\n", stderr)
+            lastKnownAccessibilityTrusted = trusted
+        }
+        return trusted
+    }
+
     private func activeJobId() -> String? {
         let stores = RuntimeStores(paths: paths)
         return (try? stores.state.load().activeJob?.jobId) ?? nil
@@ -127,21 +148,16 @@ private final class PermissionBroker {
     private func collectPrompts() -> [PromptCandidate] {
         NSWorkspace.shared.runningApplications.flatMap { app -> [PromptCandidate] in
             guard !app.isTerminated else { return [] }
-            let ownerName = app.localizedName ?? app.bundleIdentifier ?? "pid \(app.processIdentifier)"
             let ownerBundleId = app.bundleIdentifier
-            guard shouldInspect(ownerName: ownerName, bundleId: ownerBundleId) else { return [] }
+            let localizedName = app.localizedName
+            guard brokerShouldInspectApp(bundleId: ownerBundleId, localizedName: localizedName, config: config) else { return [] }
+            let ownerName = localizedName ?? ownerBundleId ?? "pid \(app.processIdentifier)"
             let axApp = AXUIElementCreateApplication(app.processIdentifier)
             let windows = axArray(axApp, kAXWindowsAttribute)
             return windows.compactMap { window in
                 promptCandidate(window: window, ownerName: ownerName, ownerBundleId: ownerBundleId)
             }
         }
-    }
-
-    private func shouldInspect(ownerName: String, bundleId: String?) -> Bool {
-        let combined = "\(ownerName)\n\(bundleId ?? "")"
-        return config.trustedPromptOwners.contains { combined.localizedCaseInsensitiveContains($0) }
-            || config.trustedRequesters.contains { combined.localizedCaseInsensitiveContains($0) }
     }
 
     private func promptCandidate(window: AXUIElement, ownerName: String, ownerBundleId: String?) -> PromptCandidate? {

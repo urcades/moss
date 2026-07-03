@@ -49,6 +49,29 @@ public func permissionBrokerDecision(for prompt: PermissionPromptSnapshot, confi
     return PermissionBrokerDecision(shouldClick: true, buttonLabel: positive, requesterMatched: requester, reason: "trusted prompt")
 }
 
+/// Pure pre-filter for the broker scan loop: decides whether a running app is
+/// worth an Accessibility (AX) window walk at all. Returns true only when the
+/// app plausibly matches the config's `trustedPromptOwners` or
+/// `trustedRequesters` lists — case-insensitive, where a match means the app's
+/// name or bundle id contains a listed owner string, or a listed owner string
+/// contains the app name. An app with neither a name nor a bundle id is never
+/// inspected. This only trims wasted AX traversal of unrelated apps; the final
+/// click decision stays with `permissionBrokerDecision(for:config:)`.
+public func brokerShouldInspectApp(bundleId: String?, localizedName: String?, config: PermissionBrokerConfig) -> Bool {
+    let name = localizedName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    let bundle = bundleId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    guard !name.isEmpty || !bundle.isEmpty else { return false }
+    let owners = config.trustedPromptOwners + config.trustedRequesters
+    return owners.contains { entry in
+        let owner = entry.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !owner.isEmpty else { return false }
+        if !name.isEmpty, name.localizedCaseInsensitiveContains(owner) { return true }
+        if !name.isEmpty, owner.localizedCaseInsensitiveContains(name) { return true }
+        if !bundle.isEmpty, bundle.localizedCaseInsensitiveContains(owner) { return true }
+        return false
+    }
+}
+
 public func looksLikePermissionPrompt(_ text: String) -> Bool {
     let markers = [
         "would like to",
