@@ -500,14 +500,16 @@ public struct OutboundDeliveryEvidence: Codable, Equatable, Sendable {
     public var transferState: Int?
     public var dateDelivered: Int64?
     public var detail: String?
+    public var dbGuid: String?
 
-    public init(transport: String, dbRowId: Int64? = nil, dbError: Int? = nil, transferState: Int? = nil, dateDelivered: Int64? = nil, detail: String? = nil) {
+    public init(transport: String, dbRowId: Int64? = nil, dbError: Int? = nil, transferState: Int? = nil, dateDelivered: Int64? = nil, detail: String? = nil, dbGuid: String? = nil) {
         self.transport = transport
         self.dbRowId = dbRowId
         self.dbError = dbError
         self.transferState = transferState
         self.dateDelivered = dateDelivered
         self.detail = detail
+        self.dbGuid = dbGuid
     }
 }
 

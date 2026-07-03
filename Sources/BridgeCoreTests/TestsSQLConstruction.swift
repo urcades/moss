@@ -72,7 +72,7 @@ func testOutgoingEvidenceSQLBuildersEscapeQuotes() throws {
 
     let attachmentSQL = outgoingAttachmentEvidenceSQL(afterRowId: 42, originalFileName: "shot's.png")
     let goldenAttachmentSQL = """
-    SELECT m.ROWID || '|' || COALESCE(m.error, 0) || '|' || COALESCE(a.transfer_state, 0) || '|' || COALESCE(m.date_delivered, 0)
+    SELECT m.ROWID || '|' || COALESCE(m.error, 0) || '|' || COALESCE(a.transfer_state, 0) || '|' || COALESCE(m.date_delivered, 0) || '|' || COALESCE(m.guid, '')
     FROM message m
     JOIN message_attachment_join maj ON maj.message_id = m.ROWID
     JOIN attachment a ON a.ROWID = maj.attachment_id

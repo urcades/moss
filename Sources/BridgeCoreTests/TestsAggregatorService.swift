@@ -4,6 +4,8 @@ import Foundation
 func runAggregatorServiceTests() async throws {
     try await testMessageSourceReadsReplyAndTapbackColumns()
     try testReplayPlanExcludesTapbackRows()
+    try await testTextDeliveryEvidenceCapturesGuid()
+    try await testAttachmentDeliveryEvidenceCapturesGuid()
 }
 
 func testMessageSourceReadsReplyAndTapbackColumns() async throws {
@@ -59,4 +61,41 @@ func testReplayPlanExcludesTapbackRows() throws {
     )
     let plan = buildMissedMessageReplayPlan(recoverableBatch: nil, missedMessages: [tapback, normal], maxMissedRows: 10)
     try expect(plan.replayRows == [21], "replay plans never stage tapback rows as prompt material")
+}
+
+func testTextDeliveryEvidenceCapturesGuid() async throws {
+    let paths = testPaths()
+    let db = try makeSmokeMessagesDb(paths: paths)
+    try runSQLite(db, """
+    INSERT INTO message (ROWID, guid, text, is_from_me, error, date_delivered, date, service, handle_id)
+    VALUES (50, 'bridge-sent-guid-50', 'the reply text', 1, 0, 0, 1000000050, 'iMessage', 1);
+    """)
+    let evidence = try await messagesTextDeliveryEvidence(messagesDbPath: db.path, afterRowId: 0, text: "the reply text")
+    try expect(evidence.dbRowId == 50, "row id still captured")
+    try expect(evidence.dbGuid == "bridge-sent-guid-50", "outgoing message guid captured for the sent-message index")
+}
+
+func testAttachmentDeliveryEvidenceCapturesGuid() async throws {
+    let paths = testPaths()
+    let db = try makeSmokeMessagesDb(paths: paths)
+    let file = paths.tmpDir.appendingPathComponent("guid-probe.txt")
+    try FileManager.default.createDirectory(at: paths.tmpDir, withIntermediateDirectories: true)
+    try Data("probe".utf8).write(to: file)
+    let script = paths.tmpDir.appendingPathComponent("fake-guid-osascript.sh")
+    try Data("""
+    #!/bin/sh
+    /usr/bin/sqlite3 "\(db.path)" "INSERT INTO message (ROWID, guid, text, is_from_me, error, date_delivered) VALUES (70, 'bridge-sent-attachment-guid-70', '', 1, 0, 0); INSERT INTO attachment (ROWID, transfer_name, transfer_state) VALUES (15, 'guid-probe.txt', 5); INSERT INTO message_attachment_join (message_id, attachment_id) VALUES (70, 15);"
+    exit 0
+    """.utf8).write(to: script)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+    let sink = AppleMessagesReplySink(
+        osascriptCommand: script.path,
+        messagesDbPath: db.path,
+        attachmentVerificationTimeoutMs: 1_000
+    )
+
+    let evidence = try await sink.sendAttachment(recipient: "+1", service: "iMessage", filePath: file.path)
+
+    try expect(evidence.dbRowId == 70, "attachment row id still captured")
+    try expect(evidence.dbGuid == "bridge-sent-attachment-guid-70", "outgoing attachment message guid captured for the sent-message index")
 }

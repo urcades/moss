@@ -26,7 +26,7 @@ public func sqliteStringLiteral(_ value: String) -> String {
 public func outgoingTextEvidenceSQL(afterRowId: Int64, text: String) -> String {
     let literal = sqlQuotedLiteral(text)
     return """
-    SELECT m.ROWID || '|' || COALESCE(m.error, 0) || '|' || COALESCE(m.date_delivered, 0)
+    SELECT m.ROWID || '|' || COALESCE(m.error, 0) || '|' || COALESCE(m.date_delivered, 0) || '|' || COALESCE(m.guid, '')
     FROM message m
     WHERE m.is_from_me = 1
       AND m.ROWID > \(afterRowId)
@@ -41,13 +41,14 @@ public func outgoingTextEvidenceSQL(afterRowId: Int64, text: String) -> String {
 
 public func messagesTextDeliveryEvidence(messagesDbPath: String, afterRowId: Int64, text: String, runner: ProcessRunner = ProcessRunner()) async throws -> OutboundDeliveryEvidence {
     let result = try await runner.run("/usr/bin/sqlite3", ["-readonly", messagesDbPath, outgoingTextEvidenceSQL(afterRowId: afterRowId, text: text)])
-    let fields = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "|").map(String.init)
-    guard fields.count == 3 else {
+    let fields = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+    guard fields.count == 4 else {
         throw OutboundDeliveryFailure(message: "Messages did not create an outgoing text row containing the sent text.")
     }
     let rowId = Int64(fields[0])
     let error = Int(fields[1]) ?? 0
     let delivered = Int64(fields[2]) ?? 0
+    let guid = fields[3]
     let detail = delivered > 0
         ? "Messages created and delivered an outgoing text row."
         : "Messages created an outgoing text row that is not yet delivered."
@@ -56,7 +57,8 @@ public func messagesTextDeliveryEvidence(messagesDbPath: String, afterRowId: Int
         dbRowId: rowId,
         dbError: error,
         dateDelivered: delivered,
-        detail: detail
+        detail: detail,
+        dbGuid: guid.isEmpty ? nil : guid
     )
     if error != 0 {
         throw OutboundDeliveryFailure(
@@ -77,7 +79,7 @@ public func outgoingAttachmentEvidenceSQL(afterRowId: Int64, originalFileName: S
         nameFilter = ""
     }
     return """
-    SELECT m.ROWID || '|' || COALESCE(m.error, 0) || '|' || COALESCE(a.transfer_state, 0) || '|' || COALESCE(m.date_delivered, 0)
+    SELECT m.ROWID || '|' || COALESCE(m.error, 0) || '|' || COALESCE(a.transfer_state, 0) || '|' || COALESCE(m.date_delivered, 0) || '|' || COALESCE(m.guid, '')
     FROM message m
     JOIN message_attachment_join maj ON maj.message_id = m.ROWID
     JOIN attachment a ON a.ROWID = maj.attachment_id
@@ -222,11 +224,11 @@ public final class AppleMessagesReplySink: ReplySink {
         var fields: [String] = []
         repeat {
             let result = try await runner.run("/usr/bin/sqlite3", ["-readonly", messagesDbPath, sql])
-            fields = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "|").map(String.init)
-            if fields.count == 4 { break }
+            fields = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+            if fields.count == 5 { break }
             try? await Task.sleep(nanoseconds: 250_000_000)
         } while Date() < deadline
-        guard fields.count == 4 else {
+        guard fields.count == 5 else {
             throw OutboundDeliveryFailure(message: "Messages did not create an outgoing attachment row.")
         }
         let rowId = fields[0]
@@ -234,13 +236,15 @@ public final class AppleMessagesReplySink: ReplySink {
         let error = Int(fields[1]) ?? 0
         let transferState = Int(fields[2]) ?? 0
         let delivered = Int64(fields[3]) ?? 0
+        let guid = fields[4]
         let evidence = OutboundDeliveryEvidence(
             transport: "AppleScript+MessagesDB",
             dbRowId: rowIdValue,
             dbError: error,
             transferState: transferState,
             dateDelivered: delivered,
-            detail: "Messages created an outgoing attachment row."
+            detail: "Messages created an outgoing attachment row.",
+            dbGuid: guid.isEmpty ? nil : guid
         )
         if error != 0 || transferState == 6 {
             throw OutboundDeliveryFailure(
