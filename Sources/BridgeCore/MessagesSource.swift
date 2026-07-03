@@ -84,15 +84,7 @@ public final class SQLiteMessageSource: MessageSource {
     private func senderWhereClause() -> String {
         let values = trustedSenders.flatMap(trustedSenderComparisonValues)
         guard !values.isEmpty else { return "1 = 0" }
-        let phoneExpression = normalizedSQLHandleExpression("h.id")
-        let textExpression = "lower(coalesce(h.id, ''))"
-        return values.map { value in
-            let escaped = value.replacingOccurrences(of: "'", with: "''")
-            if value.allSatisfy(\.isNumber) {
-                return "\(phoneExpression) = '\(escaped)'"
-            }
-            return "\(textExpression) = '\(escaped.lowercased())'"
-        }.joined(separator: " OR ")
+        return trustedSenderSQLClause(column: "h.id", values: values)
     }
 
     private func query<T: Decodable>(_ sql: String) async throws -> [T] {

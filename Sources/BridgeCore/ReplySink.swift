@@ -17,12 +17,14 @@ public struct OutboundDeliveryFailure: Error, CustomStringConvertible, Sendable 
     public var description: String { message }
 }
 
+/// Legacy alias for `sqlQuotedLiteral`; prefer calling `sqlQuotedLiteral`
+/// directly in new code.
 public func sqliteStringLiteral(_ value: String) -> String {
-    "'\(value.replacingOccurrences(of: "'", with: "''"))'"
+    sqlQuotedLiteral(value)
 }
 
 public func outgoingTextEvidenceSQL(afterRowId: Int64, text: String) -> String {
-    let literal = sqliteStringLiteral(text)
+    let literal = sqlQuotedLiteral(text)
     return """
     SELECT m.ROWID || '|' || COALESCE(m.error, 0) || '|' || COALESCE(m.date_delivered, 0)
     FROM message m
@@ -63,6 +65,28 @@ public func messagesTextDeliveryEvidence(messagesDbPath: String, afterRowId: Int
         )
     }
     return evidence
+}
+
+/// SQL locating the newest outgoing attachment row after `afterRowId`,
+/// optionally filtered to the original transfer name.
+public func outgoingAttachmentEvidenceSQL(afterRowId: Int64, originalFileName: String?) -> String {
+    let nameFilter: String
+    if let originalFileName {
+        nameFilter = "AND a.transfer_name = \(sqlQuotedLiteral(originalFileName))"
+    } else {
+        nameFilter = ""
+    }
+    return """
+    SELECT m.ROWID || '|' || COALESCE(m.error, 0) || '|' || COALESCE(a.transfer_state, 0) || '|' || COALESCE(m.date_delivered, 0)
+    FROM message m
+    JOIN message_attachment_join maj ON maj.message_id = m.ROWID
+    JOIN attachment a ON a.ROWID = maj.attachment_id
+    WHERE m.is_from_me = 1
+      AND m.ROWID > \(afterRowId)
+      \(nameFilter)
+    ORDER BY m.ROWID DESC
+    LIMIT 1;
+    """
 }
 
 public final class AppleMessagesReplySink: ReplySink {
@@ -193,27 +217,10 @@ public final class AppleMessagesReplySink: ReplySink {
         guard let messagesDbPath else {
             return OutboundDeliveryEvidence(transport: "AppleScript", detail: "No Messages database configured for attachment verification.")
         }
-        let nameFilter: String
-        if let originalFileName {
-            let fileName = originalFileName.replacingOccurrences(of: "'", with: "''")
-            nameFilter = "AND a.transfer_name = '\(fileName)'"
-        } else {
-            nameFilter = ""
-        }
+        let sql = outgoingAttachmentEvidenceSQL(afterRowId: afterRowId, originalFileName: originalFileName)
         let deadline = Date().addingTimeInterval(Double(attachmentVerificationTimeoutMs) / 1_000)
         var fields: [String] = []
         repeat {
-            let sql = """
-            SELECT m.ROWID || '|' || COALESCE(m.error, 0) || '|' || COALESCE(a.transfer_state, 0) || '|' || COALESCE(m.date_delivered, 0)
-            FROM message m
-            JOIN message_attachment_join maj ON maj.message_id = m.ROWID
-            JOIN attachment a ON a.ROWID = maj.attachment_id
-            WHERE m.is_from_me = 1
-              AND m.ROWID > \(afterRowId)
-              \(nameFilter)
-            ORDER BY m.ROWID DESC
-            LIMIT 1;
-            """
             let result = try await runner.run("/usr/bin/sqlite3", ["-readonly", messagesDbPath, sql])
             fields = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "|").map(String.init)
             if fields.count == 4 { break }

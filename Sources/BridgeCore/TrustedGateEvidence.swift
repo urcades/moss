@@ -92,6 +92,18 @@ public let defaultTrustedGateCommands: [String] = [
     "/codex smoke mcp-elicitation-callback"
 ]
 
+/// Two-step commands that require a trusted follow-up reply and a completion
+/// outbound message before they count as observed.
+public let trustedGateCallbackCommands: [String] = [
+    trustedGateCallbackSmokeCommand,
+    trustedGateAppServerCallbackCommand,
+    trustedGateMCPElicitationCallbackCommand
+]
+
+private let trustedGateCallbackSmokeCommand = "/codex smoke callback"
+private let trustedGateAppServerCallbackCommand = "/codex smoke app-server-callback"
+private let trustedGateMCPElicitationCallbackCommand = "/codex smoke mcp-elicitation-callback"
+
 public func trustedGateEvidence(
     config: BridgeConfig,
     recipient: String? = nil,
@@ -104,112 +116,7 @@ public func trustedGateEvidence(
     guard !values.isEmpty else {
         return commands.map { TrustedGateEvidence(command: $0) }
     }
-    let senderClause = trustedSenderSQLClause(column: "h.id", values: values)
-    let outboundSenderClause = trustedSenderSQLClause(column: "oh.id", values: values)
-    let followUpSenderClause = trustedSenderSQLClause(column: "fh.id", values: values)
-    let completionOutboundSenderClause = trustedSenderSQLClause(column: "coh.id", values: values)
-    let nextInboundCommandSenderClause = trustedSenderSQLClause(column: "bh.id", values: values)
-    let commandList = commands.map { sqliteStringLiteral($0.lowercased()) }.joined(separator: ", ")
-    let serviceLiteral = sqliteStringLiteral(service)
-    let sql = """
-    WITH trusted_inbound AS (
-      SELECT
-        lower(trim(COALESCE(m.text, ''))) AS command,
-        m.ROWID AS inboundRowId,
-        m.guid AS inboundGuid,
-        CAST(m.date AS TEXT) AS inboundRawDate
-      FROM message m
-      LEFT JOIN handle h ON h.ROWID = m.handle_id
-      WHERE m.is_from_me = 0
-        AND COALESCE(m.service, h.service, 'iMessage') = \(serviceLiteral)
-        AND (\(senderClause))
-        AND lower(trim(COALESCE(m.text, ''))) IN (\(commandList))
-    ),
-    latest_inbound AS (
-      SELECT ti.*
-      FROM trusted_inbound ti
-      JOIN (
-        SELECT command, MAX(inboundRowId) AS maxInboundRowId
-        FROM trusted_inbound
-        GROUP BY command
-      ) latest ON latest.command = ti.command AND latest.maxInboundRowId = ti.inboundRowId
-    )
-    SELECT
-      li.command AS command,
-      li.inboundRowId AS inboundRowId,
-      li.inboundGuid AS inboundGuid,
-      li.inboundRawDate AS inboundRawDate,
-      o.ROWID AS outboundRowId,
-      o.guid AS outboundGuid,
-      COALESCE(o.error, 0) AS outboundError,
-      COALESCE(o.date_delivered, 0) AS outboundDateDelivered,
-      substr(COALESCE(NULLIF(o.text, ''), CAST(o.attributedBody AS TEXT), ''), 1, 160) AS outboundSnippet,
-      f.ROWID AS followUpInboundRowId,
-      f.guid AS followUpInboundGuid,
-      CAST(f.date AS TEXT) AS followUpInboundRawDate,
-      c.ROWID AS completionOutboundRowId,
-      c.guid AS completionOutboundGuid,
-      COALESCE(c.error, 0) AS completionOutboundError,
-      COALESCE(c.date_delivered, 0) AS completionOutboundDateDelivered,
-      substr(COALESCE(NULLIF(c.text, ''), CAST(c.attributedBody AS TEXT), ''), 1, 160) AS completionOutboundSnippet
-    FROM latest_inbound li
-    LEFT JOIN message o ON o.ROWID = (
-      SELECT MIN(m2.ROWID)
-      FROM message m2
-      LEFT JOIN handle oh ON oh.ROWID = m2.handle_id
-      WHERE m2.is_from_me = 1
-        AND m2.ROWID > li.inboundRowId
-        AND COALESCE(m2.service, oh.service, \(serviceLiteral)) = \(serviceLiteral)
-        AND (m2.handle_id IS NULL OR \(outboundSenderClause))
-    )
-    LEFT JOIN message f ON f.ROWID = (
-      SELECT MIN(m3.ROWID)
-      FROM message m3
-      LEFT JOIN handle fh ON fh.ROWID = m3.handle_id
-      WHERE li.command IN ('/codex smoke callback', '/codex smoke app-server-callback', '/codex smoke mcp-elicitation-callback')
-        AND m3.is_from_me = 0
-        AND m3.ROWID > o.ROWID
-        AND COALESCE(m3.service, fh.service, \(serviceLiteral)) = \(serviceLiteral)
-        AND (\(followUpSenderClause))
-        AND trim(COALESCE(m3.text, '')) != ''
-        AND lower(trim(COALESCE(m3.text, ''))) NOT LIKE '/codex%'
-        AND m3.ROWID < COALESCE((
-          SELECT MIN(bound.ROWID)
-          FROM message bound
-          LEFT JOIN handle bh ON bh.ROWID = bound.handle_id
-          WHERE bound.is_from_me = 0
-            AND bound.ROWID > li.inboundRowId
-            AND COALESCE(bound.service, bh.service, \(serviceLiteral)) = \(serviceLiteral)
-            AND (\(nextInboundCommandSenderClause))
-            AND lower(trim(COALESCE(bound.text, ''))) IN (\(commandList))
-        ), 9223372036854775807)
-    )
-    LEFT JOIN message c ON c.ROWID = (
-      SELECT MIN(m4.ROWID)
-      FROM message m4
-      LEFT JOIN handle coh ON coh.ROWID = m4.handle_id
-      WHERE li.command IN ('/codex smoke callback', '/codex smoke app-server-callback', '/codex smoke mcp-elicitation-callback')
-        AND f.ROWID IS NOT NULL
-        AND m4.is_from_me = 1
-        AND m4.ROWID > f.ROWID
-        AND COALESCE(m4.service, coh.service, \(serviceLiteral)) = \(serviceLiteral)
-        AND (m4.handle_id IS NULL OR \(completionOutboundSenderClause))
-        AND (
-          (li.command = '/codex smoke callback'
-            AND lower(COALESCE(NULLIF(m4.text, ''), CAST(m4.attributedBody AS TEXT), '')) LIKE '%smoke callback passed:%')
-          OR
-          (li.command = '/codex smoke app-server-callback'
-            AND (
-              lower(COALESCE(NULLIF(m4.text, ''), CAST(m4.attributedBody AS TEXT), '')) LIKE '%success callback reply:%'
-              OR lower(COALESCE(NULLIF(m4.text, ''), CAST(m4.attributedBody AS TEXT), '')) LIKE '%callback completed with%'
-            ))
-          OR
-          (li.command = '/codex smoke mcp-elicitation-callback'
-            AND lower(COALESCE(NULLIF(m4.text, ''), CAST(m4.attributedBody AS TEXT), '')) LIKE '%success elicitation reply:%')
-        )
-    )
-    ORDER BY li.inboundRowId DESC;
-    """
+    let sql = trustedGateEvidenceSQL(commands: commands, service: service, senderValues: values)
     let result = try await runner.run("/usr/bin/sqlite3", ["-readonly", "-json", config.messagesDbPath, sql])
     let output = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
     let rows = output.isEmpty ? [] : try JSONDecoder().decode([SQLiteRow].self, from: Data(output.utf8))
@@ -326,16 +233,186 @@ public func trustedGateRunbookText(commands: [String] = defaultTrustedGateComman
     return lines.joined(separator: "\n")
 }
 
-private func commandRequiresTrustedFollowUp(_ command: String) -> Bool {
-    let normalized = command.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-    return normalized == "/codex smoke callback" || normalized == "/codex smoke app-server-callback" || normalized == "/codex smoke mcp-elicitation-callback"
+/// Composes the read-only chat.db query behind `trustedGateEvidence`. For each
+/// command it selects the latest trusted inbound row, the earliest outbound
+/// reply after it, and — for two-step callback commands — the trusted
+/// follow-up inbound row and the completion outbound row. All injected values
+/// flow through `sqlQuotedLiteral`.
+public func trustedGateEvidenceSQL(commands: [String], service: String, senderValues: [String]) -> String {
+    let serviceLiteral = sqlQuotedLiteral(service)
+    let commandList = commands.map { sqlQuotedLiteral($0.lowercased()) }.joined(separator: ", ")
+    let callbackCommandList = trustedGateCallbackCommands.map { sqlQuotedLiteral($0) }.joined(separator: ", ")
+    let inboundCTE = latestInboundPerCommandCTESQL(
+        serviceLiteral: serviceLiteral,
+        senderClause: trustedSenderSQLClause(column: "h.id", values: senderValues),
+        commandList: commandList
+    )
+    let outboundJoin = earliestOutboundReplyJoinSQL(
+        serviceLiteral: serviceLiteral,
+        senderClause: trustedSenderSQLClause(column: "oh.id", values: senderValues)
+    )
+    let followUpJoin = callbackFollowUpInboundJoinSQL(
+        serviceLiteral: serviceLiteral,
+        senderClause: trustedSenderSQLClause(column: "fh.id", values: senderValues),
+        boundarySenderClause: trustedSenderSQLClause(column: "bh.id", values: senderValues),
+        commandList: commandList,
+        callbackCommandList: callbackCommandList
+    )
+    let completionJoin = callbackCompletionOutboundJoinSQL(
+        serviceLiteral: serviceLiteral,
+        senderClause: trustedSenderSQLClause(column: "coh.id", values: senderValues),
+        callbackCommandList: callbackCommandList
+    )
+    return """
+    \(inboundCTE)
+    SELECT
+      li.command AS command,
+      li.inboundRowId AS inboundRowId,
+      li.inboundGuid AS inboundGuid,
+      li.inboundRawDate AS inboundRawDate,
+      o.ROWID AS outboundRowId,
+      o.guid AS outboundGuid,
+      COALESCE(o.error, 0) AS outboundError,
+      COALESCE(o.date_delivered, 0) AS outboundDateDelivered,
+      substr(COALESCE(NULLIF(o.text, ''), CAST(o.attributedBody AS TEXT), ''), 1, 160) AS outboundSnippet,
+      f.ROWID AS followUpInboundRowId,
+      f.guid AS followUpInboundGuid,
+      CAST(f.date AS TEXT) AS followUpInboundRawDate,
+      c.ROWID AS completionOutboundRowId,
+      c.guid AS completionOutboundGuid,
+      COALESCE(c.error, 0) AS completionOutboundError,
+      COALESCE(c.date_delivered, 0) AS completionOutboundDateDelivered,
+      substr(COALESCE(NULLIF(c.text, ''), CAST(c.attributedBody AS TEXT), ''), 1, 160) AS completionOutboundSnippet
+    FROM latest_inbound li
+    \(outboundJoin)
+    \(followUpJoin)
+    \(completionJoin)
+    ORDER BY li.inboundRowId DESC;
+    """
 }
 
-private func trustedSenderSQLClause(column: String, values: [String]) -> String {
+/// CTE pair that finds the newest trusted inbound row per gate command.
+private func latestInboundPerCommandCTESQL(serviceLiteral: String, senderClause: String, commandList: String) -> String {
+    """
+    WITH trusted_inbound AS (
+      SELECT
+        lower(trim(COALESCE(m.text, ''))) AS command,
+        m.ROWID AS inboundRowId,
+        m.guid AS inboundGuid,
+        CAST(m.date AS TEXT) AS inboundRawDate
+      FROM message m
+      LEFT JOIN handle h ON h.ROWID = m.handle_id
+      WHERE m.is_from_me = 0
+        AND COALESCE(m.service, h.service, 'iMessage') = \(serviceLiteral)
+        AND (\(senderClause))
+        AND lower(trim(COALESCE(m.text, ''))) IN (\(commandList))
+    ),
+    latest_inbound AS (
+      SELECT ti.*
+      FROM trusted_inbound ti
+      JOIN (
+        SELECT command, MAX(inboundRowId) AS maxInboundRowId
+        FROM trusted_inbound
+        GROUP BY command
+      ) latest ON latest.command = ti.command AND latest.maxInboundRowId = ti.inboundRowId
+    )
+    """
+}
+
+/// Join selecting the earliest outbound message after the trusted inbound row.
+private func earliestOutboundReplyJoinSQL(serviceLiteral: String, senderClause: String) -> String {
+    """
+    LEFT JOIN message o ON o.ROWID = (
+      SELECT MIN(m2.ROWID)
+      FROM message m2
+      LEFT JOIN handle oh ON oh.ROWID = m2.handle_id
+      WHERE m2.is_from_me = 1
+        AND m2.ROWID > li.inboundRowId
+        AND COALESCE(m2.service, oh.service, \(serviceLiteral)) = \(serviceLiteral)
+        AND (m2.handle_id IS NULL OR \(senderClause))
+    )
+    """
+}
+
+/// Join selecting the trusted non-command follow-up reply for callback
+/// commands, bounded by the next trusted inbound gate command.
+private func callbackFollowUpInboundJoinSQL(
+    serviceLiteral: String,
+    senderClause: String,
+    boundarySenderClause: String,
+    commandList: String,
+    callbackCommandList: String
+) -> String {
+    """
+    LEFT JOIN message f ON f.ROWID = (
+      SELECT MIN(m3.ROWID)
+      FROM message m3
+      LEFT JOIN handle fh ON fh.ROWID = m3.handle_id
+      WHERE li.command IN (\(callbackCommandList))
+        AND m3.is_from_me = 0
+        AND m3.ROWID > o.ROWID
+        AND COALESCE(m3.service, fh.service, \(serviceLiteral)) = \(serviceLiteral)
+        AND (\(senderClause))
+        AND trim(COALESCE(m3.text, '')) != ''
+        AND lower(trim(COALESCE(m3.text, ''))) NOT LIKE '/codex%'
+        AND m3.ROWID < COALESCE((
+          SELECT MIN(bound.ROWID)
+          FROM message bound
+          LEFT JOIN handle bh ON bh.ROWID = bound.handle_id
+          WHERE bound.is_from_me = 0
+            AND bound.ROWID > li.inboundRowId
+            AND COALESCE(bound.service, bh.service, \(serviceLiteral)) = \(serviceLiteral)
+            AND (\(boundarySenderClause))
+            AND lower(trim(COALESCE(bound.text, ''))) IN (\(commandList))
+        ), 9223372036854775807)
+    )
+    """
+}
+
+/// Join selecting the completion outbound message that acknowledges a callback
+/// follow-up, matched per callback command.
+private func callbackCompletionOutboundJoinSQL(serviceLiteral: String, senderClause: String, callbackCommandList: String) -> String {
+    let completionText = "lower(COALESCE(NULLIF(m4.text, ''), CAST(m4.attributedBody AS TEXT), ''))"
+    return """
+    LEFT JOIN message c ON c.ROWID = (
+      SELECT MIN(m4.ROWID)
+      FROM message m4
+      LEFT JOIN handle coh ON coh.ROWID = m4.handle_id
+      WHERE li.command IN (\(callbackCommandList))
+        AND f.ROWID IS NOT NULL
+        AND m4.is_from_me = 1
+        AND m4.ROWID > f.ROWID
+        AND COALESCE(m4.service, coh.service, \(serviceLiteral)) = \(serviceLiteral)
+        AND (m4.handle_id IS NULL OR \(senderClause))
+        AND (
+          (li.command = \(sqlQuotedLiteral(trustedGateCallbackSmokeCommand))
+            AND \(completionText) LIKE '%smoke callback passed:%')
+          OR
+          (li.command = \(sqlQuotedLiteral(trustedGateAppServerCallbackCommand))
+            AND (
+              \(completionText) LIKE '%success callback reply:%'
+              OR \(completionText) LIKE '%callback completed with%'
+            ))
+          OR
+          (li.command = \(sqlQuotedLiteral(trustedGateMCPElicitationCallbackCommand))
+            AND \(completionText) LIKE '%success elicitation reply:%')
+        )
+    )
+    """
+}
+
+private func commandRequiresTrustedFollowUp(_ command: String) -> Bool {
+    trustedGateCallbackCommands.contains(command.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+}
+
+/// OR-joined equality clause matching a Messages handle column against the
+/// trusted sender comparison values. Numeric values compare against the
+/// punctuation-stripped handle; everything else compares lowercased text.
+public func trustedSenderSQLClause(column: String, values: [String]) -> String {
     let phoneExpression = normalizedSQLHandleExpression(column)
     let textExpression = "lower(coalesce(\(column), ''))"
     return values.map { value in
-        let literal = sqliteStringLiteral(value.lowercased())
+        let literal = sqlQuotedLiteral(value.lowercased())
         if value.allSatisfy(\.isNumber) {
             return "\(phoneExpression) = \(literal)"
         }
