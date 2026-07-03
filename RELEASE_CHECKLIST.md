@@ -7,14 +7,20 @@ Manual validation for the current source-build release.
 Run from the repository root:
 
 ```sh
-swift test
-swift run BridgeCoreSelfTest
-swift run BridgeCoreTests
-zsh -n BuildSupport/install-local-app.zsh
-zsh -n BuildSupport/uninstall-local-app.zsh
-zsh -n BuildSupport/package-release.zsh
+./BuildSupport/release-checks.zsh
+```
+
+The script runs the automatable checks sequentially with a PASS/FAIL line per
+step and stops at the first failure: `zsh -n` syntax checks for every
+`BuildSupport/*.zsh` script, `./BuildSupport/check-version-consistency.zsh`,
+`swift test`, `swift run BridgeCoreSelfTest`, `swift run BridgeCoreTests`,
+`./BuildSupport/build-app.zsh`, and a PlistBuddy read-back asserting the built
+app's `CFBundleShortVersionString` matches the top-level `VERSION` file.
+
+Then run the remaining checks that need a configured machine:
+
+```sh
 swift run codexmsgctl-swift configure --help
-./BuildSupport/build-app.zsh
 swift run codexmsgctl-swift doctor
 ```
 

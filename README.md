@@ -121,8 +121,12 @@ To create the local signing identity first:
 When the menu-bar app opens, its menu header should read:
 
 ```text
-Messages Codex Bridge 0.3.1
+Messages Codex Bridge 0.3.2
 ```
+
+The version shown there is single-sourced from the top-level `VERSION` file in
+this repository, which the build script and version-consistency check both
+read.
 
 Use the menu in this order:
 
@@ -260,4 +264,28 @@ swift run codexmsgctl-swift doctor
 The runtime backend is app-server only. If you are debugging Codex behavior,
 start from `CodexAppServerBackend` and `CodexAppServerSupport.swift`.
 
-The release validation checklist lives in `RELEASE_CHECKLIST.md`.
+The release validation checklist lives in `RELEASE_CHECKLIST.md`. Its automated
+portion can be run in one shot with `./BuildSupport/release-checks.zsh`.
+
+## QA And Gate Methodology
+
+Bridge hardening follows a four-evidence gate discipline. A behavior gate
+counts as proven only when all four kinds of evidence agree:
+
+1. Deterministic fake-runtime tests (`swift test`, `swift run BridgeCoreTests`,
+   `swift run BridgeCoreSelfTest`) pass without touching real Messages or
+   Codex.
+2. Live CLI smoke probes (`swift run codexmsgctl-swift smoke ...`) succeed with
+   recorded marker ids, Messages DB row ids, or exact blocker evidence.
+3. Live trusted-Messages evidence shows the same flow working end to end from
+   a real trusted Apple Messages chat.
+4. Doctor and status output agree with the observed behavior.
+
+The gate documentation lives in:
+
+- `docs/BRIDGE_HARDENING_MATRIX.md`: failure classes mapped to current
+  hardening, tests, and remaining gaps.
+- `docs/BRIDGE_GATE_GOALS.md`: the working gate list with the latest live
+  evidence per gate.
+- `docs/BRIDGE_CONTINUOUS_GOALS.md`: the continuous-goals contract for ongoing
+  hardening work.

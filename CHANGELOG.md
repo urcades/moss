@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+- Hardened the Codex app-server transport with a SIGKILL fallback after the
+  termination grace window, buffered stdout line reads, and a fixed RPC
+  timeout race with idempotent connection close.
+- Added configurable Codex sandbox, approval, and RPC timeout policies with
+  behavior-preserving defaults.
+- Made automation completion delivery crash-safe by persisting delivery state
+  before sending and rolling it back on send failure.
+- Decomposed `BridgeService` into focused helpers and added idle poll backoff,
+  an empty-trusted-senders startup warning, and stream-publish ledger pruning.
+- Centralized SQL literal escaping and extracted the trusted-gate query
+  builders.
+- Filtered permission broker scans down to trusted apps and skipped scan
+  cycles without Accessibility trust.
+- Added an internal CLI argument parser and migrated `mossctl` dispatch to it.
+- Single-sourced the app version from the top-level `VERSION` file across the
+  build script, runtime, and changelog, with a new
+  `BuildSupport/check-version-consistency.zsh` guard.
+- Strengthened CI with a version-consistency step, uploaded test-log and app
+  bundle artifacts, a job timeout, and added `BuildSupport/release-checks.zsh`
+  for automated release validation.
+- Surfaced the gate methodology docs from `README.md` and `CONTRIBUTING.md`.
+
 ## v0.3.2
 
 - Replaced the menu bar text title with the `camera.macro` SF Symbol and a

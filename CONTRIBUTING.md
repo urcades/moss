@@ -23,8 +23,18 @@ swift run BridgeCoreTests
 swift run codexmsgctl-swift doctor
 ```
 
+`./BuildSupport/release-checks.zsh` runs the automated portion of the release
+checklist (script syntax, version consistency, tests, both runners, app build,
+and a built-app version read-back) with a PASS/FAIL line per step.
+
 Doctor can report missing macOS permissions on a fresh machine. Include that
 context in issues or PRs when relevant.
+
+The QA and gate methodology behind the test suites is documented in:
+
+- `docs/BRIDGE_HARDENING_MATRIX.md`
+- `docs/BRIDGE_GATE_GOALS.md`
+- `docs/BRIDGE_CONTINUOUS_GOALS.md`
 
 ## Useful Runtime Paths
 

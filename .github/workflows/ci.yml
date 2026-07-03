@@ -8,15 +8,42 @@ on:
 jobs:
   swiftpm:
     runs-on: macos-15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - name: Check scripts
         run: zsh -n BuildSupport/*.zsh
+      - name: Check version consistency
+        run: ./BuildSupport/check-version-consistency.zsh
       - name: Swift tests
         run: swift test
       - name: Bridge core self-test
-        run: swift run BridgeCoreSelfTest
+        run: |
+          set -o pipefail
+          swift run BridgeCoreSelfTest 2>&1 | tee bridge-core-self-test.log
       - name: Bridge core focused tests
-        run: swift run BridgeCoreTests
+        run: |
+          set -o pipefail
+          swift run BridgeCoreTests 2>&1 | tee bridge-core-tests.log
+      - name: Upload test logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-logs
+          path: |
+            bridge-core-self-test.log
+            bridge-core-tests.log
+          retention-days: 7
+          if-no-files-found: ignore
       - name: Build app bundle
         run: ./BuildSupport/build-app.zsh
+      - name: Zip app bundle
+        run: /usr/bin/ditto -c -k --keepParent .build/app/MessagesCodexBridge.app MessagesCodexBridge.app.zip
+      - name: Upload app bundle
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: MessagesCodexBridge.app
+          path: MessagesCodexBridge.app.zip
+          retention-days: 7
+          if-no-files-found: ignore
