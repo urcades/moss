@@ -13,6 +13,8 @@ func runAppServerRobustnessTests() async throws {
     try testAppServerMethodTyping()
     try testApprovalDeclinesCarryReason()
     try testInteractiveCallbackErrorsIncludeMethodName()
+    try testInteractiveCallbackSlotRejectsSecondJob()
+    try testInteractiveCallbackBusyDeclineShape()
     try testAppServerParamsReflectConfiguredPolicies()
     try testDefaultAppServerParamsRemainByteIdentical()
     try testInitializeParamsUseBridgeVersion()
@@ -247,6 +249,49 @@ func testInteractiveCallbackErrorsIncludeMethodName() throws {
     let unknownError = unknown["error"] as? [String: Any]
     try expect(unknownError?["code"] as? Int == -32601, "unknown server requests keep the -32601 code")
     try expect(unknownError?["message"] as? String == "Unsupported app-server request: totally/unknown", "unknown server request message unchanged")
+}
+
+// MARK: - Single-slot interactive callback under concurrency
+
+// The full two-concurrent-jobs harness (two ResponderCodexBackend turns racing
+// for the slot) is disproportionate for this guard, so the claim is exercised
+// at state level — handleAppServerInteractiveCallback performs exactly this
+// mutation atomically inside mutateStateAndSave — plus a function-level check
+// of the decline shape it returns.
+func testInteractiveCallbackSlotRejectsSecondJob() throws {
+    func pendingCallback(_ callbackId: String, jobId: String?) -> PendingInteractiveCallback {
+        PendingInteractiveCallback(
+            callbackId: callbackId,
+            jobId: jobId,
+            method: "item/tool/requestUserInput",
+            recipient: "+15206099095",
+            service: "iMessage",
+            prompt: "Choose a test answer",
+            createdAt: "2026-07-03T12:00:00.000Z",
+            expiresAt: "2026-07-03T13:00:00.000Z",
+            status: "pending"
+        )
+    }
+    var state = defaultBridgeState()
+    try expect(state.claimPendingInteractiveCallbackSlot(pendingCallback("cb-1", jobId: "job-1")), "first callback claims the free slot")
+    try expect(!state.claimPendingInteractiveCallbackSlot(pendingCallback("cb-2", jobId: "job-2")), "a different job's callback is declined while the first is pending")
+    try expect(state.pendingInteractiveCallback?.callbackId == "cb-1", "the waiting job's callback remains untouched")
+    try expect(state.pendingInteractiveCallback?.status == "pending", "the waiting job's callback is still pending")
+    try expect(state.claimPendingInteractiveCallbackSlot(pendingCallback("cb-3", jobId: "job-1")), "the same job may replace its own pending callback")
+    try expect(state.pendingInteractiveCallback?.callbackId == "cb-3", "same-job replacement lands")
+    state.pendingInteractiveCallback?.status = "answered"
+    try expect(state.claimPendingInteractiveCallbackSlot(pendingCallback("cb-4", jobId: "job-2")), "a non-pending callback frees the slot for other jobs")
+}
+
+func testInteractiveCallbackBusyDeclineShape() throws {
+    let response = interactiveCallbackBusyResponse()
+    let error = response["error"] as? [String: Any]
+    try expect(error?["code"] as? Int == -32004, "busy decline keeps the interactive-callback JSON-RPC error code")
+    try expect(error?["message"] as? String == interactiveCallbackBusyDeclineReason, "busy decline carries the human-readable reason")
+    try expect(
+        interactiveCallbackBusyDeclineReason == "Another thread is already waiting for a Messages reply.",
+        "busy reason explains the single-slot constraint"
+    )
 }
 
 // MARK: - Item 6: configurable policies + version

@@ -9,7 +9,10 @@ func runThreadRegistryTests() throws {
     try testLegacyStateMigratesToMainThread()
     try testUpsertThreadSyncsLegacyMirrors()
     try testRunningThreadKeysAndCap()
+    try testRunningThreadKeysSurviveTtlExpiry()
     try testEnforceThreadCapEvictsOldestNonPinned()
+    try testEnforceThreadCapProtectsJustCreatedThread()
+    try testLegacyMigrationNormalizesTimestamps()
     try testClosedMainThreadClearsSessionMirror()
     try testExpireIdleThreadsSkipsRunningAndPinned()
     try testSentMessageIndexDedupesAndTrims()
@@ -132,9 +135,77 @@ func testRunningThreadKeysAndCap() throws {
         thread.activeJob = ActiveJob.forTesting(jobId: "job-\(key)", threadKey: key)
         state.upsertThread(thread)
     }
-    try expect(state.runningThreadKeys(now: now) == Set(["a", "b"]), "running keys reported")
+    try expect(state.runningThreadKeys() == Set(["a", "b"]), "running keys reported")
     state.enforceThreadCap(maxThreads: 1, now: now)
     try expect(state.liveThreads(now: now).count == 2, "running threads are never evicted by the cap")
+}
+
+func testRunningThreadKeysSurviveTtlExpiry() throws {
+    var state = defaultBridgeState()
+    let now = DateCodec.parse("2026-07-03T12:00:00.000Z")!
+    var thread = BridgeThread.forTesting(key: "long-job")
+    thread.expiresAt = "2026-07-03T11:00:00.000Z" // TTL already passed mid-job
+    thread.activeJob = ActiveJob.forTesting(jobId: "job-long", threadKey: "long-job")
+    thread.status = ThreadStatus.running.rawValue
+    state.upsertThread(thread)
+
+    try expect(!state.liveThreads(now: now).contains { $0.key == "long-job" }, "TTL expiry drops the thread from liveThreads")
+    // drainQueue blocks a promptBatch while runningThreadKeys() contains its
+    // threadKey: the expired-but-running key must stay in the set, or a queued
+    // batch for the same key would pass gating and clobber the in-flight job.
+    try expect(state.runningThreadKeys().contains("long-job"), "a thread whose TTL passed mid-job still counts as running, keeping its queued batches blocked")
+
+    state.threads = (state.threads ?? []).map { thread in
+        var copy = thread
+        copy.closedAt = DateCodec.iso(now)
+        return copy
+    }
+    try expect(state.runningThreadKeys().isEmpty, "a closed thread never counts as running, even with a stale job attached")
+}
+
+func testEnforceThreadCapProtectsJustCreatedThread() throws {
+    let now = DateCodec.parse("2026-07-03T12:00:00.000Z")!
+    func seededRegistry() -> BridgeState {
+        var state = defaultBridgeState()
+        for key in ["run-a", "run-b"] {
+            var thread = BridgeThread.forTesting(key: key)
+            thread.activeJob = ActiveJob.forTesting(jobId: "job-\(key)", threadKey: key)
+            thread.status = ThreadStatus.running.rawValue
+            state.upsertThread(thread)
+        }
+        var pinnedThread = BridgeThread.forTesting(key: "pinned")
+        pinnedThread.pinned = true
+        state.upsertThread(pinnedThread)
+        state.upsertThread(BridgeThread.forTesting(key: "fresh")) // just created, still job-less
+        return state
+    }
+
+    var unprotected = seededRegistry()
+    unprotected.enforceThreadCap(maxThreads: 1, now: now)
+    try expect(unprotected.thread(forKey: "fresh")?.closedAt != nil, "without protection the just-created thread is the only evictable candidate and gets tombstoned")
+
+    var protectedState = seededRegistry()
+    protectedState.enforceThreadCap(maxThreads: 1, now: now, protecting: ["fresh"])
+    try expect(protectedState.thread(forKey: "fresh")?.closedAt == nil, "protecting the just-created key keeps it alive when everything else is pinned or running")
+    try expect(protectedState.thread(forKey: "run-a")?.closedAt == nil, "first running thread still survives")
+    try expect(protectedState.thread(forKey: "run-b")?.closedAt == nil, "second running thread still survives")
+    try expect(protectedState.thread(forKey: "pinned")?.closedAt == nil, "pinned thread still survives")
+}
+
+func testLegacyMigrationNormalizesTimestamps() throws {
+    var state = defaultBridgeState()
+    state.codexSession = CodexSessionState(
+        sessionId: "sess-1",
+        startedAt: "2026-07-01T00:00:00Z",
+        lastPromptAt: "2026-07-02T10:00:00Z",
+        expiresAt: "2026-07-03T16:00:00Z"
+    )
+    let now = DateCodec.parse("2026-07-03T12:00:00.000Z")!
+    state.migrateLegacySessionToThreadRegistryIfNeeded(recipient: "+15206099095", service: "iMessage", now: now)
+    let main = state.thread(forKey: "main")
+    try expect(main?.createdAt == "2026-07-01T00:00:00.000Z", "legacy non-fractional createdAt is normalized to DateCodec form")
+    try expect(main?.lastActivityAt == "2026-07-02T10:00:00.000Z", "legacy non-fractional lastActivityAt is normalized so lexicographic sorts stay time-ordered")
+    try expect(main?.expiresAt == "2026-07-03T16:00:00.000Z", "legacy non-fractional expiresAt is normalized")
 }
 
 func testEnforceThreadCapEvictsOldestNonPinned() throws {

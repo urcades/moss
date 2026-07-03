@@ -678,6 +678,19 @@ private final class CodexAppServerRPC {
 /// explain why the bridge refused instead of failing silently.
 public let appServerApprovalDeclineReason = "Messages bridge runs with Codex approvals disabled; approval prompts are declined automatically."
 
+/// Reason attached when a job's interactive callback is declined because a
+/// different job's callback already holds the single pending slot.
+public let interactiveCallbackBusyDeclineReason = "Another thread is already waiting for a Messages reply."
+
+/// Automatic decline for an interactive callback that arrives while another
+/// job's callback is pending — the same auto-decline shape the bridge uses for
+/// interactive callbacks it cannot answer (JSON-RPC error carrying a
+/// human-readable reason, following the `appServerApprovalDeclineReason`
+/// precedent).
+public func interactiveCallbackBusyResponse() -> [String: Any] {
+    unsupportedInteractiveCallbackResponse(interactiveCallbackBusyDeclineReason)
+}
+
 /// The bridge's automatic reply for server requests it answers without user interaction.
 /// `item/tool/call` and responder-backed interactive callbacks are handled separately by the
 /// RPC loop before falling through to this function.

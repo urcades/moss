@@ -211,7 +211,7 @@ public final class BridgeService: @unchecked Sendable {
         // snapshot without mutating, so a freshly loaded old state may still
         // hold pendingBatch until the first batching mutation folds it.
         if state.pendingBatch != nil || state.pendingBatches?.isEmpty == false { return true }
-        if !state.runningThreadKeys(now: now()).isEmpty { return true }
+        if !state.runningThreadKeys().isEmpty { return true }
         if !jobQueue.isEmpty { return true }
         if state.pendingInteractiveCallback?.status == "pending" { return true }
         if let ledger = state.streamPublishLedger,
@@ -243,7 +243,7 @@ public final class BridgeService: @unchecked Sendable {
             jobQueue.enqueueInteractiveCallbackReply(message)
             return
         }
-        if state.runningThreadKeys(now: now()).isEmpty, replayLastRecoverableBatchIfRequested(message) {
+        if state.runningThreadKeys().isEmpty, replayLastRecoverableBatchIfRequested(message) {
             return
         }
         if let command = localCommandName(message.text), message.attachments.isEmpty {
@@ -307,11 +307,15 @@ public final class BridgeService: @unchecked Sendable {
     @discardableResult
     private func drainQueue() async throws -> Bool {
         var ranQueuedJob = false
+        let cap: Int
+        do {
+            cap = try stores.config.load().codex.effectiveMaxConcurrentThreads
+        } catch {
+            logBridgeServiceWarning("drainQueue could not load config (\(error)); falling back to default maxConcurrentThreads \(BridgeConstants.defaultMaxConcurrentThreads).")
+            cap = BridgeConstants.defaultMaxConcurrentThreads
+        }
         while true {
-            let nowDate = now()
-            let running = state.runningThreadKeys(now: nowDate)
-            let cap = (try? stores.config.load())?.codex.effectiveMaxConcurrentThreads
-                ?? BridgeConstants.defaultMaxConcurrentThreads
+            let running = state.runningThreadKeys()
             let job = jobQueue.dequeueNext { job in
                 switch job {
                 case .localCommand, .interactiveCallbackReply:
@@ -340,7 +344,9 @@ public final class BridgeService: @unchecked Sendable {
         return ranQueuedJob
     }
 
-    private func shouldRouteToPendingInteractiveCallback(_ message: MessageItem) -> Bool {
+    /// Public for tests (mirrors the sendReplyRecording precedent): decides
+    /// whether an inbound message is consumed as the pending callback's answer.
+    public func shouldRouteToPendingInteractiveCallback(_ message: MessageItem) -> Bool {
         guard let callback = state.pendingInteractiveCallback,
               callback.status == "pending",
               callback.recipient == message.handleId,
@@ -348,6 +354,16 @@ public final class BridgeService: @unchecked Sendable {
             return false
         }
         if message.attachments.isEmpty, localCommandName(message.text) != nil {
+            return false
+        }
+        // Anchor-aware routing: an inline reply anchored to a DIFFERENT thread
+        // than the callback's owning job routes normally instead of being
+        // consumed as the callback answer. When the callback's job or its
+        // owning thread can't be resolved, fall back to routing-to-callback.
+        if let anchoredKey = resolveAnchoredThreadKey(message),
+           let callbackJobId = callback.jobId,
+           let owningKey = state.threads?.first(where: { $0.activeJob?.jobId == callbackJobId })?.key,
+           anchoredKey != owningKey {
             return false
         }
         return true
@@ -452,8 +468,15 @@ public final class BridgeService: @unchecked Sendable {
             expiresAt: DateCodec.iso(deadline),
             status: "pending"
         )
-        try mutateStateAndSave { state in
-            state.setPendingInteractiveCallback(callback)
+        // Single-slot callback under concurrency: never overwrite a different
+        // job's pending callback — decline this request instead, leaving the
+        // waiting job's callback untouched.
+        let claimed = try mutateStateAndSave { state in
+            state.claimPendingInteractiveCallbackSlot(callback)
+        }
+        guard claimed else {
+            logBridgeServiceWarning("Declined interactive callback \(method) for job \(jobId): \(interactiveCallbackBusyDeclineReason)")
+            return interactiveCallbackBusyResponse()
         }
         updateActiveJob(jobId: jobId) { job in
             job.setStatus(.waitingForUser)
@@ -1264,6 +1287,11 @@ public final class BridgeService: @unchecked Sendable {
                 thread.activeJob = activeJob
                 thread.status = ThreadStatus.running.rawValue
             }
+            // Legacy diagnostics: /status and /codex status still render these
+            // codexSession fields; syncLegacyMirrors leaves them alone.
+            var session = state.codexSession
+            session.lastPromptAt = DateCodec.iso(jobStartedAt)
+            state.codexSession = session
             return request
         }
         let longTask = usesLongTaskTimeout(request.promptText)
@@ -1311,7 +1339,9 @@ public final class BridgeService: @unchecked Sendable {
             expiresAt: DateCodec.iso(nowDate.addingTimeInterval(Double(ttlMs) / 1000))
         )
         state.upsertThread(thread)
-        state.enforceThreadCap(maxThreads: config.codex.effectiveMaxThreads, now: nowDate)
+        // Protect the thread we just created: when every other live thread is
+        // pinned or running, it would otherwise be the only evictable candidate.
+        state.enforceThreadCap(maxThreads: config.codex.effectiveMaxThreads, now: nowDate, protecting: [key])
         return key
     }
 
@@ -1420,6 +1450,9 @@ public final class BridgeService: @unchecked Sendable {
     }
 
     private func runActiveCodexJob(jobId: String, threadKey: String, config: BridgeConfig, request: PromptRequest, batch: PendingBatch) async {
+        // Idempotent with clearActiveJob's unregister; guarantees the task
+        // registry entry never leaks on any early-return path.
+        defer { unregisterActiveCodexTask(jobId: jobId) }
         let replySink = makeReplySink(config)
         do {
             let response = try await invokeCodexWithRecovery(config: config, request: request, jobId: jobId, threadKey: threadKey, replySink: replySink, recipient: batch.handleId, service: batch.service)
@@ -1433,6 +1466,10 @@ public final class BridgeService: @unchecked Sendable {
                 state.updateThread(key: threadKey, now: now()) { thread in
                     thread.status = ThreadStatus.idle.rawValue
                 }
+                var session = state.codexSession
+                session.lastCompletedAt = DateCodec.iso(now())
+                session.lastErrorAt = nil
+                state.codexSession = session
             }
         } catch let error as CodexBackendFailure {
             if activeJobStatus(jobId: jobId) == .canceling {
@@ -1448,11 +1485,19 @@ public final class BridgeService: @unchecked Sendable {
                 state.updateThread(key: threadKey, now: now()) { thread in
                     thread.status = ThreadStatus.failed.rawValue
                 }
+                var session = state.codexSession
+                session.lastErrorAt = DateCodec.iso(now())
+                state.codexSession = session
             }
             recordMessagesSmokeFinalResultIfNeeded(request: request, responseText: error.blockedText ?? error.message, jobId: jobId, forcedStatus: "failed")
             try? await sendReplyRecording(replySink, recipient: batch.handleId, service: batch.service, text: taggedText(failureText(error), threadKey: threadKey), threadKey: threadKey)
         } catch {
-            if activeJobStatus(jobId: jobId) == .canceling {
+            // Cancel-before-pid race: a /cancel can cancel the Swift task (or
+            // clear the job) before the backend reports a pid. Treat that as
+            // cancellation — no failed thread status, no "I hit an error" text.
+            if activeJobStatus(jobId: jobId) == .canceling
+                || error is CancellationError
+                || findActiveJob(jobId: jobId) == nil {
                 markThreadIdle(threadKey)
                 clearActiveJob(jobId: jobId)
                 return
@@ -1466,6 +1511,9 @@ public final class BridgeService: @unchecked Sendable {
                 state.updateThread(key: threadKey, now: now()) { thread in
                     thread.status = ThreadStatus.failed.rawValue
                 }
+                var session = state.codexSession
+                session.lastErrorAt = DateCodec.iso(now())
+                state.codexSession = session
             }
             recordMessagesSmokeFinalResultIfNeeded(request: request, responseText: detail, jobId: jobId, forcedStatus: "failed")
             try? await sendReplyRecording(replySink, recipient: batch.handleId, service: batch.service, text: taggedText("I hit an error while working on that:\n\(detail)", threadKey: threadKey), threadKey: threadKey)

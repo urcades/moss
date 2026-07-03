@@ -9,8 +9,13 @@ extension BridgeState {
         (threads ?? []).filter { $0.isLive(now: now) }
     }
 
-    public func runningThreadKeys(now: Date) -> Set<String> {
-        Set(liveThreads(now: now).filter { $0.activeJob != nil }.map(\.key))
+    /// A thread is running iff it has an active job and is not closed. TTL
+    /// expiry is deliberately ignored: a thread whose `expiresAt` passes
+    /// mid-job must keep holding its concurrency slot, or queued batches for
+    /// the same key would pass drainQueue gating and clobber the running job.
+    /// (Matches the running definition in `syncLegacyMirrors`.)
+    public func runningThreadKeys() -> Set<String> {
+        Set((threads ?? []).filter { $0.activeJob != nil && $0.closedAt == nil }.map(\.key))
     }
 
     /// Replaces or appends a thread as-is: the caller owns every timestamp,
@@ -59,11 +64,19 @@ extension BridgeState {
     }
 
     /// Keeps at most `maxThreads` live, non-pinned, non-running threads
-    /// (oldest activity tombstoned first). Running threads are never evicted.
-    public mutating func enforceThreadCap(maxThreads: Int, now: Date) {
+    /// (oldest activity tombstoned first). Running, pinned, and `protecting`
+    /// threads are never evicted — callers pass the key they just created so
+    /// a full registry of pinned/running threads can't tombstone the new
+    /// (still job-less) thread before its job starts.
+    public mutating func enforceThreadCap(maxThreads: Int, now: Date, protecting: Set<String> = []) {
         guard var registry = threads else { return }
         let evictable = registry.enumerated()
-            .filter { $0.element.isLive(now: now) && $0.element.pinned != true && $0.element.activeJob == nil }
+            .filter {
+                $0.element.isLive(now: now)
+                    && $0.element.pinned != true
+                    && $0.element.activeJob == nil
+                    && !protecting.contains($0.element.key)
+            }
             .sorted { $0.element.lastActivityAt < $1.element.lastActivityAt }
         let liveCount = registry.filter { $0.isLive(now: now) }.count
         var toEvict = max(0, liveCount - maxThreads)
@@ -104,9 +117,9 @@ extension BridgeState {
             recipient: activeJob?.recipient ?? recipient,
             service: activeJob?.service ?? service,
             codexThreadId: codexSession.sessionId,
-            createdAt: codexSession.startedAt ?? DateCodec.iso(now),
-            lastActivityAt: codexSession.lastPromptAt ?? DateCodec.iso(now),
-            expiresAt: codexSession.expiresAt
+            createdAt: normalizedIsoTimestamp(codexSession.startedAt) ?? DateCodec.iso(now),
+            lastActivityAt: normalizedIsoTimestamp(codexSession.lastPromptAt) ?? DateCodec.iso(now),
+            expiresAt: normalizedIsoTimestamp(codexSession.expiresAt)
         )
         if var job = activeJob {
             job.threadKey = "main"
@@ -135,4 +148,13 @@ extension BridgeState {
         codexSession.sessionId = sessionSource?.codexThreadId
         codexSession.expiresAt = sessionSource?.expiresAt
     }
+}
+
+/// Re-emits a legacy timestamp through DateCodec so non-fractional stamps
+/// ("...T12:00:00Z") can't mis-order lexicographic comparisons against
+/// fractional ones ("...T12:00:00.000Z") in mirror/cap sorts. Unparseable
+/// values fall back to the raw string.
+private func normalizedIsoTimestamp(_ raw: String?) -> String? {
+    guard let raw else { return nil }
+    return DateCodec.parse(raw).map(DateCodec.iso) ?? raw
 }

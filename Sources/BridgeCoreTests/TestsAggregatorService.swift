@@ -16,6 +16,8 @@ func runAggregatorServiceTests() async throws {
     try await testSingleLiveThreadOmitsTag()
     try await testConcurrentThreadsRespectCap()
     try await testRecoverableReplayClearsOnlyItsDestination()
+    try await testAnchoredReplyToOtherThreadBypassesPendingCallback()
+    try await testCompletedJobStampsSessionDiagnostics()
 }
 
 func testInlineReplyRoutesToAnchoredThread() async throws {
@@ -206,6 +208,9 @@ func testConcurrentThreadsRespectCap() async throws {
     let midway = try stores.state.load()
     try expect(midway.thread(forKey: "alpha")?.activeJob != nil, "first queued batch starts its thread's job")
     try expect(midway.thread(forKey: "beta")?.activeJob == nil, "second batch stays queued while the cap is reached")
+    // The first job runs on a detached task; wait for its backend call to land
+    // before asserting the exact count (which can only be gated to 1).
+    try await waitForAggregatorInvocations(backend, count: 1)
     try expect(backend.invocationsSnapshot().count == 1, "only one codex invocation while maxConcurrentThreads is 1")
 
     backend.release()
@@ -277,6 +282,119 @@ func testRecoverableReplayClearsOnlyItsDestination() async throws {
     try expect(final.pendingBatches?.first?.items.map(\.rowId) == [30], "the surviving batch keeps its messages")
 }
 
+func testAnchoredReplyToOtherThreadBypassesPendingCallback() async throws {
+    let paths = testPaths()
+    try ensureRuntimeDirectories(paths)
+    let stores = RuntimeStores(paths: paths)
+    var config = defaultBridgeConfig(paths: paths)
+    config.allowedSender = "+15206099095"
+    try stores.config.save(config)
+    var seeded = defaultBridgeState()
+    var blog = BridgeThread.forTesting(key: "blog")
+    blog.activeJob = ActiveJob.forTesting(jobId: "job-blog", threadKey: "blog")
+    blog.status = ThreadStatus.running.rawValue
+    seeded.upsertThread(blog)
+    seeded.upsertThread(BridgeThread.forTesting(key: "docs"))
+    seeded.appendSentMessageRef(SentMessageRef(guid: "sent-blog", threadKey: "blog", sentAt: "2026-07-03T00:00:01.000Z", kind: .reply))
+    seeded.appendSentMessageRef(SentMessageRef(guid: "sent-docs", threadKey: "docs", sentAt: "2026-07-03T00:00:02.000Z", kind: .reply))
+    seeded.pendingInteractiveCallback = PendingInteractiveCallback(
+        callbackId: "cb-blog",
+        jobId: "job-blog",
+        method: "item/tool/requestUserInput",
+        recipient: "+15206099095",
+        service: "iMessage",
+        prompt: "Choose a test answer",
+        createdAt: "2026-07-03T12:00:00.000Z",
+        expiresAt: "2026-07-03T13:00:00.000Z",
+        status: "pending"
+    )
+    try stores.state.save(seeded)
+    let fixedNow = DateCodec.parse("2026-07-03T12:00:00.000Z")!
+    let service = BridgeService(
+        paths: paths,
+        stores: stores,
+        makeSource: { _ in AggregatorEmptyMessageSource() },
+        makeReplySink: { _ in AggregatorCapturingReplySink() },
+        makeCodex: { _ in AggregatorUnusedCodexBackend() },
+        now: { fixedNow }
+    )
+    try await service.initialize()
+
+    let anchoredElsewhere = MessageItem(
+        rowId: 10, guid: "reply-docs", text: "answer meant for the docs thread",
+        handleId: "+15206099095", service: "iMessage",
+        receivedAt: "2026-07-03T12:00:05.000Z", attachments: [],
+        threadOriginatorGuid: "sent-docs"
+    )
+    try expect(!service.shouldRouteToPendingInteractiveCallback(anchoredElsewhere), "a reply anchored to a different thread routes normally instead of answering the callback")
+
+    let anchoredToOwner = MessageItem(
+        rowId: 11, guid: "reply-blog", text: "answer for the callback's own thread",
+        handleId: "+15206099095", service: "iMessage",
+        receivedAt: "2026-07-03T12:00:06.000Z", attachments: [],
+        threadOriginatorGuid: "sent-blog"
+    )
+    try expect(service.shouldRouteToPendingInteractiveCallback(anchoredToOwner), "a reply anchored to the callback's owning thread still answers it")
+
+    let unanchored = MessageItem(
+        rowId: 12, guid: "reply-plain", text: "plain answer",
+        handleId: "+15206099095", service: "iMessage",
+        receivedAt: "2026-07-03T12:00:07.000Z", attachments: []
+    )
+    try expect(service.shouldRouteToPendingInteractiveCallback(unanchored), "an unanchored reply still answers the pending callback")
+
+    // Fallback: when the callback's job cannot be resolved to a thread, an
+    // anchored reply is still routed to the callback.
+    var ghostSeeded = seeded
+    ghostSeeded.pendingInteractiveCallback?.jobId = "job-ghost"
+    try stores.state.save(ghostSeeded)
+    let ghostService = BridgeService(
+        paths: paths,
+        stores: stores,
+        makeSource: { _ in AggregatorEmptyMessageSource() },
+        makeReplySink: { _ in AggregatorCapturingReplySink() },
+        makeCodex: { _ in AggregatorUnusedCodexBackend() },
+        now: { fixedNow }
+    )
+    try await ghostService.initialize()
+    try expect(ghostService.shouldRouteToPendingInteractiveCallback(anchoredElsewhere), "an unresolvable callback job falls back to routing-to-callback")
+}
+
+func testCompletedJobStampsSessionDiagnostics() async throws {
+    let paths = testPaths()
+    try ensureRuntimeDirectories(paths)
+    let stores = RuntimeStores(paths: paths)
+    var config = defaultBridgeConfig(paths: paths)
+    config.allowedSender = "+15206099095"
+    config.batchWindowMs = 1
+    try stores.config.save(config)
+    let inbound = MessageItem(
+        rowId: 1, guid: "diag-1", text: "Stamp the diagnostics",
+        handleId: "+15206099095", service: "iMessage",
+        receivedAt: "2026-07-03T11:59:00.000Z", attachments: []
+    )
+    let source = AggregatorQueueMessageSource(messages: [inbound])
+    let sink = AggregatorCapturingReplySink()
+    let backend = AggregatorRecordingCodexBackend(response: "stamped", sessionIdToReturn: "sess-diag")
+    let fixedNow = DateCodec.parse("2026-07-03T12:00:00.000Z")!
+    let service = BridgeService(
+        paths: paths,
+        stores: stores,
+        makeSource: { _ in source },
+        makeReplySink: { _ in sink },
+        makeCodex: { _ in backend },
+        now: { fixedNow }
+    )
+    try await service.initialize()
+    _ = try await service.tick()
+    let final = try await waitForAggregatorState(stores) { state in
+        state.codexSession.lastCompletedAt != nil && (state.threads ?? []).allSatisfy { $0.activeJob == nil }
+    }
+    try expect(final.codexSession.lastPromptAt == DateCodec.iso(fixedNow), "startPromptBatch stamps codexSession.lastPromptAt for /status diagnostics")
+    try expect(final.codexSession.lastCompletedAt == DateCodec.iso(fixedNow), "job success stamps codexSession.lastCompletedAt")
+    try expect(final.codexSession.lastErrorAt == nil, "job success clears codexSession.lastErrorAt")
+}
+
 private func waitForAggregatorState(_ stores: RuntimeStores, timeout: TimeInterval = 10, condition: (BridgeState) -> Bool) async throws -> BridgeState {
     let deadline = Date().addingTimeInterval(timeout)
     while Date() < deadline {
@@ -295,6 +413,15 @@ private func waitForAggregatorReplies(_ sink: AggregatorCapturingReplySink, coun
         try await Task.sleep(nanoseconds: 20_000_000)
     }
     throw TestFailure(description: "Timed out waiting for \(count) captured replies; have \(sink.repliesSnapshot())")
+}
+
+private func waitForAggregatorInvocations(_ backend: AggregatorRecordingCodexBackend, count: Int, timeout: TimeInterval = 10) async throws {
+    let deadline = Date().addingTimeInterval(timeout)
+    while Date() < deadline {
+        if backend.invocationsSnapshot().count >= count { return }
+        try await Task.sleep(nanoseconds: 20_000_000)
+    }
+    throw TestFailure(description: "Timed out waiting for \(count) backend invocations; have \(backend.invocationsSnapshot().count)")
 }
 
 func testPendingBatchesKeyedByThread() throws {

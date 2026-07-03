@@ -16,6 +16,20 @@ routine ❤️/👍 from a trusted sender writes a WARNING line. When Phase 2
 replaces the skip with real tapback routing, drop the log or add an info-level
 helper; don't ship the WARNING noise long-term.
 
+Additional carry-overs (from the post-landing hardening review):
+
+- Interactive-callback prompts ("Codex needs your input to continue: …") and
+  recovery texts are currently sent untagged and unindexed — they never pass
+  through `taggedText` or land in `sentMessageIndex`. Phase 2's question relay
+  must tag + index them so users can anchor-reply to the question itself.
+- `ThreadStatus.waitingForUser` is never assigned to `thread.status` yet (only
+  the job's own status flips to `waitingForUser`). Phase 2 assigns it on the
+  thread when relaying questions.
+- Stream-publish jobs are blocked while ANY thread runs (`drainQueue` gates
+  `.streamPublish` on a non-empty running set). Consider a deadline or
+  per-destination scoping post-Phase 1 so a long Codex job can't starve
+  publishes indefinitely.
+
 **Conventions for every task:**
 - New tests live in a new file `Sources/BridgeCoreTests/TestsThreadRegistry.swift` (Tasks 1–4) and `Sources/BridgeCoreTests/TestsAggregatorService.swift` (Tasks 5–11), registered in `BridgeCoreFocusedTests.main()`.
 - Run a single suite with `swift run BridgeCoreTests`; expect `ALL TESTS PASSED` (the runner throws on first failure).

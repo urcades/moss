@@ -125,6 +125,20 @@ extension BridgeState {
         pendingInteractiveCallback = callback
     }
 
+    /// Atomically claims the single pending-interactive-callback slot.
+    /// Returns false — leaving the waiting job's callback untouched — when a
+    /// DIFFERENT job's callback is still pending; a callback from the same
+    /// job replaces its predecessor, matching pre-concurrency behavior.
+    public mutating func claimPendingInteractiveCallbackSlot(_ callback: PendingInteractiveCallback) -> Bool {
+        if let existing = pendingInteractiveCallback,
+           existing.status == "pending",
+           existing.jobId != callback.jobId {
+            return false
+        }
+        setPendingInteractiveCallback(callback)
+        return true
+    }
+
     mutating func clearPendingInteractiveCallback() {
         pendingInteractiveCallback = nil
     }
