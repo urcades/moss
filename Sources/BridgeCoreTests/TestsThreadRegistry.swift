@@ -6,6 +6,9 @@ func runThreadRegistryTests() throws {
     try testThreadKeySlugGeneration()
     try testBridgeThreadStatusTypedView()
     try testThreadLivenessAndExpiry()
+    try testLegacyStateMigratesToMainThread()
+    try testUpsertThreadSyncsLegacyMirrors()
+    try testRunningThreadKeysAndCap()
 }
 
 func testThreadKeySlugGeneration() throws {
@@ -84,6 +87,46 @@ func testThreadPolicyConfigDefaultsAndValidation() throws {
     }
 }
 
+func testLegacyStateMigratesToMainThread() throws {
+    var state = defaultBridgeState()
+    state.codexSession = CodexSessionState(sessionId: "sess-1", startedAt: "2026-07-01T00:00:00.000Z", expiresAt: "2026-07-03T16:00:00.000Z")
+    let now = DateCodec.parse("2026-07-03T12:00:00.000Z")!
+    state.migrateLegacySessionToThreadRegistryIfNeeded(recipient: "+15206099095", service: "iMessage", now: now)
+    try expect(state.threads?.count == 1, "migration creates exactly one thread")
+    let main = state.threads?.first
+    try expect(main?.key == "main", "migrated thread is named main")
+    try expect(main?.codexThreadId == "sess-1", "session id carries over")
+    try expect(main?.expiresAt == "2026-07-03T16:00:00.000Z", "TTL carries over")
+    state.migrateLegacySessionToThreadRegistryIfNeeded(recipient: "+15206099095", service: "iMessage", now: now)
+    try expect(state.threads?.count == 1, "migration must be idempotent")
+}
+
+func testUpsertThreadSyncsLegacyMirrors() throws {
+    var state = defaultBridgeState()
+    let now = DateCodec.parse("2026-07-03T12:00:00.000Z")!
+    var thread = BridgeThread.forTesting(key: "blog")
+    thread.activeJob = ActiveJob.forTesting(jobId: "job-1", threadKey: "blog")
+    thread.status = ThreadStatus.running.rawValue
+    state.upsertThread(thread, now: now)
+    try expect(state.activeJob?.jobId == "job-1", "legacy activeJob mirrors the running thread's job")
+    _ = state.updateThread(key: "blog", now: now) { $0.activeJob = nil; $0.status = ThreadStatus.idle.rawValue }
+    try expect(state.activeJob == nil, "mirror clears when no thread is running")
+}
+
+func testRunningThreadKeysAndCap() throws {
+    var state = defaultBridgeState()
+    let now = DateCodec.parse("2026-07-03T12:00:00.000Z")!
+    for key in ["a", "b"] {
+        var thread = BridgeThread.forTesting(key: key)
+        thread.status = ThreadStatus.running.rawValue
+        thread.activeJob = ActiveJob.forTesting(jobId: "job-\(key)", threadKey: key)
+        state.upsertThread(thread, now: now)
+    }
+    try expect(state.runningThreadKeys(now: now) == Set(["a", "b"]), "running keys reported")
+    state.enforceThreadCap(maxThreads: 1, now: now)
+    try expect(state.liveThreads(now: now).count == 2, "running threads are never evicted by the cap")
+}
+
 extension BridgeThread {
     static func forTesting(key: String, recipient: String = "+15206099095", service: String = "iMessage") -> BridgeThread {
         BridgeThread(
@@ -94,5 +137,23 @@ extension BridgeThread {
             createdAt: "2026-07-03T00:00:00.000Z",
             lastActivityAt: "2026-07-03T00:00:00.000Z"
         )
+    }
+}
+
+extension ActiveJob {
+    static func forTesting(jobId: String, threadKey: String? = nil) -> ActiveJob {
+        var job = ActiveJob(
+            jobId: jobId, guid: nil, rowId: nil, type: "promptBatch",
+            receivedAt: "2026-07-03T00:00:00.000Z", promptPreview: "test",
+            recipient: "+15206099095", service: "iMessage",
+            startedAt: "2026-07-03T00:00:00.000Z", lastProgressAt: nil,
+            lastUserUpdateAt: nil, lastEventAt: nil, codexPid: nil,
+            codexSessionId: nil, outputPath: nil, sessionLogPath: nil,
+            status: ActiveJobStatus.running.rawValue, lastObservedSummary: nil,
+            permissionRecoveryAttempts: nil, waitingForPermissionSince: nil,
+            lastPermissionEventId: nil
+        )
+        job.threadKey = threadKey
+        return job
     }
 }

@@ -162,6 +162,7 @@ public struct ActiveJob: Codable, Equatable, Sendable {
     public var waitingForPermissionSince: String?
     public var lastPermissionEventId: String?
     public var recoverableBatch: PendingBatch?
+    public var threadKey: String?
 
     public init(
         jobId: String?,
@@ -186,7 +187,8 @@ public struct ActiveJob: Codable, Equatable, Sendable {
         permissionRecoveryAttempts: Int?,
         waitingForPermissionSince: String?,
         lastPermissionEventId: String?,
-        recoverableBatch: PendingBatch? = nil
+        recoverableBatch: PendingBatch? = nil,
+        threadKey: String? = nil
     ) {
         self.jobId = jobId
         self.guid = guid
@@ -211,6 +213,7 @@ public struct ActiveJob: Codable, Equatable, Sendable {
         self.waitingForPermissionSince = waitingForPermissionSince
         self.lastPermissionEventId = lastPermissionEventId
         self.recoverableBatch = recoverableBatch
+        self.threadKey = threadKey
     }
 }
 
@@ -654,8 +657,10 @@ public struct BridgeState: Codable, Equatable, Sendable {
     public var pendingInteractiveCallback: PendingInteractiveCallback?
     public var lastRecoverablePromptBatch: PendingBatch?
     public var streamPublishLedger: [String: StreamPublishRecord]?
+    public var threads: [BridgeThread]?
+    public var sentMessageIndex: [SentMessageRef]?
 
-    public init(lastProcessedGuid: String?, lastProcessedRowId: Int64, pendingBatch: PendingBatch?, activeJob: ActiveJob?, codexSession: CodexSessionState, automationRoutes: [CodexAutomationRoute]? = nil, lastOutboundSend: OutboundSendRecord? = nil, recentMediaRefs: [RecentMediaRef]? = nil, liveSmokeResults: [LiveSmokeResult]? = nil, automationCreationStatus: AutomationCreationStatus? = nil, pendingInteractiveCallback: PendingInteractiveCallback? = nil, lastRecoverablePromptBatch: PendingBatch? = nil, streamPublishLedger: [String: StreamPublishRecord]? = nil) {
+    public init(lastProcessedGuid: String?, lastProcessedRowId: Int64, pendingBatch: PendingBatch?, activeJob: ActiveJob?, codexSession: CodexSessionState, automationRoutes: [CodexAutomationRoute]? = nil, lastOutboundSend: OutboundSendRecord? = nil, recentMediaRefs: [RecentMediaRef]? = nil, liveSmokeResults: [LiveSmokeResult]? = nil, automationCreationStatus: AutomationCreationStatus? = nil, pendingInteractiveCallback: PendingInteractiveCallback? = nil, lastRecoverablePromptBatch: PendingBatch? = nil, streamPublishLedger: [String: StreamPublishRecord]? = nil, threads: [BridgeThread]? = nil, sentMessageIndex: [SentMessageRef]? = nil) {
         self.lastProcessedGuid = lastProcessedGuid
         self.lastProcessedRowId = lastProcessedRowId
         self.pendingBatch = pendingBatch
@@ -669,6 +674,8 @@ public struct BridgeState: Codable, Equatable, Sendable {
         self.pendingInteractiveCallback = pendingInteractiveCallback
         self.lastRecoverablePromptBatch = lastRecoverablePromptBatch
         self.streamPublishLedger = streamPublishLedger
+        self.threads = threads
+        self.sentMessageIndex = sentMessageIndex
     }
 }
 
