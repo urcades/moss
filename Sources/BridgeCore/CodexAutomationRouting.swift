@@ -105,6 +105,27 @@ public func completedCodexAutomationRuns(in sessionsDir: URL, routes: [CodexAuto
     completedCodexAutomationRunScan(in: sessionsDir, routes: routes).runs
 }
 
+/// Forwards each newly completed automation run to its Messages route with
+/// **at-most-once** delivery semantics:
+///
+/// 1. The delivery watermark (`lastSeenSessionId`, `lastDeliveredSessionId`,
+///    `lastDeliveredAt`) is persisted to bridge state **before** the reply
+///    sink is invoked. If the bridge crashes after the persist but before the
+///    send completes, at most that one automation message is lost — which is
+///    preferred over double-texting the recipient (the previous send-then-save
+///    order re-delivered on the next poll after such a crash).
+/// 2. If the reply sink throws, the watermark is rolled back (best effort) and
+///    persisted again so the run is retried on a later poll, then the sink
+///    error is rethrown. Concurrent-save merging of automation routes is
+///    forward-biased (the newest `lastDeliveredAt` wins and delivery ids never
+///    revert to nil), so the rollback keeps a `lastDeliveredAt` at or after
+///    the failed attempt to win the merge; a route that had never delivered
+///    before gets a `<base-session-id>#send-failed` placeholder that never
+///    matches a real run id and keeps the failed session inside future scan
+///    bounds.
+/// 3. If the pre-send watermark does not persist visibly (a concurrent save
+///    merged it away), the send is skipped for this poll rather than risking
+///    a delivery the state cannot record.
 @discardableResult
 public func forwardCompletedAutomationRunsOnce(
     paths: RuntimePaths,
@@ -130,15 +151,56 @@ public func forwardCompletedAutomationRunsOnce(
         let currentState = try stores.state.load()
         guard let route = currentState.automationRoutes?.first(where: { $0.automationId == run.automationId }) else { continue }
         guard route.lastDeliveredSessionId != run.sessionId else { continue }
-        _ = try await replySink.sendReply(recipient: route.recipient, service: route.service, text: run.message)
         let deliveredAt = run.completedAt ?? DateCodec.iso(now)
-        try stores.state.update { state in
+        let persisted = try stores.state.update { state in
             state.markAutomationRouteDelivered(automationId: run.automationId, sessionId: run.sessionId, deliveredAt: deliveredAt)
+        }
+        let persistedRoute = persisted.automationRoutes?.first(where: { $0.automationId == run.automationId })
+        guard persistedRoute?.lastDeliveredSessionId == run.sessionId else { continue }
+        do {
+            _ = try await replySink.sendReply(recipient: route.recipient, service: route.service, text: run.message)
+        } catch {
+            rollBackAutomationDeliveryWatermark(stores: stores, priorRoute: route, failedRun: run, attemptedDeliveredAt: deliveredAt)
+            throw error
         }
         forwardedCount += 1
     }
 
     return CodexAutomationForwardingResult(scan: scan, forwardedCount: forwardedCount)
+}
+
+/// Restores a route's delivery watermark after a failed send so the run is
+/// retried on a later poll. Best effort: if the rollback save itself fails,
+/// the watermark stays advanced, which degrades to the documented crash case
+/// (the message is lost, the recipient is never double-texted).
+private func rollBackAutomationDeliveryWatermark(
+    stores: RuntimeStores,
+    priorRoute: CodexAutomationRoute,
+    failedRun: CodexAutomationRunResult,
+    attemptedDeliveredAt: String
+) {
+    // The rollback must carry the newest lastDeliveredAt to win the
+    // forward-biased automation-route merge applied on every state save.
+    let deliveredAt = [priorRoute.lastDeliveredAt, attemptedDeliveredAt].compactMap { $0 }.max() ?? attemptedDeliveredAt
+    let seenSessionId: String
+    let deliveredSessionId: String
+    if let priorDelivered = priorRoute.lastDeliveredSessionId {
+        seenSessionId = priorRoute.lastSeenSessionId ?? priorDelivered
+        deliveredSessionId = priorDelivered
+    } else {
+        // Delivery ids never merge back to nil, so a never-delivered route
+        // gets a placeholder that cannot match a real run id and whose base
+        // session id keeps the failed session inside future scan bounds.
+        let placeholder = "\(baseSessionId(failedRun.sessionId))#send-failed"
+        seenSessionId = placeholder
+        deliveredSessionId = placeholder
+    }
+    _ = try? stores.state.update { state in
+        guard let index = state.automationRoutes?.firstIndex(where: { $0.automationId == failedRun.automationId }) else { return }
+        state.automationRoutes?[index].lastSeenSessionId = seenSessionId
+        state.automationRoutes?[index].lastDeliveredSessionId = deliveredSessionId
+        state.automationRoutes?[index].lastDeliveredAt = deliveredAt
+    }
 }
 
 public func completedCodexAutomationRunScan(in sessionsDir: URL, routes: [CodexAutomationRoute], options: CodexAutomationScanOptions? = nil) -> CodexAutomationScanResult {
@@ -192,7 +254,7 @@ public func completedCodexAutomationRun(in file: URL, routeIds: Set<String>) -> 
     let data = handle.readDataToEndOfFile()
     guard let text = String(data: data, encoding: .utf8) else { return nil }
     for line in text.split(separator: "\n", omittingEmptySubsequences: true) {
-        guard let object = jsonObject(from: String(line)) else { continue }
+        guard let object = parseJSONObjectLine(String(line)) else { continue }
         let type = object["type"] as? String
         let payload = object["payload"] as? [String: Any]
         if type == "session_meta" {
@@ -374,11 +436,6 @@ private func rolloutSessionId(from file: URL) -> String? {
     let candidate = String(tail.suffix(36))
     let pattern = #"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"#
     return candidate.range(of: pattern, options: .regularExpression) == nil ? nil : candidate.lowercased()
-}
-
-private func jsonObject(from line: String) -> [String: Any]? {
-    guard let data = line.data(using: .utf8) else { return nil }
-    return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
 }
 
 private func isCodexUserMessageObject(_ object: [String: Any]) -> Bool {
