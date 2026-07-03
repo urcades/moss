@@ -16,6 +16,9 @@ func runThreadRegistryTests() throws {
     try testThreadMergeUnionsAndPrefersNewestActivity()
     try testThreadMergeTombstoneWins()
     try testSentMessageIndexMergePrunesAfterUnion()
+    try testThreadMergeReopensWhenCloseIsOlderThanLiveActivity()
+    try testThreadMergeBothClosedStaysClosed()
+    try testConcurrentSaveRederivesLegacyMirrorsFromMergedRegistry()
 }
 
 func testThreadKeySlugGeneration() throws {
@@ -222,11 +225,65 @@ func testThreadMergeUnionsAndPrefersNewestActivity() throws {
 func testThreadMergeTombstoneWins() throws {
     var incoming = BridgeThread.forTesting(key: "blog")
     incoming.lastActivityAt = "2026-07-03T11:30:00.000Z"   // older writer still active
+    incoming.activeJob = ActiveJob.forTesting(jobId: "job-1", threadKey: "blog")
+    incoming.status = ThreadStatus.running.rawValue
     var existing = BridgeThread.forTesting(key: "blog")
     existing.lastActivityAt = "2026-07-03T11:00:00.000Z"
     existing.closedAt = "2026-07-03T12:00:00.000Z"          // newer close
     let merged = mergeThreadsForTesting(incoming: [incoming], existing: [existing])
     try expect(merged.first?.closedAt != nil, "a close newer than the other side's activity persists")
+    try expect(merged.first?.activeJob == nil, "a winning tombstone clears the active job")
+    try expect(merged.first?.threadStatus == .idle, "a winning tombstone resets status to idle")
+}
+
+func testThreadMergeReopensWhenCloseIsOlderThanLiveActivity() throws {
+    var incoming = BridgeThread.forTesting(key: "blog")
+    incoming.lastActivityAt = "2026-07-03T12:00:00.000Z"   // live side, newer activity
+    var existing = BridgeThread.forTesting(key: "blog")
+    existing.lastActivityAt = "2026-07-03T10:00:00.000Z"
+    existing.closedAt = "2026-07-03T11:00:00.000Z"          // close predates live activity
+    let merged = mergeThreadsForTesting(incoming: [incoming], existing: [existing])
+    try expect(merged.first?.closedAt == nil, "a close older than the live side's activity reopens the thread")
+}
+
+func testThreadMergeBothClosedStaysClosed() throws {
+    var incoming = BridgeThread.forTesting(key: "blog")
+    incoming.lastActivityAt = "2026-07-03T12:00:00.000Z"
+    incoming.closedAt = "2026-07-03T09:00:00.000Z"
+    var existing = BridgeThread.forTesting(key: "blog")
+    existing.lastActivityAt = "2026-07-03T11:00:00.000Z"
+    existing.closedAt = "2026-07-03T08:00:00.000Z"
+    let merged = mergeThreadsForTesting(incoming: [incoming], existing: [existing])
+    try expect(merged.first?.closedAt != nil, "when both sides agree the thread is closed it stays closed")
+}
+
+func testConcurrentSaveRederivesLegacyMirrorsFromMergedRegistry() throws {
+    let dir = URL(fileURLWithPath: NSTemporaryDirectory())
+        .appendingPathComponent("MessagesCodexBridgeTests")
+        .appendingPathComponent(UUID().uuidString)
+    let store = JSONFileStore<BridgeState>(url: dir.appendingPathComponent("state.json")) { defaultBridgeState() }
+
+    var onDisk = defaultBridgeState()
+    var running = BridgeThread.forTesting(key: "blog")
+    running.lastActivityAt = "2026-07-03T11:00:00.000Z"
+    running.activeJob = ActiveJob.forTesting(jobId: "job-1", threadKey: "blog")
+    running.status = ThreadStatus.running.rawValue
+    onDisk.upsertThread(running)
+    try store.save(onDisk)
+
+    // A stale writer that saw the thread before its job started: older
+    // activity stamp, no job, and a nil top-level mirror.
+    var staleCopy = running
+    staleCopy.lastActivityAt = "2026-07-03T10:00:00.000Z"
+    staleCopy.activeJob = nil
+    staleCopy.status = ThreadStatus.idle.rawValue
+    var staleWriter = defaultBridgeState()
+    staleWriter.threads = [staleCopy]
+    try store.save(staleWriter)
+
+    let merged = try store.load()
+    try expect(merged.thread(forKey: "blog")?.activeJob?.jobId == "job-1", "registry keeps the running job from the newer side")
+    try expect(merged.activeJob?.jobId == "job-1", "legacy activeJob mirror is re-derived from the merged registry, not merged independently")
 }
 
 func testSentMessageIndexMergePrunesAfterUnion() throws {

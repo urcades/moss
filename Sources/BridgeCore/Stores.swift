@@ -318,6 +318,9 @@ private func mergeBridgeStateForConcurrentSave(incoming: BridgeState, existing: 
     let streamPublishLedger = mergeStreamPublishLedger(incoming: incoming.streamPublishLedger ?? [:], existing: existing.streamPublishLedger ?? [:])
     merged.streamPublishLedger = streamPublishLedger.isEmpty ? nil : streamPublishLedger
     let threads = mergeThreads(incoming: incoming.threads ?? [], existing: existing.threads ?? [])
+    // nil is a sentinel: `threads == nil` gates the legacy migration in
+    // BridgeStateThreadMutations. An empty-but-migrated [] must be preserved,
+    // so only both-sides-nil collapses to nil (unlike sentMessageIndex below).
     merged.threads = incoming.threads == nil && existing.threads == nil ? nil : threads
     let sentIndex = mergeSentMessageIndex(incoming: incoming.sentMessageIndex ?? [], existing: existing.sentMessageIndex ?? [])
     merged.sentMessageIndex = sentIndex.isEmpty ? nil : sentIndex
@@ -338,6 +341,13 @@ private func mergeBridgeStateForConcurrentSave(incoming: BridgeState, existing: 
         incoming: incoming.activeJob,
         existing: existing.activeJob
     )
+    // Once a registry exists it is authoritative: re-derive the legacy
+    // activeJob/codexSession mirrors from the merged registry so they cannot
+    // diverge from it (they were merged independently above). Guarded on nil
+    // so a pre-migration legacy activeJob is never wiped.
+    if merged.threads != nil {
+        merged.syncLegacyMirrors()
+    }
     return merged
 }
 
@@ -527,6 +537,8 @@ private func mergeThread(incoming: BridgeThread, existing: BridgeThread) -> Brid
     merged.cwd = newer.cwd ?? older.cwd
     merged.summary = newer.summary ?? older.summary
     merged.createdAt = min(newer.createdAt, older.createdAt)
+    // nil-backfill means unpin code must set `false`, never nil, or a merge
+    // against an older pinned copy resurrects the pin.
     merged.pinned = newer.pinned ?? older.pinned
     // Tombstones win: a close newer than the other side's activity sticks.
     if let closedAt = newer.closedAt ?? older.closedAt {

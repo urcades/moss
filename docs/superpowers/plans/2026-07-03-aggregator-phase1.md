@@ -937,7 +937,18 @@ private func syncPendingBatch(config: BridgeConfig) async throws {
 
 ### Task 9: Routing, concurrent job execution, tagging, per-thread sessions
 
-This is the load-bearing task. **Files:**
+This is the load-bearing task.
+
+**Persistence rule (from Task 4 review):** any code path that mutates a
+thread's registry entry MUST persist via `stores.state.update { }` /
+`mutateStateAndSave` (transform under the file lock against fresh disk state),
+never via `save(staleSnapshot)`. The concurrent-save merge resolves job
+presence by newest `lastActivityAt`, so saving a stale snapshot that stamped a
+thread's activity can drop another writer's just-started job record. The merge
+is the cross-process safety net (codexmsgctl writes the same file), not a
+license for stale in-process writes.
+
+**Files:**
 - Modify: `Sources/BridgeCore/BridgeJobQueue.swift`
 - Modify: `Sources/BridgeCore/BridgeService.swift` — `processIncoming` (200-222), `drainQueue` (268-289), `startPromptBatch` (1155-1217), `sessionIsExpired` (1314-1318), `runActiveCodexJob` (1320-1365), `invokeCodexWithRecovery`/`invokeCodex` (1367-1394), `updateActiveJob`/`clearActiveJob`/`updateCodexSession`/`resetCodexSession` (grep for definitions), `activeCodexTask` property
 - Test: `Sources/BridgeCoreTests/TestsAggregatorService.swift`
