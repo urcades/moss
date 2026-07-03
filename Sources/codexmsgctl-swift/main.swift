@@ -56,26 +56,31 @@ struct CodexMsgCtlSwift {
         case "help", "--help", "-h":
             usage()
         case "install":
+            let parsed = try parseCommandArgs(rest, spec: CodexMsgCtlSpec.install)
             let migration = try Migration(paths: paths).migrateFromExistingRuntime(backup: true)
             let lifecycle = ServiceLifecycle(paths: paths)
-            let report = await Doctor(paths: paths).run(includeComputerUseProbe: rest.contains("--probe-computer-use"))
+            let report = await Doctor(paths: paths).run(includeComputerUseProbe: parsed.has("--probe-computer-use"))
             print(Doctor(paths: paths).format(report))
             print("Migration complete. Last processed row id: \(migration.lastProcessedRowId)")
             if let backupDir = migration.backupDir { print("Backup dir: \(backupDir.path)") }
             try await lifecycle.startHelperLaunchAgent()
             print("Swift helper LaunchAgent installed and started: \(BridgeConstants.helperLaunchAgentLabel)")
         case "start":
+            _ = try parseCommandArgs(rest, spec: CodexMsgCtlSpec.start)
             try await ServiceLifecycle(paths: paths).startHelperLaunchAgent()
             print("Swift helper LaunchAgent installed and started: \(BridgeConstants.helperLaunchAgentLabel)")
         case "stop":
+            let parsed = try parseCommandArgs(rest, spec: CodexMsgCtlSpec.stop)
             let lifecycle = ServiceLifecycle(paths: paths)
-            await lifecycle.stopHelperLaunchAgent(removePlist: rest.contains("--remove-plist"))
-            await lifecycle.stopPermissionBrokerLaunchAgent(removePlist: rest.contains("--remove-plist"))
+            await lifecycle.stopHelperLaunchAgent(removePlist: parsed.has("--remove-plist"))
+            await lifecycle.stopPermissionBrokerLaunchAgent(removePlist: parsed.has("--remove-plist"))
             print("Swift helper and permission broker LaunchAgent stop requested.")
         case "repair":
-            let report = try await runBridgeRepair(paths: paths, stores: stores, options: bridgeRepairOptions(rest))
+            let parsed = try parseCommandArgs(rest, spec: CodexMsgCtlSpec.repair)
+            let report = try await runBridgeRepair(paths: paths, stores: stores, options: bridgeRepairOptions(parsed))
             print(report.summary)
         case "status":
+            _ = try parseCommandArgs(rest, spec: CodexMsgCtlSpec.status)
             let state = try stores.state.load()
             let config = try stores.config.load()
             let lifecycle = ServiceLifecycle(paths: paths)
@@ -147,26 +152,29 @@ struct CodexMsgCtlSwift {
                 print("Codex capability cache: unavailable or timed out")
             }
         case "configure":
-            try configure(rest, paths: paths, stores: stores)
+            try configure(parseCommandArgs(rest, spec: CodexMsgCtlSpec.configure), paths: paths, stores: stores)
         case "doctor":
-            let report = await Doctor(paths: paths).run(includeComputerUseProbe: rest.contains("--probe-computer-use"))
+            let parsed = try parseCommandArgs(rest, spec: CodexMsgCtlSpec.doctor)
+            let report = await Doctor(paths: paths).run(includeComputerUseProbe: parsed.has("--probe-computer-use"))
             print(Doctor(paths: paths).format(report))
             if !report.ok { Foundation.exit(1) }
         case "gates":
+            let parsed = try parseCommandArgs(rest, spec: CodexMsgCtlSpec.gates)
+            let service = parsed.value("--service") ?? "iMessage"
             let config = try stores.config.load()
             let state = try stores.state.load()
             let context = BridgeGateChecklistContext(
                 allowedSender: config.allowedSender,
-                service: smokeOption("--service", in: rest) ?? "iMessage",
+                service: service,
                 hasActiveJob: state.activeJob != nil,
                 hasPendingInteractiveCallback: state.pendingInteractiveCallback != nil,
-                hasRecentInboundImage: hasUsableRecentMedia(direction: "inbound", recipient: config.allowedSender, service: smokeOption("--service", in: rest) ?? "iMessage", state: state),
-                hasRecentOutboundImage: hasUsableRecentMedia(direction: "outbound", recipient: config.allowedSender, service: smokeOption("--service", in: rest) ?? "iMessage", state: state),
+                hasRecentInboundImage: hasUsableRecentMedia(direction: "inbound", recipient: config.allowedSender, service: service, state: state),
+                hasRecentOutboundImage: hasUsableRecentMedia(direction: "outbound", recipient: config.allowedSender, service: service, state: state),
                 activeBridgeSmokeAutomations: activeBridgeSmokeAutomations(in: paths.codexAutomationsDir),
                 liveSmokeResults: state.liveSmokeResults ?? []
             )
-            if rest.contains("--strict") {
-                let evidence = try await trustedGateEvidence(config: config, service: smokeOption("--service", in: rest) ?? "iMessage")
+            if parsed.has("--strict") {
+                let evidence = try await trustedGateEvidence(config: config, service: service)
                 let report = bridgeGateStrictReport(context: context, trustedGateEvidence: evidence)
                 print(report.text)
                 if !report.ok { Foundation.exit(1) }
@@ -174,13 +182,14 @@ struct CodexMsgCtlSwift {
             }
             print(bridgeGateChecklistText(context: context))
         case "trusted-gates":
-            if rest.contains("--runbook") {
+            let parsed = try parseCommandArgs(rest, spec: CodexMsgCtlSpec.trustedGates)
+            if parsed.has("--runbook") {
                 print(trustedGateRunbookText())
                 return
             }
             let config = try stores.config.load()
-            let recipient = smokeOption("--recipient", in: rest) ?? config.allowedSender
-            let service = smokeOption("--service", in: rest) ?? "iMessage"
+            let recipient = parsed.value("--recipient") ?? config.allowedSender
+            let service = parsed.value("--service") ?? "iMessage"
             let evidence = try await trustedGateEvidence(config: config, recipient: recipient, service: service)
             print(formatTrustedGateEvidence(evidence))
         case "smoke":
@@ -188,6 +197,7 @@ struct CodexMsgCtlSwift {
         case "automation-forward":
             try await runAutomationForwardCommand(rest, paths: paths, stores: stores)
         case "reset":
+            _ = try parseCommandArgs(rest, spec: CodexMsgCtlSpec.reset)
             var state = try stores.state.load()
             if state.activeJob != nil {
                 throw StoreError.validation("Cannot reset while Codex is actively processing a prompt.")
@@ -203,14 +213,18 @@ struct CodexMsgCtlSwift {
     }
 
     private static func runSmokeCommand(_ args: [String], paths: RuntimePaths, stores: RuntimeStores) async throws {
-        let subcommand = args.first ?? "help"
-        if subcommand == "help" || subcommand == "--help" || subcommand == "-h" {
+        let first = args.first ?? "help"
+        if first == "help" || first == "--help" || first == "-h" {
             print("Usage: codexmsgctl-swift smoke text|attachment|bridge-attach|generated-image|edit-image-check|automation|app-server|app-server-callback|mcp-elicitation-callback|inbound-image-check|outbound-image-check|chrome|browser|computer-use [--recipient HANDLE] [--service iMessage|SMS]")
             return
         }
+        let parsed = try parseCommandArgs(args, spec: CodexMsgCtlSpec.smoke)
+        guard let subcommand = parsed.positionals.first else {
+            throw StoreError.validation("Unknown smoke command: \(first)")
+        }
         let config = try stores.config.load()
-        let recipient = smokeOption("--recipient", in: args) ?? config.allowedSender
-        let service = smokeOption("--service", in: args) ?? "iMessage"
+        let recipient = parsed.value("--recipient") ?? config.allowedSender
+        let service = parsed.value("--service") ?? "iMessage"
         guard !recipient.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw StoreError.validation("Smoke requires --recipient or a configured allowedSender.")
         }
@@ -226,8 +240,8 @@ struct CodexMsgCtlSwift {
         case "edit-image-check":
             try await runEditImageCheckSmoke(recipient: recipient, service: service, config: config, paths: paths, stores: stores)
         case "automation":
-            if args.contains("--deactivate-active") {
-                let result = try deactivateActiveBridgeSmokeAutomations(in: paths.codexAutomationsDir, dryRun: args.contains("--dry-run"))
+            if parsed.has("--deactivate-active") {
+                let result = try deactivateActiveBridgeSmokeAutomations(in: paths.codexAutomationsDir, dryRun: parsed.has("--dry-run"))
                 print(bridgeSmokeAutomationCleanupStatusText(result))
             } else {
                 try runAutomationSmoke(recipient: recipient, service: service, config: config, paths: paths, stores: stores)
@@ -249,29 +263,23 @@ struct CodexMsgCtlSwift {
         }
     }
 
-    private static func smokeOption(_ name: String, in args: [String]) -> String? {
-        guard let index = args.firstIndex(of: name) else { return nil }
-        let valueIndex = args.index(after: index)
-        guard valueIndex < args.endIndex else { return nil }
-        return args[valueIndex]
-    }
-
-    private static func smokeOptionInt(_ name: String, in args: [String]) throws -> Int? {
-        guard let value = smokeOption(name, in: args) else { return nil }
-        guard let parsed = Int(value), parsed >= 0 else {
+    private static func nonNegativeIntOption(_ name: String, in parsed: ParsedArgs) throws -> Int? {
+        guard let value = try parsed.intValue(name) else { return nil }
+        guard value >= 0 else {
             throw StoreError.validation("\(name) must be a non-negative integer.")
         }
-        return parsed
+        return value
     }
 
     private static func runAutomationForwardCommand(_ args: [String], paths: RuntimePaths, stores: RuntimeStores) async throws {
-        let subcommand = args.first ?? "help"
-        if subcommand == "help" || subcommand == "--help" || subcommand == "-h" {
+        let first = args.first ?? "help"
+        if first == "help" || first == "--help" || first == "-h" {
             print("Usage: codexmsgctl-swift automation-forward once [--max-files N]")
             return
         }
-        guard subcommand == "once" else {
-            throw StoreError.validation("Unknown automation-forward command: \(subcommand)")
+        let parsed = try parseCommandArgs(args, spec: CodexMsgCtlSpec.automationForward)
+        guard parsed.positionals.first == "once" else {
+            throw StoreError.validation("Unknown automation-forward command: \(parsed.positionals.first ?? first)")
         }
         let config = try stores.config.load()
         let sink = AppleMessagesReplySink(
@@ -283,7 +291,7 @@ struct CodexMsgCtlSwift {
             paths: paths,
             stores: stores,
             replySink: sink,
-            maximumFilesToRead: try smokeOptionInt("--max-files", in: args) ?? 25
+            maximumFilesToRead: try nonNegativeIntOption("--max-files", in: parsed) ?? 25
         )
         print("Automation forward once: forwarded \(result.forwardedCount); scanned \(result.scan.readFileCount)/\(result.scan.candidateFileCount) candidate file(s), skipped \(result.scan.skippedFileCount).")
     }
@@ -853,12 +861,12 @@ struct CodexMsgCtlSwift {
         return "\(routes.count) route(s); latest: \(details)"
     }
 
-    private static func configure(_ args: [String], paths: RuntimePaths, stores: RuntimeStores) throws {
-        if args.contains("--help") || args.contains("-h") {
+    private static func configure(_ parsed: ParsedArgs, paths: RuntimePaths, stores: RuntimeStores) throws {
+        if parsed.has("--help") || parsed.has("-h") {
             configureUsage()
             return
         }
-        let profile = try configureSafetyProfile(args)
+        let profile = try configureSafetyProfile(parsed)
         try ensureRuntimeDirectories(paths)
         var config = (try? stores.config.load()) ?? defaultBridgeConfig(paths: paths)
         migrateTrustedSenders(&config)
@@ -873,34 +881,26 @@ struct CodexMsgCtlSwift {
         print("Trusted senders: \(config.effectiveTrustedSenders.isEmpty ? "none" : config.effectiveTrustedSenders.joined(separator: ", "))")
     }
 
-    private static func bridgeRepairOptions(_ args: [String]) throws -> BridgeRepairOptions {
+    private static func bridgeRepairOptions(_ parsed: ParsedArgs) throws -> BridgeRepairOptions {
         var maxReplay = 50
-        if let index = args.firstIndex(of: "--max-replay") {
-            let valueIndex = args.index(after: index)
-            guard valueIndex < args.endIndex, let value = Int(args[valueIndex]), value >= 0 else {
-                throw StoreError.validation("--max-replay requires a non-negative integer.")
-            }
+        if let value = try nonNegativeIntOption("--max-replay", in: parsed) {
             maxReplay = value
         }
         return BridgeRepairOptions(
-            dryRun: args.contains("--dry-run"),
-            replay: !args.contains("--no-replay"),
+            dryRun: parsed.has("--dry-run"),
+            replay: !parsed.has("--no-replay"),
             maxReplay: maxReplay,
-            reloadLaunchAgents: !args.contains("--dry-run")
+            reloadLaunchAgents: !parsed.has("--dry-run")
         )
     }
 
-    private static func configureSafetyProfile(_ args: [String]) throws -> SafetyProfile {
-        if args.contains("--preserve-safety") {
+    private static func configureSafetyProfile(_ parsed: ParsedArgs) throws -> SafetyProfile {
+        if parsed.has("--preserve-safety") {
             return .preserve
         }
-        if let index = args.firstIndex(of: "--safety") {
-            let valueIndex = args.index(after: index)
-            guard valueIndex < args.endIndex else {
-                throw StoreError.validation("--safety requires standard, permissive, or preserve.")
-            }
-            guard let profile = SafetyProfile(rawValue: args[valueIndex]) else {
-                throw StoreError.validation("Unknown safety profile: \(args[valueIndex])")
+        if let value = parsed.value("--safety") {
+            guard let profile = SafetyProfile(rawValue: value) else {
+                throw StoreError.validation("Unknown safety profile: \(value)")
             }
             return profile
         }
@@ -908,14 +908,15 @@ struct CodexMsgCtlSwift {
     }
 
     private static func runBrokerCommand(_ args: [String], paths: RuntimePaths) async throws {
-        let subcommand = args.first ?? "status"
+        let parsed = try parseCommandArgs(args, spec: CodexMsgCtlSpec.broker)
+        let subcommand = parsed.positionals.first ?? "status"
         let lifecycle = ServiceLifecycle(paths: paths)
         switch subcommand {
         case "start":
             try await lifecycle.startPermissionBrokerLaunchAgent()
             print("Permission broker LaunchAgent installed and started: \(BridgeConstants.permissionBrokerLaunchAgentLabel)")
         case "stop":
-            await lifecycle.stopPermissionBrokerLaunchAgent(removePlist: args.contains("--remove-plist"))
+            await lifecycle.stopPermissionBrokerLaunchAgent(removePlist: parsed.has("--remove-plist"))
             print("Permission broker LaunchAgent stop requested.")
         case "status":
             let loaded = await lifecycle.permissionBrokerLaunchAgentLoaded()
@@ -937,7 +938,7 @@ struct CodexMsgCtlSwift {
             print(Doctor(paths: paths).format(brokerChecks))
             if !brokerChecks.ok { Foundation.exit(1) }
         case "events":
-            let limit = Int(args.dropFirst().first ?? "") ?? 20
+            let limit = Int(parsed.positionals.dropFirst().first ?? "") ?? 20
             let events = recentPermissionBrokerEvents(paths: paths, limit: limit)
             if events.isEmpty {
                 print("No permission broker events recorded.")

@@ -159,6 +159,7 @@ struct BridgeCoreFocusedTests {
         try await runAutomationDeliveryTests()
         try runSQLConstructionTests()
         try runBrokerScanFilteringTests()
+        try runArgParserTests()
         print("BridgeCoreTests passed.")
     }
 
