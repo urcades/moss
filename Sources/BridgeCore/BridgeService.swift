@@ -1397,50 +1397,60 @@ public final class BridgeService: @unchecked Sendable {
         return result.text
     }
 
-    func sendOutgoingReply(_ text: String, replySink: ReplySink, recipient: String, service: String, config: BridgeConfig, request: PromptRequest) async throws {
+    public func sendOutgoingReply(_ text: String, replySink: ReplySink, recipient: String, service: String, config: BridgeConfig, request: PromptRequest, threadKey: String? = nil) async throws {
         let safeText = safeUserVisibleText(text)
         let outgoing = prepareOutgoingReply(safeText, config: config)
         if !outgoing.attachments.isEmpty {
             for attachment in outgoing.attachments {
                 do {
-                    try await sendAttachmentRecording(replySink, recipient: recipient, service: service, filePath: attachment)
+                    try await sendAttachmentRecording(replySink, recipient: recipient, service: service, filePath: attachment, threadKey: threadKey)
                 } catch {
                     throw StoreError.validation("Could not send attachment \(attachment): \(error)")
                 }
             }
             if !outgoing.text.isEmpty {
-                _ = try await replySink.sendReply(recipient: recipient, service: service, text: outgoing.text)
+                try await sendReplyRecording(replySink, recipient: recipient, service: service, text: outgoing.text, threadKey: threadKey)
             }
         } else {
             if !outgoing.text.isEmpty {
-                try await sendReplyRecording(replySink, recipient: recipient, service: service, text: outgoing.text)
+                try await sendReplyRecording(replySink, recipient: recipient, service: service, text: outgoing.text, threadKey: threadKey)
             }
             if outgoing.text.isEmpty {
-                try await sendReplyRecording(replySink, recipient: recipient, service: service, text: safeText)
+                try await sendReplyRecording(replySink, recipient: recipient, service: service, text: safeText, threadKey: threadKey)
             }
         }
     }
 
-    func sendReplyRecording(_ replySink: ReplySink, recipient: String, service: String, text: String) async throws {
+    public func sendReplyRecording(_ replySink: ReplySink, recipient: String, service: String, text: String, threadKey: String? = nil, kind: SentMessageKind = .reply) async throws {
         let attemptId = recordOutboundSendStarted(kind: "text", recipient: recipient, service: service, artifact: nil, body: text)
         do {
             let evidence = try await replySink.sendReply(recipient: recipient, service: service, text: text)
             recordOutboundSendCompleted(attemptId: attemptId, evidence: evidence)
+            indexSentMessageGuid(evidence: evidence, threadKey: threadKey, kind: kind)
         } catch {
             recordOutboundSendFailed(attemptId: attemptId, error: error, retryable: true)
             throw error
         }
     }
 
-    func sendAttachmentRecording(_ replySink: ReplySink, recipient: String, service: String, filePath: String) async throws {
+    public func sendAttachmentRecording(_ replySink: ReplySink, recipient: String, service: String, filePath: String, threadKey: String? = nil) async throws {
         let attemptId = recordOutboundSendStarted(kind: "attachment", recipient: recipient, service: service, artifact: filePath)
         do {
             let evidence = try await replySink.sendAttachment(recipient: recipient, service: service, filePath: filePath)
             recordOutboundSendCompleted(attemptId: attemptId, evidence: evidence)
             recordOutboundMediaRef(recipient: recipient, service: service, filePath: filePath, evidence: evidence)
+            indexSentMessageGuid(evidence: evidence, threadKey: threadKey, kind: .reply)
         } catch {
             recordOutboundSendFailed(attemptId: attemptId, error: error, retryable: true)
             throw error
+        }
+    }
+
+    private func indexSentMessageGuid(evidence: OutboundDeliveryEvidence, threadKey: String?, kind: SentMessageKind) {
+        if let threadKey, let guid = evidence.dbGuid {
+            try? mutateStateAndSave { state in
+                state.appendSentMessageRef(SentMessageRef(guid: guid, threadKey: threadKey, sentAt: DateCodec.iso(now()), kind: kind))
+            }
         }
     }
 

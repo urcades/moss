@@ -6,6 +6,7 @@ func runAggregatorServiceTests() async throws {
     try testReplayPlanExcludesTapbackRows()
     try await testTextDeliveryEvidenceCapturesGuid()
     try await testAttachmentDeliveryEvidenceCapturesGuid()
+    try await testSendReplyRecordingIndexesSentGuidByThread()
 }
 
 func testMessageSourceReadsReplyAndTapbackColumns() async throws {
@@ -98,4 +99,81 @@ func testAttachmentDeliveryEvidenceCapturesGuid() async throws {
 
     try expect(evidence.dbRowId == 70, "attachment row id still captured")
     try expect(evidence.dbGuid == "bridge-sent-attachment-guid-70", "outgoing attachment message guid captured for the sent-message index")
+}
+
+func testSendReplyRecordingIndexesSentGuidByThread() async throws {
+    let paths = testPaths()
+    try ensureRuntimeDirectories(paths)
+    let stores = RuntimeStores(paths: paths)
+    var config = defaultBridgeConfig(paths: paths)
+    config.allowedSender = "+15206099095"
+    try stores.config.save(config)
+    let sink = AggregatorCannedReplySink(
+        textEvidence: OutboundDeliveryEvidence(transport: "fake", dbRowId: 99, detail: "ok", dbGuid: "bridge-sent-guid-99"),
+        attachmentEvidence: OutboundDeliveryEvidence(transport: "fake", dbRowId: 100, detail: "ok", dbGuid: "bridge-sent-guid-100")
+    )
+    let service = BridgeService(
+        paths: paths,
+        stores: stores,
+        makeSource: { _ in AggregatorEmptyMessageSource() },
+        makeReplySink: { _ in sink },
+        makeCodex: { _ in AggregatorUnusedCodexBackend() }
+    )
+    try await service.initialize()
+
+    try await service.sendReplyRecording(sink, recipient: "+15206099095", service: "iMessage", text: "hello", threadKey: "blog", kind: .reply)
+    sink.setNextGuid("bridge-sent-guid-unindexed")
+    try await service.sendReplyRecording(sink, recipient: "+15206099095", service: "iMessage", text: "hello again")
+
+    let persisted = try stores.state.load()
+    try expect(persisted.threadKey(forSentGuid: "bridge-sent-guid-99") == "blog", "sending with a threadKey indexes the bridge-sent guid under that thread")
+    try expect(persisted.threadKey(forSentGuid: "bridge-sent-guid-unindexed") == nil, "sending without a threadKey does not index the guid")
+}
+
+private final class AggregatorEmptyMessageSource: MessageSource {
+    func initializeCursor(state: inout BridgeState) async throws {}
+    func fetchNewMessages(afterRowId: Int64) async throws -> [MessageItem] { [] }
+}
+
+private final class AggregatorUnusedCodexBackend: CodexBackend {
+    func invoke(_ request: PromptRequest, sessionId: String?, onEvent: (@Sendable (CodexStreamEvent) -> Void)?) async throws -> CodexResponse {
+        CodexResponse(text: "unused", sessionId: "thread-aggregator", stdout: "", stderr: "", args: [], outputPath: "")
+    }
+}
+
+private final class AggregatorCannedReplySink: ReplySink, @unchecked Sendable {
+    private let lock = NSLock()
+    private var textEvidence: OutboundDeliveryEvidence
+    private var attachmentEvidence: OutboundDeliveryEvidence
+
+    init(textEvidence: OutboundDeliveryEvidence, attachmentEvidence: OutboundDeliveryEvidence) {
+        self.textEvidence = textEvidence
+        self.attachmentEvidence = attachmentEvidence
+    }
+
+    func setNextGuid(_ guid: String) {
+        lock.lock()
+        textEvidence.dbGuid = guid
+        lock.unlock()
+    }
+
+    private func currentTextEvidence() -> OutboundDeliveryEvidence {
+        lock.lock()
+        defer { lock.unlock() }
+        return textEvidence
+    }
+
+    private func currentAttachmentEvidence() -> OutboundDeliveryEvidence {
+        lock.lock()
+        defer { lock.unlock() }
+        return attachmentEvidence
+    }
+
+    func sendReply(recipient: String, service: String, text: String) async throws -> OutboundDeliveryEvidence {
+        currentTextEvidence()
+    }
+
+    func sendAttachment(recipient: String, service: String, filePath: String) async throws -> OutboundDeliveryEvidence {
+        currentAttachmentEvidence()
+    }
 }

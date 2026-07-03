@@ -3513,9 +3513,14 @@ struct BridgeCoreFocusedTests {
         try expect(attachments.map(\.filePath) == [attachment.path], "validated BRIDGE_ATTACH path sends even without prompt heuristics")
         try expect(events == ["attachment:\(attachment.path)", "text:Done."], "attachment is sent before success text")
         let state = try stores.state.load()
-        try expect(state.lastOutboundSend?.kind == "attachment", "last outbound send records attachment kind")
-        try expect(state.lastOutboundSend?.status == "dbObserved", "last outbound send records database observation")
-        try expect(service.runLocalCommand("/status").contains("Last outbound send: attachment dbObserved"), "status exposes outbound send evidence")
+        // The attachment is sent first (recorded as kind "attachment", status
+        // "dbObserved"), then the trailing success text is sent through the
+        // same recording path (Task 7 folds the previously-unrecorded direct
+        // sendReply call into sendReplyRecording), so the last outbound send
+        // reflects the text that went out afterward.
+        try expect(state.lastOutboundSend?.kind == "text", "last outbound send records the trailing text kind, sent after the attachment")
+        try expect(state.lastOutboundSend?.status == "sentToMessages", "last outbound send records the trailing text's delivery status")
+        try expect(service.runLocalCommand("/status").contains("Last outbound send: text sentToMessages"), "status exposes outbound send evidence for the trailing text")
     }
 
     private static func testBridgeAttachDirectiveDoesNotSendSuccessTextWhenAttachmentFails() async throws {
