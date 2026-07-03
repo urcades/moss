@@ -155,6 +155,18 @@ public func validateConfig(_ config: BridgeConfig) throws {
     if config.messagesDbPath.isEmpty { throw StoreError.validation("Config field messagesDbPath is required.") }
     if config.codex.command.isEmpty { throw StoreError.validation("Config.codex.command is required.") }
     if config.codex.cwd.isEmpty { throw StoreError.validation("Config.codex.cwd is required.") }
+    if let sandbox = config.codex.sandboxPolicy, !BridgeConstants.allowedCodexSandboxPolicies.contains(sandbox) {
+        throw StoreError.validation("Config.codex.sandboxPolicy must be one of \(BridgeConstants.allowedCodexSandboxPolicies.sorted().joined(separator: ", ")).")
+    }
+    if let approval = config.codex.approvalPolicy, !BridgeConstants.allowedCodexApprovalPolicies.contains(approval) {
+        throw StoreError.validation("Config.codex.approvalPolicy must be one of \(BridgeConstants.allowedCodexApprovalPolicies.sorted().joined(separator: ", ")).")
+    }
+    if let rpcTimeout = config.codex.rpcTimeoutMs, rpcTimeout <= 0 {
+        throw StoreError.validation("Config.codex.rpcTimeoutMs must be positive.")
+    }
+    if config.effectivePollIdleMaxIntervalMs < config.pollIntervalMs {
+        throw StoreError.validation("Config field pollIdleMaxIntervalMs must be greater than or equal to pollIntervalMs.")
+    }
 }
 
 public extension BridgeConfig {
@@ -174,6 +186,8 @@ public extension BridgeConfig {
         outgoingAttachmentRoots ?? defaultOutgoingAttachmentRoots(homeAccessRoot: homeAccessRoot)
     }
     var effectiveOutgoingAttachmentExtensions: [String] { outgoingAttachmentExtensions ?? defaultOutgoingAttachmentExtensions() }
+    var effectivePollIdleBackoffEnabled: Bool { pollIdleBackoffEnabled ?? true }
+    var effectivePollIdleMaxIntervalMs: Int { pollIdleMaxIntervalMs ?? BridgeConstants.defaultPollIdleMaxIntervalMs }
 
     mutating func syncTrustedSenders(_ senders: [String]) {
         let normalized = normalizedTrustedSenderList(senders)
@@ -181,6 +195,13 @@ public extension BridgeConfig {
         allowedSender = normalized.first ?? ""
     }
 }
+
+public extension CodexConfig {
+    var effectiveSandboxPolicy: String { sandboxPolicy ?? BridgeConstants.defaultCodexSandboxPolicy }
+    var effectiveApprovalPolicy: String { approvalPolicy ?? BridgeConstants.defaultCodexApprovalPolicy }
+    var effectiveRpcTimeoutMs: Int { rpcTimeoutMs ?? BridgeConstants.defaultAppServerRpcTimeoutMs }
+}
+
 
 public func normalizedTrustedSenderList(_ senders: [String]) -> [String] {
     var identities = Set<String>()

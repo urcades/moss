@@ -152,6 +152,8 @@ struct BridgeCoreFocusedTests {
         try testCompletedAutomationScanUsesDeliveredSessionLowerBound()
         try testTerminateProcessTreeIncludesRoot()
         try await testOrdinaryTextDuringActiveJobQueuesNextBatchWhileCodexStatusCutsThrough()
+        // Workstream test suites live in sibling files; register their entry calls below.
+        try runSharedFoundationsTests()
         print("BridgeCoreTests passed.")
     }
 

@@ -20,6 +20,12 @@ public enum BridgeConstants {
     public static let defaultPermissionBrokerRecoveryTimeoutMs = 120_000
     public static let defaultPermissionBrokerMaxRecoveryAttempts = 3
     public static let defaultActiveJobAckText = "I'm on it. I'll send updates here as I make progress."
+    public static let defaultCodexSandboxPolicy = "danger-full-access"
+    public static let defaultCodexApprovalPolicy = "never"
+    public static let defaultAppServerRpcTimeoutMs = 15_000
+    public static let defaultPollIdleMaxIntervalMs = 10_000
+    public static let allowedCodexSandboxPolicies: Set<String> = ["danger-full-access", "workspace-write", "read-only"]
+    public static let allowedCodexApprovalPolicies: Set<String> = ["never", "untrusted", "on-request", "on-failure"]
     public static let localCommands: Set<String> = ["/status", "/cancel", "/reset", "/new", "/help", "/permissions", "/codex"]
     public static let baseBridgeInstructions = """
     You are replying through Apple Messages on a Mac.
@@ -46,6 +52,9 @@ public struct CodexConfig: Codable, Equatable, Sendable {
     public var reasoningEffort: String?
     public var stylePrompt: String?
     public var extraArgs: [String]
+    public var sandboxPolicy: String?
+    public var approvalPolicy: String?
+    public var rpcTimeoutMs: Int?
 }
 
 public struct BridgeConfig: Codable, Equatable, Sendable {
@@ -68,6 +77,8 @@ public struct BridgeConfig: Codable, Equatable, Sendable {
     public var longTaskMilestoneMinIntervalMs: Int?
     public var activeJobAckEnabled: Bool?
     public var activeJobAckText: String?
+    public var pollIdleBackoffEnabled: Bool?
+    public var pollIdleMaxIntervalMs: Int?
     public var permissionBroker: PermissionBrokerConfig?
 }
 
