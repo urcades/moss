@@ -954,6 +954,22 @@ thread's activity can drop another writer's just-started job record. The merge
 is the cross-process safety net (codexmsgctl writes the same file), not a
 license for stale in-process writes.
 
+**Additional Task 9 requirements (from Task 8 review):**
+- Scope `takeLastRecoverablePromptBatch`'s pending-batch clearing to the batch
+  matching the recoverable batch's destination (threadKey/handleId/service),
+  with a test. Today it clears every destination's pending batch — parity with
+  the old single-batch world, but a data-loss cliff once routing creates
+  concurrent destination batches (dropped messages are not re-fetched because
+  the row cursor has already advanced).
+- Convert the codexmsgctl save sites that hold a loaded state snapshot across
+  awaits (Sources/codexmsgctl-swift/main.swift ~468, ~542) to
+  `stores.state.update { }` transforms. `pendingBatches` (like the legacy
+  `pendingBatch`) is deliberately NOT union-merged on concurrent save — batch
+  removal is the finalize signal, and a union would resurrect already-enqueued
+  batches and double-run prompts — so stale wholesale saves from the CLI are
+  the one real clobber risk.
+- Tidy `syncPendingBatch(config:)` (config param now unused; no awaiting work).
+
 **Files:**
 - Modify: `Sources/BridgeCore/BridgeJobQueue.swift`
 - Modify: `Sources/BridgeCore/BridgeService.swift` — `processIncoming` (200-222), `drainQueue` (268-289), `startPromptBatch` (1155-1217), `sessionIsExpired` (1314-1318), `runActiveCodexJob` (1320-1365), `invokeCodexWithRecovery`/`invokeCodex` (1367-1394), `updateActiveJob`/`clearActiveJob`/`updateCodexSession`/`resetCodexSession` (grep for definitions), `activeCodexTask` property

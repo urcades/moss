@@ -9,7 +9,20 @@ extension BridgeState {
         var batches = pendingBatches ?? []
         if let index = batches.firstIndex(where: { $0.threadKey == nil && $0.handleId == legacy.handleId && $0.service == legacy.service }) {
             batches[index].items = legacy.items + batches[index].items
-            if legacy.deadlineAt > batches[index].deadlineAt { batches[index].deadlineAt = legacy.deadlineAt }
+            // Parse rather than compare strings: legacy states may carry
+            // non-fractional ISO stamps that order wrong lexicographically.
+            if let legacyDeadline = DateCodec.parse(legacy.deadlineAt) {
+                let currentDeadline = DateCodec.parse(batches[index].deadlineAt)
+                if currentDeadline == nil || legacyDeadline > currentDeadline! {
+                    batches[index].deadlineAt = legacy.deadlineAt
+                }
+            }
+            if let legacyStarted = DateCodec.parse(legacy.startedAt) {
+                let currentStarted = DateCodec.parse(batches[index].startedAt)
+                if currentStarted == nil || legacyStarted < currentStarted! {
+                    batches[index].startedAt = legacy.startedAt
+                }
+            }
         } else {
             batches.insert(legacy, at: 0)
         }

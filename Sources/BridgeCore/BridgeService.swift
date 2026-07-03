@@ -174,6 +174,9 @@ public final class BridgeService: @unchecked Sendable {
     }
 
     private func hasPendingTickWork(_ state: BridgeState) -> Bool {
+        // The legacy singular check covers the pre-fold window: this reads a
+        // snapshot without mutating, so a freshly loaded old state may still
+        // hold pendingBatch until the first batching mutation folds it.
         if state.pendingBatch != nil || state.pendingBatches?.isEmpty == false { return true }
         if state.activeJob != nil { return true }
         if state.pendingInteractiveCallback?.status == "pending" { return true }

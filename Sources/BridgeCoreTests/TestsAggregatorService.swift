@@ -9,6 +9,8 @@ func runAggregatorServiceTests() async throws {
     try await testSendReplyRecordingIndexesSentGuidByThread()
     try testPendingBatchesKeyedByThread()
     try testLegacyPendingBatchFoldsIntoKeyedBatches()
+    try testAppendAfterDeadlineFinalizesAndReopens()
+    try testLegacyFoldParsesTimestampsForMergeDecisions()
 }
 
 func testPendingBatchesKeyedByThread() throws {
@@ -95,6 +97,36 @@ func testReplayPlanExcludesTapbackRows() throws {
     )
     let plan = buildMissedMessageReplayPlan(recoverableBatch: nil, missedMessages: [tapback, normal], maxMissedRows: 10)
     try expect(plan.replayRows == [21], "replay plans never stage tapback rows as prompt material")
+}
+
+func testAppendAfterDeadlineFinalizesAndReopens() throws {
+    var state = defaultBridgeState()
+    let base = DateCodec.parse("2026-07-03T12:00:00.000Z")!
+    _ = state.appendPendingBatchMessage(MessageItem.forTesting(rowId: 1, guid: "g1", text: "first"), threadKey: nil, batchWindowMs: 11_000, messageDate: base)
+    let finalized = state.appendPendingBatchMessage(MessageItem.forTesting(rowId: 2, guid: "g2", text: "late"), threadKey: nil, batchWindowMs: 11_000, messageDate: base.addingTimeInterval(12))
+    try expect(finalized?.items.map(\.guid) == ["g1"], "append past the deadline finalizes the old batch")
+    try expect(state.pendingBatches?.count == 1, "and opens a fresh batch for the late message")
+    try expect(state.pendingBatches?.first?.items.map(\.guid) == ["g2"], "fresh batch holds only the late message")
+}
+
+func testLegacyFoldParsesTimestampsForMergeDecisions() throws {
+    var state = defaultBridgeState()
+    // Keyed batch whose deadline has fractional seconds: 12:00:01.999Z.
+    let base = DateCodec.parse("2026-07-03T12:00:00.999Z")!
+    _ = state.appendPendingBatchMessage(MessageItem.forTesting(rowId: 1, guid: "g1", text: "current"), threadKey: nil, batchWindowMs: 1_000, messageDate: base)
+    let fractionalDeadline = state.pendingBatches?.first?.deadlineAt ?? ""
+    // Legacy batch with non-fractional stamps: its deadline is 0.999s EARLIER
+    // in real time but lexicographically "greater" ('Z' > '.'). Earlier start.
+    state.pendingBatch = PendingBatch(
+        handleId: "+15206099095", service: "iMessage",
+        startedAt: "2026-07-03T11:59:00Z", deadlineAt: "2026-07-03T12:00:01Z",
+        items: [MessageItem.forTesting(rowId: 0, guid: "legacy-0", text: "older")]
+    )
+    let batches = state.finalizeAllPendingBatches()
+    try expect(batches.count == 1, "legacy folds into the matching unrouted batch")
+    try expect(batches.first?.items.map(\.guid) == ["legacy-0", "g1"], "legacy items precede current ones")
+    try expect(batches.first?.deadlineAt == fractionalDeadline, "parsed comparison keeps the truly-later deadline despite lexicographic order")
+    try expect(batches.first?.startedAt == "2026-07-03T11:59:00Z", "earlier legacy startedAt wins")
 }
 
 func testTextDeliveryEvidenceCapturesGuid() async throws {
