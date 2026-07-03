@@ -160,6 +160,7 @@ struct BridgeCoreFocusedTests {
         try runSQLConstructionTests()
         try runBrokerScanFilteringTests()
         try runArgParserTests()
+        try runActiveJobStatusTests()
         print("BridgeCoreTests passed.")
     }
 
@@ -1493,7 +1494,7 @@ struct BridgeCoreFocusedTests {
         try expect(replies.contains { $0.text.contains("Codex needs your input to continue:") }, "app-server callback smoke sends real callback prompt")
         var state = try stores.state.load()
         try expect(state.pendingInteractiveCallback?.method == "item/tool/requestUserInput", "app-server callback smoke persists app-server callback")
-        try expect(state.activeJob?.status == "waitingForUser", "app-server callback smoke leaves active job waiting for user")
+        try expect(state.activeJob?.statusKind == .waitingForUser, "app-server callback smoke leaves active job waiting for user")
 
         source.append(MessageItem(rowId: 2, guid: "guid-smoke-app-server-callback-answer", text: "violet", handleId: "+1", service: "iMessage", receivedAt: "2026-01-01T00:00:01.000Z", attachments: []))
         try await service.tick()
@@ -1541,7 +1542,7 @@ struct BridgeCoreFocusedTests {
         try expect(replies.contains { $0.text.contains("Codex needs your input to continue:") }, "MCP elicitation smoke sends real callback prompt")
         var state = try stores.state.load()
         try expect(state.pendingInteractiveCallback?.method == "mcpServer/elicitation/request", "MCP elicitation smoke persists elicitation callback")
-        try expect(state.activeJob?.status == "waitingForUser", "MCP elicitation smoke leaves active job waiting for user")
+        try expect(state.activeJob?.statusKind == .waitingForUser, "MCP elicitation smoke leaves active job waiting for user")
 
         source.append(MessageItem(rowId: 2, guid: "guid-smoke-mcp-elicitation-answer", text: "orange", handleId: "+1", service: "iMessage", receivedAt: "2026-01-01T00:00:01.000Z", attachments: []))
         try await service.tick()

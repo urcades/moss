@@ -210,6 +210,32 @@ public struct ActiveJob: Codable, Equatable, Sendable {
     }
 }
 
+/// Typed view of the `ActiveJob.status` strings persisted in state.json.
+/// The stored property stays a raw `String` so on-disk state and external
+/// tooling keep reading the exact legacy values.
+public enum ActiveJobStatus: String, CaseIterable, Codable, Equatable, Sendable {
+    case starting
+    case running
+    case completed
+    case failed
+    case canceling
+    case waitingForUser
+    case waitingForPermission
+}
+
+extension ActiveJob {
+    /// Typed status, or nil when the status is missing or an unknown
+    /// (for example future) string that this build does not model.
+    public var statusKind: ActiveJobStatus? {
+        status.flatMap(ActiveJobStatus.init(rawValue:))
+    }
+
+    /// Writes the exact legacy status string for the given typed status.
+    public mutating func setStatus(_ kind: ActiveJobStatus) {
+        status = kind.rawValue
+    }
+}
+
 public struct PermissionBrokerStatus: Codable, Equatable, Sendable {
     public var running: Bool
     public var accessibilityTrusted: Bool

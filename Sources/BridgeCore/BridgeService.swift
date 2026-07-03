@@ -307,7 +307,7 @@ public final class BridgeService: @unchecked Sendable {
         }) else { return }
         if let jobId = callback.jobId {
             updateActiveJob(jobId: jobId) { job in
-                job.status = "waitingForUser"
+                job.setStatus(.waitingForUser)
                 job.lastObservedSummary = "Captured a Messages reply for pending app-server callback \(callback.callbackId)."
                 job.lastEventAt = DateCodec.iso(now())
             }
@@ -348,7 +348,7 @@ public final class BridgeService: @unchecked Sendable {
         }
         if let jobId = callback.jobId {
             updateActiveJob(jobId: jobId) { job in
-                job.status = "failed"
+                job.setStatus(.failed)
                 job.lastObservedSummary = callback.failureText
                 job.lastEventAt = DateCodec.iso(now())
             }
@@ -403,7 +403,7 @@ public final class BridgeService: @unchecked Sendable {
         let stateToSave = stateBox.mutate { state in
             state.setPendingInteractiveCallback(callback)
             if var job = state.activeJob, job.jobId == jobId {
-                job.status = "waitingForUser"
+                job.setStatus(.waitingForUser)
                 job.lastObservedSummary = "Codex is waiting for a Messages reply to continue."
                 job.lastEventAt = DateCodec.iso(startedAt)
                 state.activeJob = job
@@ -996,10 +996,10 @@ public final class BridgeService: @unchecked Sendable {
     }
 
     private func activeApprovalStatusText() -> String {
-        switch state.activeJob?.status {
-        case "waitingForUser":
+        switch state.activeJob?.statusKind {
+        case .waitingForUser:
             return "waiting for user input"
-        case "waitingForPermission":
+        case .waitingForPermission:
             return "waiting for macOS permission recovery"
         default:
             return "none"
@@ -1185,7 +1185,7 @@ public final class BridgeService: @unchecked Sendable {
             codexTurnId: nil,
             outputPath: nil,
             sessionLogPath: nil,
-            status: "starting",
+            status: ActiveJobStatus.starting.rawValue,
             lastObservedSummary: "Starting.",
             permissionRecoveryAttempts: 0,
             waitingForPermissionSince: nil,
@@ -1324,7 +1324,7 @@ public final class BridgeService: @unchecked Sendable {
             try await sendOutgoingReply(response, replySink: replySink, recipient: batch.handleId, service: batch.service, config: config, request: request)
             recordMessagesSmokeFinalResultIfNeeded(request: request, responseText: response, jobId: jobId)
             updateActiveJob(jobId: jobId) { job in
-                job.status = "completed"
+                job.setStatus(.completed)
                 job.lastObservedSummary = "Completed."
             }
             updateCodexSession { session in
@@ -1332,7 +1332,7 @@ public final class BridgeService: @unchecked Sendable {
                 session.lastErrorAt = nil
             }
         } catch let error as CodexBackendFailure {
-            if activeJobStatus(jobId: jobId) == "canceling" {
+            if activeJobStatus(jobId: jobId) == .canceling {
                 clearActiveJob(jobId: jobId)
                 return
             }
@@ -1340,13 +1340,13 @@ public final class BridgeService: @unchecked Sendable {
                 session.lastErrorAt = DateCodec.iso(now())
             }
             updateActiveJob(jobId: jobId) { job in
-                job.status = "failed"
+                job.setStatus(.failed)
                 job.lastObservedSummary = error.blockedText ?? error.message
             }
             recordMessagesSmokeFinalResultIfNeeded(request: request, responseText: error.blockedText ?? error.message, jobId: jobId, forcedStatus: "failed")
             try? await sendReplyRecording(replySink, recipient: batch.handleId, service: batch.service, text: failureText(error))
         } catch {
-            if activeJobStatus(jobId: jobId) == "canceling" {
+            if activeJobStatus(jobId: jobId) == .canceling {
                 clearActiveJob(jobId: jobId)
                 return
             }
@@ -1355,7 +1355,7 @@ public final class BridgeService: @unchecked Sendable {
                 session.lastErrorAt = DateCodec.iso(now())
             }
             updateActiveJob(jobId: jobId) { job in
-                job.status = "failed"
+                job.setStatus(.failed)
                 job.lastObservedSummary = detail
             }
             recordMessagesSmokeFinalResultIfNeeded(request: request, responseText: detail, jobId: jobId, forcedStatus: "failed")
@@ -1388,7 +1388,7 @@ public final class BridgeService: @unchecked Sendable {
         updateActiveJob(jobId: jobId) { job in
             job.codexSessionId = result.sessionId ?? job.codexSessionId
             job.outputPath = result.outputPath
-            job.status = "running"
+            job.setStatus(.running)
         }
         return result.text
     }
@@ -1602,7 +1602,7 @@ public final class BridgeService: @unchecked Sendable {
         case .processStarted(let pid):
             updateActiveJob(jobId: jobId) { job in
                 job.codexPid = pid
-                job.status = "running"
+                job.setStatus(.running)
                 job.lastEventAt = DateCodec.iso(now())
             }
             return
@@ -1631,11 +1631,11 @@ public final class BridgeService: @unchecked Sendable {
         case .question(let text):
             message = text
             immediate = true
-            updateActiveJob(jobId: jobId) { $0.status = "waitingForUser" }
+            updateActiveJob(jobId: jobId) { $0.setStatus(.waitingForUser) }
         case .blocker(let text):
             message = safeUserVisibleBlockerText(text) ?? internalBridgeLeakReplacement
             immediate = true
-            updateActiveJob(jobId: jobId) { $0.status = isRecoverablePermissionBlock(message ?? "") ? "waitingForPermission" : "failed" }
+            updateActiveJob(jobId: jobId) { $0.setStatus(isRecoverablePermissionBlock(message ?? "") ? .waitingForPermission : .failed) }
         }
         guard let message, shouldSendProgress(jobId: jobId, config: config, immediate: immediate) else {
             if let message {
@@ -1704,10 +1704,10 @@ public final class BridgeService: @unchecked Sendable {
         }
     }
 
-    private func activeJobStatus(jobId: String) -> String? {
+    private func activeJobStatus(jobId: String) -> ActiveJobStatus? {
         let snapshot = stateBox.snapshot()
         guard snapshot.activeJob?.jobId == jobId else { return nil }
-        return snapshot.activeJob?.status
+        return snapshot.activeJob?.statusKind
     }
 
     private func clearActiveJob(jobId: String) {
@@ -1738,7 +1738,7 @@ public final class BridgeService: @unchecked Sendable {
                     snapshots: snapshots
                 )
             }
-            state.activeJob?.status = "canceling"
+            state.activeJob?.setStatus(.canceling)
             if let pid = job.codexPid {
                 state.clearPendingInteractiveCallback()
                 snapshots.append(state)
@@ -1774,11 +1774,11 @@ public final class BridgeService: @unchecked Sendable {
     private func recoverActiveJobOnStartup() {
         guard var job = state.activeJob else { return }
         if let pid = job.codexPid, processIsRunning(pid) {
-            job.status = job.status ?? "running"
+            job.status = job.status ?? ActiveJobStatus.running.rawValue
             job.lastObservedSummary = job.lastObservedSummary ?? "Recovered a running Codex process after helper restart."
             state.activeJob = job
         } else {
-            job.status = "failed"
+            job.setStatus(.failed)
             job.lastObservedSummary = "The helper restarted while this job was active, and the Codex process is no longer running."
             state.activeJob = job
         }
@@ -1788,7 +1788,7 @@ public final class BridgeService: @unchecked Sendable {
         guard activeCodexTask == nil, var job = state.activeJob, let pid = job.codexPid, !processIsRunning(pid) else { return }
         let lastActivity = DateCodec.parse(job.lastEventAt) ?? DateCodec.parse(job.startedAt) ?? now()
         guard now().timeIntervalSince(lastActivity) >= 30 else { return }
-        job.status = "failed"
+        job.setStatus(.failed)
         job.lastObservedSummary = "The active Codex process is no longer running."
         let recoverableBatch = job.recoverableBatch
         try mutateStateAndSave { state in
