@@ -681,8 +681,9 @@ public struct BridgeState: Codable, Equatable, Sendable {
     public var threads: [BridgeThread]?
     public var sentMessageIndex: [SentMessageRef]?
     public var pendingBatches: [PendingBatch]?
+    public var lastRecoverablePromptBatches: [PendingBatch]?
 
-    public init(lastProcessedGuid: String?, lastProcessedRowId: Int64, pendingBatch: PendingBatch?, activeJob: ActiveJob?, codexSession: CodexSessionState, automationRoutes: [CodexAutomationRoute]? = nil, lastOutboundSend: OutboundSendRecord? = nil, recentMediaRefs: [RecentMediaRef]? = nil, liveSmokeResults: [LiveSmokeResult]? = nil, automationCreationStatus: AutomationCreationStatus? = nil, pendingInteractiveCallback: PendingInteractiveCallback? = nil, lastRecoverablePromptBatch: PendingBatch? = nil, streamPublishLedger: [String: StreamPublishRecord]? = nil, threads: [BridgeThread]? = nil, sentMessageIndex: [SentMessageRef]? = nil, pendingBatches: [PendingBatch]? = nil) {
+    public init(lastProcessedGuid: String?, lastProcessedRowId: Int64, pendingBatch: PendingBatch?, activeJob: ActiveJob?, codexSession: CodexSessionState, automationRoutes: [CodexAutomationRoute]? = nil, lastOutboundSend: OutboundSendRecord? = nil, recentMediaRefs: [RecentMediaRef]? = nil, liveSmokeResults: [LiveSmokeResult]? = nil, automationCreationStatus: AutomationCreationStatus? = nil, pendingInteractiveCallback: PendingInteractiveCallback? = nil, lastRecoverablePromptBatch: PendingBatch? = nil, streamPublishLedger: [String: StreamPublishRecord]? = nil, threads: [BridgeThread]? = nil, sentMessageIndex: [SentMessageRef]? = nil, pendingBatches: [PendingBatch]? = nil, lastRecoverablePromptBatches: [PendingBatch]? = nil) {
         self.lastProcessedGuid = lastProcessedGuid
         self.lastProcessedRowId = lastProcessedRowId
         self.pendingBatch = pendingBatch
@@ -699,6 +700,7 @@ public struct BridgeState: Codable, Equatable, Sendable {
         self.threads = threads
         self.sentMessageIndex = sentMessageIndex
         self.pendingBatches = pendingBatches
+        self.lastRecoverablePromptBatches = lastRecoverablePromptBatches
     }
 }
 

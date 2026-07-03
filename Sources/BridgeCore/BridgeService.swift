@@ -149,6 +149,9 @@ public final class BridgeService: @unchecked Sendable {
     }
 
     private func expireAndRecover(config: BridgeConfig) async throws {
+        try mutateStateAndSave { state in
+            state.expireIdleThreads(now: now())
+        }
         try await expirePendingInteractiveCallbackIfNeeded(config: config)
         try await expirePendingStreamPublishMediaIfNeeded(config: config)
         try await recoverDetachedActiveJobIfNeeded(config: config)
@@ -265,8 +268,9 @@ public final class BridgeService: @unchecked Sendable {
 
     private func replayLastRecoverableBatchIfRequested(_ message: MessageItem) -> Bool {
         guard message.attachments.isEmpty, isRetryLastPromptText(message.text) else { return false }
+        let anchorKey = resolveAnchoredThreadKey(message)
         let batch = stateBox.mutate { state -> PendingBatch? in
-            state.takeLastRecoverablePromptBatch(for: message)
+            state.takeLastRecoverablePromptBatch(for: message, anchorKey: anchorKey)
         }
         guard let batch else { return false }
         try? saveStateSnapshot()
@@ -550,9 +554,10 @@ public final class BridgeService: @unchecked Sendable {
             try stores.state.save(state)
             return
         }
+        let anchorKey = resolveAnchoredThreadKey(message)
         let text = command == "/codex"
-            ? try await runCodexCommand(message.text, config: config, recipient: message.handleId, service: message.service)
-            : runLocalCommand(message.text)
+            ? try await runCodexCommand(message.text, config: config, recipient: message.handleId, service: message.service, anchorKey: anchorKey)
+            : runLocalCommand(message.text, anchorKey: anchorKey)
         try await sendReplyRecording(makeReplySink(config), recipient: message.handleId, service: message.service, text: text)
         try stores.state.save(state)
     }
@@ -843,13 +848,13 @@ public final class BridgeService: @unchecked Sendable {
         return try result!.get()
     }
 
-    private func runCodexCommand(_ command: String, config: BridgeConfig, recipient: String, service: String) async throws -> String {
+    private func runCodexCommand(_ command: String, config: BridgeConfig, recipient: String, service: String, anchorKey: String? = nil) async throws -> String {
         let normalized = command.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         switch normalized {
         case "/codex status", "/codex status verbose":
             return await codexStatusCommandText(verbose: normalized == "/codex status verbose", config: config, recipient: recipient, service: service)
         case "/codex open":
-            return await codexOpenCommandText()
+            return await codexOpenCommandText(anchorKey: anchorKey)
         case "/codex history":
             return await codexHistoryCommandText(config: config)
         case "/codex automations":
@@ -877,7 +882,20 @@ public final class BridgeService: @unchecked Sendable {
         return codexStatusSummaryText(capabilitySnapshot: snapshot, trustedGateSummary: trustedGateSummary)
     }
 
-    private func codexOpenCommandText() async -> String {
+    /// Unanchored `/codex open` keeps opening the mirrored legacy session;
+    /// anchored to a bridge thread it opens that thread's own Codex session.
+    private func codexOpenCommandText(anchorKey: String? = nil) async -> String {
+        if let anchorKey, let thread = state.thread(forKey: anchorKey) {
+            guard let threadId = thread.codexThreadId, !threadId.isEmpty else {
+                return "Thread 【\(thread.displayName)】 has no Codex session to open yet."
+            }
+            do {
+                try await openCodexThread(threadId)
+                return "Opened Codex thread \(threadId) for 【\(thread.displayName)】."
+            } catch {
+                return "I found Codex thread \(threadId), but could not open it in Codex.app: \(error)"
+            }
+        }
         guard let threadId = state.codexSession.sessionId, !threadId.isEmpty else {
             return "There is no active Codex thread to open yet."
         }
@@ -1160,21 +1178,42 @@ public final class BridgeService: @unchecked Sendable {
         }
     }
 
-    public func runLocalCommand(_ command: String) -> String {
+    /// `/new` and `/reset` close a thread so the next prompt starts a fresh
+    /// Codex session: an anchored thread wins; otherwise the sole live thread
+    /// (preserving the legacy single-session muscle memory); several live
+    /// threads close nothing and ask the user to anchor the command.
+    private func resetThreadCommand(anchorKey: String?, verb: String) -> String {
+        let target: BridgeThread?
+        if let anchorKey, let anchored = state.thread(forKey: anchorKey), anchored.closedAt == nil {
+            target = anchored
+        } else {
+            let live = state.liveThreads(now: now())
+            if live.count > 1 {
+                let names = live.map { "【\($0.displayName)】" }.joined(separator: ", ")
+                return "Multiple threads are live: \(names). Reply to one of that thread's messages with \(verb) to pick it."
+            }
+            target = live.first
+        }
+        guard let target else {
+            return "There is no Codex session to reset. Your next message starts a fresh one."
+        }
+        if target.activeJob != nil {
+            return "A job is currently running in 【\(target.displayName)】. Send /cancel first if you want to stop it and start fresh."
+        }
+        try? mutateStateAndSave { state in
+            state.closeThread(key: target.key, now: now())
+        }
+        return "Closed 【\(target.displayName)】. Started a fresh Codex session for the next message."
+    }
+
+    public func runLocalCommand(_ command: String, anchorKey: String? = nil) -> String {
         let parts = command.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: " ").map(String.init)
         let verb = parts.first?.lowercased() ?? command
         if verb == "/cancel" {
-            return cancelActiveJob()
+            return cancelActiveJob(anchorKey: anchorKey)
         }
         if verb == "/new" || verb == "/reset" {
-            if state.activeJob != nil {
-                return "A job is currently running. Send /cancel first if you want to stop it and start fresh."
-            }
-            let freshSession = CodexSessionState()
-            try? mutateStateAndSave { state in
-                state.codexSession = freshSession
-            }
-            return "Started a fresh Codex session for the next message."
+            return resetThreadCommand(anchorKey: anchorKey, verb: verb)
         }
         if verb == "/help" {
             return """
@@ -1472,7 +1511,11 @@ public final class BridgeService: @unchecked Sendable {
                 state.codexSession = session
             }
         } catch let error as CodexBackendFailure {
-            if activeJobStatus(jobId: jobId) == .canceling {
+            // Mirror the generic catch's cancellation detection: a /cancel
+            // that already cleared the job (or marked it canceling) must not
+            // repaint the thread as failed or text an error for the backend's
+            // teardown failure.
+            if activeJobStatus(jobId: jobId) == .canceling || findActiveJob(jobId: jobId) == nil {
                 markThreadIdle(threadKey)
                 clearActiveJob(jobId: jobId)
                 return
@@ -1899,11 +1942,34 @@ public final class BridgeService: @unchecked Sendable {
         }
     }
 
-    /// Cancels the oldest running job (via the legacy mirror). Multi-thread
-    /// disambiguation of `/cancel` arrives with Task 10; the pid-kill and
-    /// task-cancel behavior here targets the mirrored job's own thread/task.
-    private func cancelActiveJob() -> String {
-        let callbackWasPending = state.pendingInteractiveCallback?.status == "pending"
+    /// `/cancel` targeting: an anchored running thread wins; otherwise the
+    /// sole running thread (legacy behavior); several running threads cancel
+    /// nothing and ask the user to anchor a /cancel to the thread they mean.
+    private func cancelActiveJob(anchorKey: String? = nil) -> String {
+        let running = (state.threads ?? [])
+            .filter { $0.activeJob != nil && $0.closedAt == nil }
+            .sorted { ($0.activeJob?.startedAt ?? "") < ($1.activeJob?.startedAt ?? "") }
+        if let anchorKey, let anchored = running.first(where: { $0.key == anchorKey }) {
+            return cancelJob(threadKey: anchored.key)
+        }
+        if running.count > 1 {
+            let names = running.map { "【\($0.displayName)】" }.joined(separator: ", ")
+            return "Multiple threads are running: \(names). Reply to one of that thread's messages with /cancel to pick it."
+        }
+        return cancelJob(threadKey: running.first?.key)
+    }
+
+    /// Cancels one thread's job (pid kill + task cancel + thread mutation),
+    /// preserving the legacy no-job/pending-prompt replies when no thread is
+    /// targeted. A pending interactive callback is canceled only when it
+    /// belongs to the targeted job (or when no job is targeted at all,
+    /// matching the legacy single-job behavior); a different running job's
+    /// pending prompt is left untouched.
+    private func cancelJob(threadKey: String?) -> String {
+        let pendingCallback = state.pendingInteractiveCallback
+        let targetJobId = threadKey.flatMap { state.thread(forKey: $0)?.activeJob?.jobId }
+        let callbackWasPending = pendingCallback?.status == "pending"
+            && (threadKey == nil || pendingCallback?.jobId == nil || pendingCallback?.jobId == targetJobId)
         if callbackWasPending {
             // Persist the terminal callback status before clearing it: the
             // concurrent-save merge only lets a cleared callback stay cleared
@@ -1913,37 +1979,45 @@ public final class BridgeService: @unchecked Sendable {
             }
         }
         let transition = (try? mutateStateAndSave { state -> CancelTransition in
-            guard let job = state.activeJob, let jobId = job.jobId else {
-                state.clearPendingInteractiveCallback()
+            // Clearing skips only a pending callback owned by a different
+            // job; terminal leftovers are swept like the legacy path did.
+            let shouldClearCallback = callbackWasPending || state.pendingInteractiveCallback?.status != "pending"
+            guard let threadKey,
+                  let thread = state.thread(forKey: threadKey),
+                  let job = thread.activeJob,
+                  let jobId = job.jobId else {
+                if shouldClearCallback {
+                    state.clearPendingInteractiveCallback()
+                }
                 return CancelTransition(
                     message: callbackWasPending ? "Canceled the pending Codex prompt." : "No active job is running.",
                     processPid: nil,
                     cancelTaskJobId: nil
                 )
             }
-            let owningKey = state.threads?.first(where: { $0.activeJob?.jobId == jobId })?.key
+            let suffix = " in 【\(thread.displayName)】"
             if let pid = job.codexPid {
-                if let owningKey {
-                    state.updateThread(key: owningKey, now: now()) { thread in
-                        thread.activeJob?.setStatus(.canceling)
-                    }
+                state.updateThread(key: threadKey, now: now()) { thread in
+                    thread.activeJob?.setStatus(.canceling)
                 }
-                state.clearPendingInteractiveCallback()
+                if shouldClearCallback {
+                    state.clearPendingInteractiveCallback()
+                }
                 return CancelTransition(
-                    message: callbackWasPending ? "Canceling the active Codex job and pending prompt." : "Canceling the active Codex job.",
+                    message: callbackWasPending ? "Canceling the active Codex job\(suffix) and pending prompt." : "Canceling the active Codex job\(suffix).",
                     processPid: pid,
                     cancelTaskJobId: jobId
                 )
             }
-            if let owningKey {
-                state.updateThread(key: owningKey, now: now()) { thread in
-                    thread.activeJob = nil
-                    thread.status = ThreadStatus.idle.rawValue
-                }
+            state.updateThread(key: threadKey, now: now()) { thread in
+                thread.activeJob = nil
+                thread.status = ThreadStatus.idle.rawValue
             }
-            state.clearPendingInteractiveCallback()
+            if shouldClearCallback {
+                state.clearPendingInteractiveCallback()
+            }
             return CancelTransition(
-                message: callbackWasPending ? "Canceled the active Codex job and pending prompt." : "Canceled the active Codex job.",
+                message: callbackWasPending ? "Canceled the active Codex job\(suffix) and pending prompt." : "Canceled the active Codex job\(suffix).",
                 processPid: nil,
                 cancelTaskJobId: jobId
             )

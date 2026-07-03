@@ -18,6 +18,261 @@ func runAggregatorServiceTests() async throws {
     try await testRecoverableReplayClearsOnlyItsDestination()
     try await testAnchoredReplyToOtherThreadBypassesPendingCallback()
     try await testCompletedJobStampsSessionDiagnostics()
+    try await testTickExpiresIdleThreads()
+    try await testCancelWithSingleRunningThreadCancels()
+    try await testCancelAmbiguousListsThreads()
+    try await testAnchoredResetClosesOnlyThatThread()
+    try await testRecoverableSlotsKeyedByDestination()
+    try testRecoverableSlotsMergeUnion()
+}
+
+func testTickExpiresIdleThreads() async throws {
+    let paths = testPaths()
+    try ensureRuntimeDirectories(paths)
+    let stores = RuntimeStores(paths: paths)
+    var config = defaultBridgeConfig(paths: paths)
+    config.allowedSender = "+15206099095"
+    try stores.config.save(config)
+    var seeded = defaultBridgeState()
+    var stale = BridgeThread.forTesting(key: "stale")
+    stale.expiresAt = "2026-07-03T11:00:00.000Z"
+    var busy = BridgeThread.forTesting(key: "busy")
+    busy.expiresAt = "2026-07-03T11:00:00.000Z"
+    busy.activeJob = ActiveJob.forTesting(jobId: "job-busy", threadKey: "busy")
+    busy.status = ThreadStatus.running.rawValue
+    var pinnedThread = BridgeThread.forTesting(key: "pinned")
+    pinnedThread.expiresAt = "2026-07-03T11:00:00.000Z"
+    pinnedThread.pinned = true
+    for thread in [stale, busy, pinnedThread] { seeded.upsertThread(thread) }
+    try stores.state.save(seeded)
+    let fixedNow = DateCodec.parse("2026-07-03T12:00:00.000Z")!
+    let service = BridgeService(
+        paths: paths,
+        stores: stores,
+        makeSource: { _ in AggregatorEmptyMessageSource() },
+        makeReplySink: { _ in AggregatorCapturingReplySink() },
+        makeCodex: { _ in AggregatorUnusedCodexBackend() },
+        now: { fixedNow }
+    )
+    try await service.initialize()
+    _ = try await service.tick()
+    let final = try stores.state.load()
+    try expect(final.thread(forKey: "stale")?.closedAt != nil, "a tick tombstones an idle unpinned thread whose TTL passed")
+    try expect(final.thread(forKey: "busy")?.closedAt == nil, "a thread holding a job survives tick expiry")
+    try expect(final.thread(forKey: "pinned")?.closedAt == nil, "a pinned thread survives tick expiry")
+}
+
+func testCancelWithSingleRunningThreadCancels() async throws {
+    let paths = testPaths()
+    try ensureRuntimeDirectories(paths)
+    let stores = RuntimeStores(paths: paths)
+    var config = defaultBridgeConfig(paths: paths)
+    config.allowedSender = "+15206099095"
+    try stores.config.save(config)
+    var seeded = defaultBridgeState()
+    var blog = BridgeThread.forTesting(key: "blog")
+    blog.activeJob = ActiveJob.forTesting(jobId: "job-blog", threadKey: "blog")
+    blog.status = ThreadStatus.running.rawValue
+    seeded.upsertThread(blog)
+    try stores.state.save(seeded)
+    let source = AggregatorQueueMessageSource(messages: [
+        MessageItem(rowId: 1, guid: "cancel-1", text: "/cancel", handleId: "+15206099095", service: "iMessage", receivedAt: "2026-07-03T11:59:00.000Z", attachments: [])
+    ])
+    let sink = AggregatorCapturingReplySink()
+    let fixedNow = DateCodec.parse("2026-07-03T12:00:00.000Z")!
+    let service = BridgeService(
+        paths: paths,
+        stores: stores,
+        makeSource: { _ in source },
+        makeReplySink: { _ in sink },
+        makeCodex: { _ in AggregatorUnusedCodexBackend() },
+        now: { fixedNow }
+    )
+    try await service.initialize()
+    _ = try await service.tick()
+    let final = try stores.state.load()
+    try expect(final.thread(forKey: "blog")?.activeJob == nil, "cancel clears the sole running thread's job")
+    try expect(final.thread(forKey: "blog")?.threadStatus == .idle, "the canceled thread returns to idle")
+    let replies = try await waitForAggregatorReplies(sink, count: 1)
+    try expect(replies.first?.contains("【blog】") == true, "the cancel reply names the thread it canceled")
+    try expect(replies.first?.contains("Canceled the active Codex job") == true, "the cancel reply keeps the legacy voice")
+}
+
+func testCancelAmbiguousListsThreads() async throws {
+    let paths = testPaths()
+    try ensureRuntimeDirectories(paths)
+    let stores = RuntimeStores(paths: paths)
+    var config = defaultBridgeConfig(paths: paths)
+    config.allowedSender = "+15206099095"
+    try stores.config.save(config)
+    var seeded = defaultBridgeState()
+    for key in ["alpha", "beta"] {
+        var thread = BridgeThread.forTesting(key: key)
+        thread.activeJob = ActiveJob.forTesting(jobId: "job-\(key)", threadKey: key)
+        thread.status = ThreadStatus.running.rawValue
+        seeded.upsertThread(thread)
+    }
+    try stores.state.save(seeded)
+    let source = AggregatorQueueMessageSource(messages: [
+        MessageItem(rowId: 1, guid: "cancel-ambiguous", text: "/cancel", handleId: "+15206099095", service: "iMessage", receivedAt: "2026-07-03T11:59:00.000Z", attachments: [])
+    ])
+    let sink = AggregatorCapturingReplySink()
+    let fixedNow = DateCodec.parse("2026-07-03T12:00:00.000Z")!
+    let service = BridgeService(
+        paths: paths,
+        stores: stores,
+        makeSource: { _ in source },
+        makeReplySink: { _ in sink },
+        makeCodex: { _ in AggregatorUnusedCodexBackend() },
+        now: { fixedNow }
+    )
+    try await service.initialize()
+    _ = try await service.tick()
+    let final = try stores.state.load()
+    try expect(final.thread(forKey: "alpha")?.activeJob != nil, "an ambiguous cancel leaves the first running job untouched")
+    try expect(final.thread(forKey: "beta")?.activeJob != nil, "an ambiguous cancel leaves the second running job untouched")
+    let replies = try await waitForAggregatorReplies(sink, count: 1)
+    try expect(replies.first?.contains("Multiple threads are running:") == true, "an ambiguous cancel explains itself instead of guessing")
+    try expect(replies.first?.contains("【alpha】") == true, "the ambiguous cancel reply lists the first running thread")
+    try expect(replies.first?.contains("【beta】") == true, "the ambiguous cancel reply lists the second running thread")
+}
+
+func testAnchoredResetClosesOnlyThatThread() async throws {
+    let paths = testPaths()
+    try ensureRuntimeDirectories(paths)
+    let stores = RuntimeStores(paths: paths)
+    var config = defaultBridgeConfig(paths: paths)
+    config.allowedSender = "+15206099095"
+    try stores.config.save(config)
+    var seeded = defaultBridgeState()
+    seeded.upsertThread(BridgeThread.forTesting(key: "blog"))
+    seeded.upsertThread(BridgeThread.forTesting(key: "docs"))
+    seeded.appendSentMessageRef(SentMessageRef(guid: "sent-blog", threadKey: "blog", sentAt: "2026-07-03T00:00:01.000Z", kind: .reply))
+    try stores.state.save(seeded)
+    let source = AggregatorQueueMessageSource(messages: [
+        MessageItem(
+            rowId: 1, guid: "reset-1", text: "/reset",
+            handleId: "+15206099095", service: "iMessage",
+            receivedAt: "2026-07-03T11:59:00.000Z", attachments: [],
+            threadOriginatorGuid: "sent-blog"
+        )
+    ])
+    let sink = AggregatorCapturingReplySink()
+    let fixedNow = DateCodec.parse("2026-07-03T12:00:00.000Z")!
+    let service = BridgeService(
+        paths: paths,
+        stores: stores,
+        makeSource: { _ in source },
+        makeReplySink: { _ in sink },
+        makeCodex: { _ in AggregatorUnusedCodexBackend() },
+        now: { fixedNow }
+    )
+    try await service.initialize()
+    _ = try await service.tick()
+    let final = try stores.state.load()
+    try expect(final.thread(forKey: "blog")?.closedAt != nil, "an anchored /reset closes the anchored thread")
+    try expect(final.thread(forKey: "docs")?.closedAt == nil, "the other live thread is untouched by an anchored /reset")
+    let replies = try await waitForAggregatorReplies(sink, count: 1)
+    try expect(replies.first?.contains("【blog】") == true, "the reset confirmation names the closed thread")
+    try expect(replies.first?.contains("Started a fresh Codex session for the next message.") == true, "the reset confirmation keeps the legacy voice")
+}
+
+func testRecoverableSlotsKeyedByDestination() async throws {
+    let paths = testPaths()
+    try ensureRuntimeDirectories(paths)
+    let stores = RuntimeStores(paths: paths)
+    var config = defaultBridgeConfig(paths: paths)
+    config.allowedSender = "+15206099095"
+    config.batchWindowMs = 1
+    try stores.config.save(config)
+    var seeded = defaultBridgeState()
+    seeded.lastProcessedRowId = 45
+    seeded.upsertThread(BridgeThread.forTesting(key: "blog"))
+    seeded.upsertThread(BridgeThread.forTesting(key: "docs"))
+    seeded.appendSentMessageRef(SentMessageRef(guid: "sent-blog", threadKey: "blog", sentAt: "2026-07-03T00:00:01.000Z", kind: .reply))
+    var blogBatch = PendingBatch(
+        handleId: "+15206099095", service: "iMessage",
+        startedAt: "2026-07-03T11:00:00.000Z", deadlineAt: "2026-07-03T11:00:01.000Z",
+        items: [MessageItem.forTesting(rowId: 40, guid: "blog-40", text: "blog failure prompt")]
+    )
+    blogBatch.threadKey = "blog"
+    var docsBatch = PendingBatch(
+        handleId: "+15206099095", service: "iMessage",
+        startedAt: "2026-07-03T11:30:00.000Z", deadlineAt: "2026-07-03T11:30:01.000Z",
+        items: [MessageItem.forTesting(rowId: 41, guid: "docs-41", text: "docs failure prompt")]
+    )
+    docsBatch.threadKey = "docs"
+    seeded.lastRecoverablePromptBatches = [blogBatch, docsBatch]
+    seeded.lastRecoverablePromptBatch = docsBatch
+    try stores.state.save(seeded)
+    let source = AggregatorStagedMessageSource(stages: [
+        [MessageItem(
+            rowId: 50, guid: "retry-blog", text: "try again",
+            handleId: "+15206099095", service: "iMessage",
+            receivedAt: "2026-07-03T11:59:00.000Z", attachments: [],
+            threadOriginatorGuid: "sent-blog"
+        )],
+        [MessageItem(
+            rowId: 51, guid: "retry-plain", text: "try again",
+            handleId: "+15206099095", service: "iMessage",
+            receivedAt: "2026-07-03T11:59:30.000Z", attachments: []
+        )]
+    ])
+    let sink = AggregatorCapturingReplySink()
+    let backend = AggregatorRecordingCodexBackend(response: "replayed", sessionIdToReturn: "sess-replayed")
+    let fixedNow = DateCodec.parse("2026-07-03T12:00:00.000Z")!
+    let service = BridgeService(
+        paths: paths,
+        stores: stores,
+        makeSource: { _ in source },
+        makeReplySink: { _ in sink },
+        makeCodex: { _ in backend },
+        now: { fixedNow }
+    )
+    try await service.initialize()
+
+    _ = try await service.tick()
+    let afterAnchored = try await waitForAggregatorState(stores) { state in
+        backend.invocationsSnapshot().count == 1 && state.thread(forKey: "blog")?.activeJob == nil
+    }
+    let firstInvocation = backend.invocationsSnapshot().first
+    // The docs batch is the most recent, so replaying blog proves the anchor
+    // picked the destination rather than falling back to recency.
+    try expect(firstInvocation?.promptText.contains("blog failure prompt") == true, "an anchored try-again replays its own thread's batch")
+    try expect(firstInvocation?.promptText.contains("docs failure prompt") == false, "an anchored try-again does not consume the newer destination's batch")
+    try expect(afterAnchored.lastRecoverablePromptBatch?.threadKey == "docs", "the mirror still advertises the remaining destination's batch")
+
+    _ = try await service.tick()
+    let final = try await waitForAggregatorState(stores) { state in
+        backend.invocationsSnapshot().count == 2 && state.thread(forKey: "docs")?.activeJob == nil
+    }
+    try expect(backend.invocationsSnapshot().last?.promptText.contains("docs failure prompt") == true, "an unanchored try-again replays the most recent remaining batch")
+    try expect(final.lastRecoverablePromptBatch == nil, "consuming the last batch clears the mirrored slot")
+}
+
+func testRecoverableSlotsMergeUnion() throws {
+    func makeBatch(_ threadKey: String?, startedAt: String, rowId: Int64) -> PendingBatch {
+        var batch = PendingBatch(
+            handleId: "+15206099095", service: "iMessage",
+            startedAt: startedAt, deadlineAt: startedAt,
+            items: [MessageItem.forTesting(rowId: rowId, guid: "g\(rowId)", text: "t\(rowId)")]
+        )
+        batch.threadKey = threadKey
+        return batch
+    }
+    let staleBlog = makeBatch("blog", startedAt: "2026-07-03T09:00:00.000Z", rowId: 1)
+    let freshBlog = makeBatch("blog", startedAt: "2026-07-03T10:00:00.000Z", rowId: 2)
+    let docs = makeBatch("docs", startedAt: "2026-07-03T11:00:00.000Z", rowId: 3)
+    let merged = mergeRecoverablePromptBatchesForTesting(incoming: [freshBlog], existing: [staleBlog, docs])
+    try expect(merged.count == 2, "merge unions recoverable batches by destination")
+    try expect(merged.first { $0.threadKey == "blog" }?.items.map(\.rowId) == [2], "the newest startedAt wins per destination")
+    try expect(merged.contains { $0.threadKey == "docs" }, "an existing-only destination survives the merge")
+    try expect(merged.last?.threadKey == "docs", "the merged list stays ordered oldest-to-newest")
+
+    let many = (0..<9).map { makeBatch("t\($0)", startedAt: "2026-07-03T12:00:0\($0).000Z", rowId: Int64(10 + $0)) }
+    let capped = mergeRecoverablePromptBatchesForTesting(incoming: Array(many.suffix(4)), existing: Array(many.prefix(5)))
+    try expect(capped.count == 8, "merge caps the keyed list at \(maxRecoverablePromptBatchEntries)")
+    try expect(!capped.contains { $0.threadKey == "t0" }, "the cap drops the oldest destination first")
 }
 
 func testInlineReplyRoutesToAnchoredThread() async throws {
@@ -624,6 +879,23 @@ private final class AggregatorQueueMessageSource: MessageSource {
         let result = messages.filter { $0.rowId > afterRowId }
         messages.removeAll()
         return result
+    }
+}
+
+/// Returns one stage of messages per fetch so a test can interleave ticks
+/// with state assertions between inbound messages.
+private final class AggregatorStagedMessageSource: MessageSource {
+    private var stages: [[MessageItem]]
+
+    init(stages: [[MessageItem]]) {
+        self.stages = stages
+    }
+
+    func initializeCursor(state: inout BridgeState) async throws {}
+
+    func fetchNewMessages(afterRowId: Int64) async throws -> [MessageItem] {
+        guard !stages.isEmpty else { return [] }
+        return stages.removeFirst().filter { $0.rowId > afterRowId }
     }
 }
 

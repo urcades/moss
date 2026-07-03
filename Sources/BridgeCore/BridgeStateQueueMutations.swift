@@ -1,5 +1,16 @@
 import Foundation
 
+/// Bounds the keyed recoverable-batch list (one slot per destination,
+/// replaced by recency).
+public let maxRecoverablePromptBatchEntries = 8
+
+/// Destination identity for recoverable/pending batches.
+func recoverableBatchDestinationMatches(_ lhs: PendingBatch, _ rhs: PendingBatch) -> Bool {
+    lhs.threadKey == rhs.threadKey
+        && lhs.handleId == rhs.handleId
+        && lhs.service == rhs.service
+}
+
 extension BridgeState {
     /// Folds the legacy singular pendingBatch into the keyed set so a batch
     /// persisted by an older build can never be stranded.
@@ -94,30 +105,74 @@ extension BridgeState {
         return batches
     }
 
-    mutating func takeLastRecoverablePromptBatch(for message: MessageItem) -> PendingBatch? {
-        guard let batch = lastRecoverablePromptBatch,
-              batch.handleId == message.handleId,
-              batch.service == message.service else {
-            return nil
+    /// Folds the legacy singular recoverable batch into the keyed list so a
+    /// batch persisted by an older build (or written directly by repair) can
+    /// never be stranded. The singular field doubles as a mirror of the most
+    /// recent keyed entry (maintained by set/take below), so a nil mirror
+    /// alongside surviving entries means an external writer cleared the slot
+    /// — honor that clear rather than resurrecting a stale replay.
+    mutating func foldLegacyRecoverablePromptBatchIfNeeded() {
+        var batches = lastRecoverablePromptBatches ?? []
+        if let legacy = lastRecoverablePromptBatch {
+            if !batches.contains(legacy) {
+                batches.removeAll { recoverableBatchDestinationMatches($0, legacy) }
+                batches.append(legacy)
+                if batches.count > maxRecoverablePromptBatchEntries {
+                    batches.removeFirst(batches.count - maxRecoverablePromptBatchEntries)
+                }
+            }
+        } else if !batches.isEmpty {
+            batches = []
         }
-        lastRecoverablePromptBatch = nil
+        lastRecoverablePromptBatches = batches.isEmpty ? nil : batches
+    }
+
+    /// Consumes the recoverable batch for a "try again": an anchored retry
+    /// takes its own thread's batch; an unanchored retry takes the most
+    /// recent batch recorded for the sender.
+    mutating func takeLastRecoverablePromptBatch(for message: MessageItem, anchorKey: String? = nil) -> PendingBatch? {
+        foldLegacyRecoverablePromptBatchIfNeeded()
+        var batches = lastRecoverablePromptBatches ?? []
+        let matchesSender: (PendingBatch) -> Bool = {
+            $0.handleId == message.handleId && $0.service == message.service
+        }
+        let index: Int?
+        if let anchorKey {
+            index = batches.lastIndex { $0.threadKey == anchorKey && matchesSender($0) }
+        } else {
+            index = batches.lastIndex(where: matchesSender)
+        }
+        guard let index else { return nil }
+        let batch = batches.remove(at: index)
+        lastRecoverablePromptBatches = batches.isEmpty ? nil : batches
+        lastRecoverablePromptBatch = batches.last
         // Clear only the pending batch that shares the recoverable batch's
         // destination (threadKey/handleId/service): the replayed batch already
         // contains any repair-staged rows for that destination, while other
         // destinations' batches are unrelated and dropping them would lose
         // messages (the row cursor has already advanced past them).
         foldLegacyPendingBatchIfNeeded()
-        var batches = pendingBatches ?? []
-        batches.removeAll { pending in
-            pending.threadKey == batch.threadKey
-                && pending.handleId == batch.handleId
-                && pending.service == batch.service
-        }
-        pendingBatches = batches.isEmpty ? nil : batches
+        var pending = pendingBatches ?? []
+        pending.removeAll { recoverableBatchDestinationMatches($0, batch) }
+        pendingBatches = pending.isEmpty ? nil : pending
         return batch
     }
 
+    /// Records a failed job's batch keyed by destination (replace-by-
+    /// destination, newest last, capped) and mirrors the most recent entry
+    /// into the legacy singular field for external readers. A nil batch is a
+    /// no-op on the keyed list: the legacy clear-everything behavior would
+    /// drop another thread's recoverable work under concurrency.
     mutating func setLastRecoverablePromptBatch(_ batch: PendingBatch?) {
+        foldLegacyRecoverablePromptBatchIfNeeded()
+        guard let batch else { return }
+        var batches = lastRecoverablePromptBatches ?? []
+        batches.removeAll { recoverableBatchDestinationMatches($0, batch) }
+        batches.append(batch)
+        if batches.count > maxRecoverablePromptBatchEntries {
+            batches.removeFirst(batches.count - maxRecoverablePromptBatchEntries)
+        }
+        lastRecoverablePromptBatches = batches
         lastRecoverablePromptBatch = batch
     }
 
