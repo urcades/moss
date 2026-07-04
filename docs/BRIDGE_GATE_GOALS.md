@@ -267,6 +267,23 @@ Success means an unanchored text reaches the right thread by a fast model call i
   - The dispatcher is documented as opt-in (`codex.dispatchModel`, nil default); `mossctl configure` has no per-key setter yet, so enabling it is a config.json edit.
   - Live trusted-number evidence (continue-routing into an existing thread, clearly-new topic opening a new thread, `/new` escape hatch) is still pending until the user sets `codex.dispatchModel` (pre-merge gate).
 
+## Goal 10: Automations As A Proactive Channel (Phase 4)
+
+Success means automation runs arrive as first-class thread messages — each route owns a pinned registry thread, delivery sends are tagged and indexed so replying to a digest continues the automation's own Codex thread — and a silent automation becomes a loud staleness warning instead of a month-long invisible outage.
+
+- Deterministic gates:
+  - `swift run BridgeCoreTests` includes the automation channel suite (first delivery creates the pinned thread once with a stable persisted `route.threadKey` that never re-slugs; a persisted key is honored and revives a closed thread; delivery sends indexed kind `.automation` through the recording path; reply-anchor resolution lands on the automation thread and the follow-up turn resumes the heartbeat `codexThreadId`; non-heartbeat routes get `codexThreadId` nil; threadKey merge round-trip; the staleness warning fires once and only once with the exact ⚠️ text shape; delivery clears `staleWarnedAt` through the save merge and re-arms the alarm; never-delivered routes measure staleness from `createdAt`; the tick sends the warning once through the recording path; `/status` appends `Automations: N routes (M stale)` and `/codex automations` marks stale routes with ⚠️ and a plain-words age; `automationStaleAfterMs` validation with the 36h effective default).
+  - At-most-once delivery semantics (persist-watermark-before-send, rollback-for-retry on sink failure, turn-scoped heartbeat watermarks, read-budget mtime bias) remain covered by the automation delivery suite and are unchanged by thread anchoring — the thread upsert rides the same mutation as the watermark advance.
+- Live gates:
+  - The next real digest run arrives tagged 【morning-news-and-weather-digest】 and anchored to the pinned automation thread.
+  - Replying inline to that digest continues the automation's heartbeat Codex thread (the follow-up answer engages the digest content, and the thread's Codex session id matches the automation.toml `target_thread_id`).
+  - `/codex automations` shows the route healthy (no ⚠️) after that delivery.
+  - The staleness warning is verified live with a temporarily short `automationStaleAfterMs`, then the override is removed and the next delivery clears the warned state.
+- Current status:
+  - Phase 4 landed on `fix/followups`: pinned per-route registry threads with anchored, kind-`.automation`-indexed delivery sends; the heartbeat `target_thread_id` session binding; the staleness alarm with once-per-episode warnings; and the deterministic automation channel suite (v0.7.0).
+  - The standalone `codexmsgctl-swift automation-forward once` sidecar still forwards with plain un-indexed sends by design.
+  - Live trusted-number evidence (tagged digest arrival, reply-continues-heartbeat-thread, healthy `/codex automations`, short-threshold staleness warning) is still pending the next real digest run (pre-merge gate).
+
 ## Required Green Gate Set
 
 Before this workstream is complete, the installed helper must satisfy:

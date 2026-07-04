@@ -1,5 +1,38 @@
 # Changelog
 
+## v0.7.0
+
+- Automation routes are now first-class proactive threads: forwarding a
+  run ensures a pinned registry thread per route (stable persisted
+  `threadKey` slugged from the route name, never re-slugged), binds the
+  thread's Codex session to the automation.toml heartbeat
+  `target_thread_id` when declared (nil for legacy cron automations), and
+  performs the thread upsert inside the same mutation that advances the
+  at-most-once delivery watermark. Bridge deliveries go through the
+  recording send path — tagged 【thread】 text, sent guid indexed with the
+  kind `.automation` — so an inline reply to a digest anchors into the
+  pinned thread and the follow-up turn resumes the automation's own Codex
+  session; ❓/👎 tapbacks work on digests via the Phase 2 vocabulary
+  unchanged. The standalone `codexmsgctl-swift automation-forward once`
+  path keeps its plain un-indexed sends.
+- Added the automation staleness alarm so a silent automation is a loud
+  diagnostic instead of an invisible outage: a route whose last delivered
+  run — or creation, when never delivered — is older than
+  `automationStaleAfterMs` (new config knob, validated positive, 36h
+  effective default) gets ONE ⚠️ warning text per episode. The
+  `staleWarnedAt` stamp persists before the send (at-most-once, like
+  delivery) and a successful delivery clears it inside the delivery
+  mutation, re-arming the alarm; the concurrent-save merge keeps the
+  clear. `/status` appends `Automations: N routes (M stale)` when routes
+  exist and `/codex automations` marks stale routes with ⚠️ and a
+  plain-words age.
+- Added the deterministic automation channel suite
+  (`TestsAutomationChannel.swift`), gate Goal 10 with the live
+  reply-to-digest-continues-thread and short-threshold staleness evidence
+  required before merge, and the automation-channel bullets in
+  KNOWN_LIMITATIONS (proactive semantics, at-most-once delivery,
+  newest-run-only backfill).
+
 ## v0.6.0
 
 - Added the Phase 3 model-based dispatcher for unanchored texts, opt-in via

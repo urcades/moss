@@ -23,6 +23,23 @@
   without extra model calls: seeded from the creating batch's preview and
   refreshed with the latest completed batch's preview, so they describe the
   thread's last request rather than Codex's actual output.
+- Automations are a proactive channel with at-most-once delivery: the
+  watermark persists before the send, so a crash or send failure in that
+  window loses that one automation message rather than ever double-texting.
+  Lost runs stay readable in the Codex app.
+- Automation forwarding delivers the newest completed run per automation
+  per poll — there is no backfill of older missed runs. After bridge
+  downtime you get the latest digest, not one message per missed day.
+- Each automation route pins one registry thread (it never expires and is
+  never evicted by the thread cap). Replying to a digest continues the
+  automation's own heartbeat Codex session when the automation declares a
+  `target_thread_id`; legacy cron automations get a thread with no bound
+  session until a reply creates one.
+- The staleness alarm warns once per episode (re-armed by the next
+  successful delivery). If the warning text itself fails to send, that
+  episode's warning is lost — the stale state stays visible in `/status`
+  and `/codex automations` either way. The threshold is
+  `automationStaleAfterMs` (36h default) in the bridge `config.json`.
 - Tapbacks act with a v1 vocabulary, and only on bridge-sent messages still
   in the sent-message index: 👍/👎 on a pending Codex question answers it
   yes/no, 👎 on a reply/progress message cancels that thread's running job
