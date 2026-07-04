@@ -212,6 +212,24 @@ public final class BridgeService: @unchecked Sendable {
                 )
             }
         )
+        _ = try? await warnStaleAutomationRoutesOnce(
+            stores: stores,
+            staleAfterMs: config.effectiveAutomationStaleAfterMs,
+            now: now(),
+            applyStateMutation: applyAutomationStateMutation,
+            sendWarning: { route, text in
+                // The warning text already opens with the 【name】 tag; the
+                // route's thread (when it exists) only anchors the send.
+                try await self.sendReplyRecording(
+                    sink,
+                    recipient: route.recipient,
+                    service: route.service,
+                    text: text,
+                    threadKey: route.threadKey,
+                    kind: .automation
+                )
+            }
+        )
     }
 
     /// BridgeStateMutationApplier for automation forwarding: applies the
@@ -465,19 +483,10 @@ public final class BridgeService: @unchecked Sendable {
         return lines.joined(separator: "\n")
     }
 
-    /// Plain-words age of an ISO stamp against the injected clock ("just
-    /// now", "3m ago", "2h ago", "5d ago") — deterministic in tests because
-    /// it computes from now(). An unparseable stamp falls back to the raw
-    /// string.
+    /// Plain-words age against the injected clock; the shared formatter
+    /// lives in TextUtils so automation staleness text can reuse it.
     private func plainWordsRelativeAge(of stamp: String) -> String {
-        guard let date = DateCodec.parse(stamp) else { return stamp }
-        let seconds = max(0, now().timeIntervalSince(date))
-        if seconds < 60 { return "just now" }
-        let minutes = Int(seconds / 60)
-        if minutes < 60 { return "\(minutes)m ago" }
-        let hours = minutes / 60
-        if hours < 24 { return "\(hours)h ago" }
-        return "\(hours / 24)d ago"
+        BridgeCore.plainWordsRelativeAge(of: stamp, now: now())
     }
 
     private func plainWordsThreadStatus(_ status: ThreadStatus) -> String {
@@ -1283,8 +1292,13 @@ public final class BridgeService: @unchecked Sendable {
         }
         if !lines.isEmpty { lines.append("") }
         lines.append("Codex automation routes:")
+        let staleAfterMs = ((try? stores.config.load()) ?? nil)?.effectiveAutomationStaleAfterMs ?? BridgeConstants.defaultAutomationStaleAfterMs
         for route in routes.sorted(by: { $0.automationId < $1.automationId }) {
-            lines.append("- \(route.name) (\(route.automationId)) -> \(route.recipient) via \(route.service); last delivered: \(route.lastDeliveredAt ?? "never")")
+            var line = "- \(route.name) (\(route.automationId)) -> \(route.recipient) via \(route.service); last delivered: \(route.lastDeliveredAt ?? "never")"
+            if codexAutomationRouteIsStale(route, staleAfterMs: staleAfterMs, now: now()) {
+                line += " ⚠️ stale — no run since \(plainWordsRelativeAge(of: route.lastDeliveredAt ?? route.createdAt))"
+            }
+            lines.append(line)
         }
         return lines.joined(separator: "\n")
     }
@@ -1556,7 +1570,7 @@ public final class BridgeService: @unchecked Sendable {
             Codex session id: \(state.codexSession.sessionId ?? "none")
             Codex thread link: \(state.codexSession.sessionId.map(codexThreadDeepLink) ?? "none")
             Session expires at: \(state.codexSession.expiresAt ?? "none")
-            \(threadRegistrySummaryLine())
+            \(threadRegistrySummaryLine())\(automationRoutesStatusSuffix())
             """
         }
         return "Unsupported local command: \(verb)"
@@ -1604,6 +1618,16 @@ public final class BridgeService: @unchecked Sendable {
         guard !live.isEmpty else { return "Threads: none" }
         let runningCount = state.runningThreadKeys().count
         return "Threads: \(live.count) live (\(runningCount) running)"
+    }
+
+    /// One /status line for the automation channel, appended only when
+    /// routes exist so the pre-automation /status shape is unchanged.
+    private func automationRoutesStatusSuffix() -> String {
+        let routes = state.automationRoutes ?? []
+        guard !routes.isEmpty else { return "" }
+        let staleAfterMs = ((try? stores.config.load()) ?? nil)?.effectiveAutomationStaleAfterMs ?? BridgeConstants.defaultAutomationStaleAfterMs
+        let staleCount = routes.filter { codexAutomationRouteIsStale($0, staleAfterMs: staleAfterMs, now: now()) }.count
+        return "\nAutomations: \(routes.count) routes (\(staleCount) stale)"
     }
 
     func startPromptBatch(_ batch: PendingBatch) async throws {

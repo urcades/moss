@@ -10,6 +10,12 @@ func runAutomationChannelTests() async throws {
     try await testAutomationDeliverySendIndexedAsAutomationKind()
     try await testReplyToDigestContinuesHeartbeatThread()
     try testAutomationRouteThreadKeyMergeRoundTrip()
+    try await testStaleAutomationWarningFiresOnceAndOnlyOnce()
+    try await testDeliveryClearsStaleWarningAndReArms()
+    try await testNeverDeliveredRouteMeasuresStalenessFromCreatedAt()
+    try await testTickSendsStaleWarningThroughRecordingPath()
+    try await testStatusAndAutomationsSurfaceStaleRoutes()
+    try testAutomationStaleAfterMsConfigValidation()
 }
 
 /// First delivery slugs the route name into a stable pinned thread; later
@@ -426,5 +432,233 @@ final class AutomationChannelRecordingBackend: CodexBackend, @unchecked Sendable
     func invoke(_ request: PromptRequest, sessionId: String?, onEvent: (@Sendable (CodexStreamEvent) -> Void)?) async throws -> CodexResponse {
         record(Invocation(sessionId: sessionId, promptText: request.promptText))
         return CodexResponse(text: response, sessionId: sessionIdToReturn, stdout: "", stderr: "", args: [], outputPath: "")
+    }
+}
+
+// MARK: - Staleness alarm (Task 2)
+
+/// The staleness warning fires exactly once per episode: the second pass
+/// sees the persisted staleWarnedAt stamp and stays silent.
+func testStaleAutomationWarningFiresOnceAndOnlyOnce() async throws {
+    let paths = automationDeliveryTestPaths()
+    try ensureRuntimeDirectories(paths)
+    let stores = RuntimeStores(paths: paths)
+    var route = automationChannelRoute(automationId: "morning-news-and-weather-digest", name: "Morning News and Weather Digest")
+    route.lastDeliveredSessionId = "019e0000-0000-7000-8000-000000000001"
+    route.lastDeliveredAt = "2026-07-01T00:00:00.000Z"
+    try stores.state.save(automationDeliveryState(routes: [route]))
+    let now = DateCodec.parse("2026-07-03T00:00:00.000Z")!
+    let staleAfterMs = 36 * 60 * 60 * 1_000
+
+    var warnings: [String] = []
+    let first = try await warnStaleAutomationRoutesOnce(stores: stores, staleAfterMs: staleAfterMs, now: now) { _, text in
+        warnings.append(text)
+    }
+    try expect(first == 1, "a route 48h past its last run warns once")
+    try expect(
+        warnings == ["⚠️ 【Morning News and Weather Digest】 hasn't produced a run since 2d ago. Check /codex automations or the Codex app."],
+        "the warning text names the route and the plain-words age"
+    )
+    let warned = try expectAutomationRoute(stores, automationId: "morning-news-and-weather-digest")
+    try expect(warned.staleWarnedAt == DateCodec.iso(now), "the warning stamp is persisted")
+
+    let second = try await warnStaleAutomationRoutesOnce(stores: stores, staleAfterMs: staleAfterMs, now: now.addingTimeInterval(3_600)) { _, text in
+        warnings.append(text)
+    }
+    try expect(second == 0 && warnings.count == 1, "the warning does not repeat while the episode is open")
+}
+
+/// A successful delivery clears staleWarnedAt inside the delivery mutation
+/// (and the clear survives the concurrent-save merge), re-arming the alarm
+/// for the next episode.
+func testDeliveryClearsStaleWarningAndReArms() async throws {
+    let paths = automationDeliveryTestPaths()
+    try ensureRuntimeDirectories(paths)
+    let stores = RuntimeStores(paths: paths)
+    let automationId = "morning-news-and-weather-digest"
+    let heartbeatThreadId = "019e93e4-8d75-7ad3-aef7-0d7610c25fdf"
+    var route = automationChannelRoute(automationId: automationId, name: "Morning News and Weather Digest")
+    route.lastDeliveredSessionId = "019e0000-0000-7000-8000-000000000001"
+    route.lastDeliveredAt = "2026-07-01T00:00:00.000Z"
+    route.staleWarnedAt = "2026-07-03T00:00:00.000Z"
+    var seeded = automationDeliveryState(routes: [route])
+    seeded.threads = []
+    try stores.state.save(seeded)
+    try writeAutomationChannelToml(paths: paths, automationId: automationId, name: "Morning News and Weather Digest", targetThreadId: heartbeatThreadId)
+    try writeAutomationHeartbeatThreadFixture(
+        paths: paths,
+        automationId: automationId,
+        sessionId: heartbeatThreadId,
+        turns: [(turnId: "turn-recovered", completedAt: "2026-07-03T06:00:00.000Z", message: "Recovered digest.")]
+    )
+
+    let result = try await forwardCompletedAutomationRunsOnce(
+        paths: paths,
+        stores: stores,
+        replySink: AutomationDeliveryRecordingSink(),
+        now: DateCodec.parse("2026-07-03T06:00:10.000Z")!,
+        maximumFilesToRead: 10
+    )
+    try expect(result.forwardedCount == 1, "the recovered run forwards")
+    let delivered = try expectAutomationRoute(stores, automationId: automationId)
+    try expect(delivered.staleWarnedAt == nil, "a successful delivery clears the warning stamp through the save merge")
+
+    // 42h after the recovered run the route goes stale again and re-warns.
+    var warnings: [String] = []
+    let rewarned = try await warnStaleAutomationRoutesOnce(
+        stores: stores,
+        staleAfterMs: 36 * 60 * 60 * 1_000,
+        now: DateCodec.parse("2026-07-05T00:00:00.000Z")!
+    ) { _, text in
+        warnings.append(text)
+    }
+    try expect(rewarned == 1, "the alarm re-arms after a delivery and fires for the next episode")
+    try expect(warnings.first?.contains("since 1d ago") == true, "the re-warn measures from the recovered delivery")
+}
+
+/// Routes that never delivered measure staleness from createdAt; a recently
+/// created route stays quiet.
+func testNeverDeliveredRouteMeasuresStalenessFromCreatedAt() async throws {
+    let paths = automationDeliveryTestPaths()
+    try ensureRuntimeDirectories(paths)
+    let stores = RuntimeStores(paths: paths)
+    var old = automationChannelRoute(automationId: "old-never-delivered", name: "Old Never Delivered")
+    old.createdAt = "2026-05-12T00:00:00.000Z"
+    var fresh = automationChannelRoute(automationId: "fresh-never-delivered", name: "Fresh Never Delivered")
+    fresh.createdAt = "2026-05-13T23:00:00.000Z"
+    try stores.state.save(automationDeliveryState(routes: [old, fresh]))
+
+    var warnings: [(automationId: String, text: String)] = []
+    let warned = try await warnStaleAutomationRoutesOnce(
+        stores: stores,
+        staleAfterMs: 36 * 60 * 60 * 1_000,
+        now: DateCodec.parse("2026-05-14T00:00:00.000Z")!
+    ) { route, text in
+        warnings.append((route.automationId, text))
+    }
+    try expect(warned == 1, "only the route past the threshold warns")
+    try expect(warnings.first?.automationId == "old-never-delivered", "the never-delivered route measures from createdAt")
+    try expect(warnings.first?.text.contains("since 2d ago") == true, "the age is measured from creation")
+    let freshRoute = try expectAutomationRoute(stores, automationId: "fresh-never-delivered")
+    try expect(freshRoute.staleWarnedAt == nil, "a recently created route is not warned")
+}
+
+/// Through the bridge tick, the warning is sent once via the recording path,
+/// indexed under the route's thread with kind .automation, and not repeated
+/// on later ticks.
+func testTickSendsStaleWarningThroughRecordingPath() async throws {
+    let paths = automationDeliveryTestPaths()
+    try ensureRuntimeDirectories(paths)
+    let stores = RuntimeStores(paths: paths)
+    var config = defaultBridgeConfig(paths: paths, codexCommand: "/bin/echo")
+    config.allowedSender = "+15206099095"
+    try stores.config.save(config)
+    var route = automationChannelRoute(automationId: "morning-news-and-weather-digest", name: "Morning News and Weather Digest", recipient: "+15206099095")
+    route.lastDeliveredSessionId = "019e0000-0000-7000-8000-000000000001"
+    route.lastDeliveredAt = "2026-07-01T12:00:00.000Z"
+    route.threadKey = "morning-news-and-weather-digest"
+    var seeded = automationDeliveryState(routes: [route])
+    seeded.threads = []
+    seeded.upsertThread(BridgeThread(
+        key: "morning-news-and-weather-digest",
+        displayName: "morning-news-and-weather-digest",
+        recipient: "+15206099095",
+        service: "iMessage",
+        createdAt: "2026-06-01T00:00:00.000Z",
+        lastActivityAt: "2026-07-01T12:00:00.000Z",
+        pinned: true
+    ))
+    try stores.state.save(seeded)
+    let sink = AutomationChannelSequencedSink(guidPrefix: "warning-sent")
+    let fixedNow = DateCodec.parse("2026-07-03T12:00:00.000Z")!
+    let service = BridgeService(
+        paths: paths,
+        stores: stores,
+        makeSource: { _ in AutomationChannelStagedSource(stages: []) },
+        makeReplySink: { _ in sink },
+        makeCodex: { _ in AutomationChannelRecordingBackend(response: "unused", sessionIdToReturn: "sess-unused") },
+        now: { fixedNow }
+    )
+    try await service.initialize()
+    _ = try await service.tick()
+    _ = try await service.tick()
+
+    let replies = sink.snapshot()
+    try expect(
+        replies.map(\.text) == ["⚠️ 【Morning News and Weather Digest】 hasn't produced a run since 2d ago. Check /codex automations or the Codex app."],
+        "the tick sends exactly one staleness warning"
+    )
+    try expect(replies.first?.recipient == "+15206099095", "the warning goes to the route's recipient")
+    let state = try stores.state.load()
+    try expect(state.threadKey(forSentGuid: "warning-sent-1") == "morning-news-and-weather-digest", "the warning is anchored to the route's thread")
+    let ref = state.sentMessageIndex?.first { $0.guid == "warning-sent-1" }
+    try expect(ref?.messageKind == .automation, "the warning send is indexed with kind automation")
+    try expect(state.automationRoutes?.first?.staleWarnedAt == DateCodec.iso(fixedNow), "the tick stamps staleWarnedAt")
+}
+
+/// /status appends the automation summary when routes exist and /codex
+/// automations marks stale routes with a warning and plain-words age.
+func testStatusAndAutomationsSurfaceStaleRoutes() async throws {
+    let paths = automationDeliveryTestPaths()
+    try ensureRuntimeDirectories(paths)
+    let stores = RuntimeStores(paths: paths)
+    var config = defaultBridgeConfig(paths: paths, codexCommand: "/bin/echo")
+    config.allowedSender = "+15206099095"
+    try stores.config.save(config)
+    var stale = automationChannelRoute(automationId: "morning-news-and-weather-digest", name: "Morning News and Weather Digest", recipient: "+15206099095")
+    stale.lastDeliveredSessionId = "019e0000-0000-7000-8000-000000000001"
+    stale.lastDeliveredAt = "2026-07-01T12:00:00.000Z"
+    var fresh = automationChannelRoute(automationId: "evening-summary", name: "Evening Summary", recipient: "+15206099095")
+    fresh.lastDeliveredSessionId = "019e0000-0000-7000-8000-000000000002"
+    fresh.lastDeliveredAt = "2026-07-03T11:00:00.000Z"
+    try stores.state.save(automationDeliveryState(routes: [stale, fresh]))
+    let fixedNow = DateCodec.parse("2026-07-03T12:00:00.000Z")!
+    let service = BridgeService(
+        paths: paths,
+        stores: stores,
+        makeSource: { _ in AutomationChannelStagedSource(stages: []) },
+        makeReplySink: { _ in AutomationChannelSequencedSink(guidPrefix: "unused") },
+        makeCodex: { _ in AutomationChannelRecordingBackend(response: "unused", sessionIdToReturn: "sess-unused") },
+        now: { fixedNow }
+    )
+    try await service.initialize()
+
+    let status = service.runLocalCommand("/status")
+    try expect(status.contains("Automations: 2 routes (1 stale)"), "/status appends the automation route summary with the stale count")
+
+    let automations = service.runLocalCommand("/codex automations")
+    try expect(
+        automations.contains("- Morning News and Weather Digest (morning-news-and-weather-digest) -> +15206099095 via iMessage; last delivered: 2026-07-01T12:00:00.000Z ⚠️ stale — no run since 2d ago"),
+        "/codex automations marks the stale route with a warning and plain-words age"
+    )
+    try expect(
+        automations.contains("- Evening Summary (evening-summary) -> +15206099095 via iMessage; last delivered: 2026-07-03T11:00:00.000Z\n") ||
+            automations.hasSuffix("- Evening Summary (evening-summary) -> +15206099095 via iMessage; last delivered: 2026-07-03T11:00:00.000Z"),
+        "a fresh route keeps its unmarked line"
+    )
+    try expect(!automations.contains("Evening Summary (evening-summary) -> +15206099095 via iMessage; last delivered: 2026-07-03T11:00:00.000Z ⚠️"), "the fresh route is not marked stale")
+}
+
+/// The config knob validates like the other interval fields and defaults to
+/// 36 hours.
+func testAutomationStaleAfterMsConfigValidation() throws {
+    let paths = automationDeliveryTestPaths()
+    var config = defaultBridgeConfig(paths: paths, codexCommand: "/bin/echo")
+    try validateConfig(config)
+    try expect(config.effectiveAutomationStaleAfterMs == 36 * 60 * 60 * 1_000, "the effective staleness threshold defaults to 36 hours")
+
+    config.automationStaleAfterMs = 5 * 60 * 1_000
+    try validateConfig(config)
+    try expect(config.effectiveAutomationStaleAfterMs == 5 * 60 * 1_000, "an explicit threshold overrides the default")
+
+    for invalid in [0, -1] {
+        config.automationStaleAfterMs = invalid
+        var rejected = false
+        do {
+            try validateConfig(config)
+        } catch {
+            rejected = true
+        }
+        try expect(rejected, "automationStaleAfterMs \(invalid) is rejected as non-positive")
     }
 }

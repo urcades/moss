@@ -35,6 +35,10 @@ extension BridgeState {
         automationRoutes?[index].lastSeenSessionId = sessionId
         automationRoutes?[index].lastDeliveredSessionId = sessionId
         automationRoutes?[index].lastDeliveredAt = deliveredAt
+        // A successful delivery ends the staleness episode and re-arms the
+        // alarm; the concurrent-save merge keeps this clear because the
+        // delivery stamp is at or after any prior warning stamp.
+        automationRoutes?[index].staleWarnedAt = nil
     }
 
     /// Ensures the pinned registry thread that anchors an automation route's

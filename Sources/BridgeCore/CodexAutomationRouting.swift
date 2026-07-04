@@ -228,6 +228,54 @@ public func automationHeartbeatTargetThreadId(automationsDir: URL, automationId:
     return target
 }
 
+/// A route is stale when its last delivered run — or, never delivered, its
+/// creation — is older than the threshold. An unparseable basis stamp fails
+/// open (not stale), matching the thread-expiry convention.
+public func codexAutomationRouteIsStale(_ route: CodexAutomationRoute, staleAfterMs: Int, now: Date) -> Bool {
+    guard let basis = DateCodec.parse(route.lastDeliveredAt ?? route.createdAt) else { return false }
+    return now.timeIntervalSince(basis) * 1_000 > Double(staleAfterMs)
+}
+
+public func staleAutomationWarningText(route: CodexAutomationRoute, now: Date) -> String {
+    let age = plainWordsRelativeAge(of: route.lastDeliveredAt ?? route.createdAt, now: now)
+    return "⚠️ 【\(route.name)】 hasn't produced a run since \(age). Check /codex automations or the Codex app."
+}
+
+/// Sends at most ONE staleness warning per route per episode: the
+/// `staleWarnedAt` stamp is persisted **before** the send (the same
+/// at-most-once bias as delivery — a crash or sink failure after the stamp
+/// loses the warning for this episode rather than risking repeats, because
+/// the forward-biased merge would resurrect a rolled-back stamp anyway).
+/// A successful delivery clears the stamp and re-arms the alarm.
+@discardableResult
+public func warnStaleAutomationRoutesOnce(
+    stores: RuntimeStores,
+    staleAfterMs: Int,
+    now: Date = Date(),
+    applyStateMutation: BridgeStateMutationApplier? = nil,
+    sendWarning: (_ route: CodexAutomationRoute, _ text: String) async throws -> Void
+) async throws -> Int {
+    let applyMutation: BridgeStateMutationApplier = applyStateMutation ?? { mutation in
+        try stores.state.update { state in mutation(&state) }
+    }
+    let routes = try stores.state.load().automationRoutes ?? []
+    var warnedCount = 0
+    for route in routes where route.staleWarnedAt == nil && codexAutomationRouteIsStale(route, staleAfterMs: staleAfterMs, now: now) {
+        let stamp = DateCodec.iso(now)
+        let persisted = try applyMutation { state in
+            guard let index = state.automationRoutes?.firstIndex(where: { $0.automationId == route.automationId }) else { return }
+            guard state.automationRoutes?[index].staleWarnedAt == nil else { return }
+            state.automationRoutes?[index].staleWarnedAt = stamp
+        }
+        // If the stamp did not persist visibly (a concurrent save already
+        // warned or a delivery landed), skip rather than double-warning.
+        guard persisted.automationRoutes?.first(where: { $0.automationId == route.automationId })?.staleWarnedAt == stamp else { continue }
+        try await sendWarning(route, staleAutomationWarningText(route: route, now: now))
+        warnedCount += 1
+    }
+    return warnedCount
+}
+
 /// Restores a route's delivery watermark after a failed send so the run is
 /// retried on a later poll. Best effort: if the rollback save itself fails,
 /// the watermark stays advanced, which degrades to the documented crash case

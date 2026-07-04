@@ -23,6 +23,9 @@ public enum BridgeConstants {
     public static let defaultCodexSandboxPolicy = "danger-full-access"
     public static let defaultCodexApprovalPolicy = "never"
     public static let defaultPollIdleMaxIntervalMs = 10_000
+    /// 36 hours: one missed daily run plus slack before the bridge raises
+    /// the automation staleness alarm.
+    public static let defaultAutomationStaleAfterMs = 36 * 60 * 60 * 1_000
     public static let defaultMaxConcurrentThreads = 3
     public static let defaultMaxThreads = 12
     public static let allowedCodexSandboxPolicies: Set<String> = ["danger-full-access", "workspace-write", "read-only"]
@@ -84,6 +87,10 @@ public struct BridgeConfig: Codable, Equatable, Sendable {
     public var activeJobAckText: String?
     public var pollIdleBackoffEnabled: Bool?
     public var pollIdleMaxIntervalMs: Int?
+    /// How long an automation route may go without a delivered run (or,
+    /// never delivered, since its creation) before the bridge sends one
+    /// staleness warning. Nil uses the 36h default.
+    public var automationStaleAfterMs: Int?
     public var permissionBroker: PermissionBrokerConfig?
 }
 
@@ -474,6 +481,10 @@ public struct CodexAutomationRoute: Codable, Equatable, Sendable {
     /// deliveries. Persisted on first delivery so the route never re-slugs
     /// even if other threads later claim similar display names.
     public var threadKey: String?
+    /// Stamped when the staleness alarm warned for the current episode;
+    /// cleared by a successful delivery, which re-arms the alarm. Warnings
+    /// fire only while this is nil.
+    public var staleWarnedAt: String?
 
     public init(
         automationId: String,
@@ -486,7 +497,8 @@ public struct CodexAutomationRoute: Codable, Equatable, Sendable {
         lastSeenSessionId: String? = nil,
         lastDeliveredSessionId: String? = nil,
         lastDeliveredAt: String? = nil,
-        threadKey: String? = nil
+        threadKey: String? = nil,
+        staleWarnedAt: String? = nil
     ) {
         self.automationId = automationId
         self.name = name
@@ -499,6 +511,7 @@ public struct CodexAutomationRoute: Codable, Equatable, Sendable {
         self.lastDeliveredSessionId = lastDeliveredSessionId
         self.lastDeliveredAt = lastDeliveredAt
         self.threadKey = threadKey
+        self.staleWarnedAt = staleWarnedAt
     }
 }
 

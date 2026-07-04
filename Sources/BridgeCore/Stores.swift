@@ -145,6 +145,7 @@ public func validateConfig(_ config: BridgeConfig) throws {
         ("sessionTtlMs", config.sessionTtlMs),
         ("longTaskProgressIntervalMs", config.effectiveLongTaskProgressIntervalMs),
         ("longTaskMilestoneMinIntervalMs", config.effectiveLongTaskMilestoneMinIntervalMs),
+        ("automationStaleAfterMs", config.effectiveAutomationStaleAfterMs),
         ("permissionBroker.scanIntervalMs", config.effectivePermissionBroker.scanIntervalMs),
         ("permissionBroker.recoveryTimeoutMs", config.effectivePermissionBroker.recoveryTimeoutMs),
         ("permissionBroker.maxRecoveryAttempts", config.effectivePermissionBroker.maxRecoveryAttempts),
@@ -195,6 +196,7 @@ public extension BridgeConfig {
     var effectiveOutgoingAttachmentExtensions: [String] { outgoingAttachmentExtensions ?? defaultOutgoingAttachmentExtensions() }
     var effectivePollIdleBackoffEnabled: Bool { pollIdleBackoffEnabled ?? true }
     var effectivePollIdleMaxIntervalMs: Int { pollIdleMaxIntervalMs ?? BridgeConstants.defaultPollIdleMaxIntervalMs }
+    var effectiveAutomationStaleAfterMs: Int { automationStaleAfterMs ?? BridgeConstants.defaultAutomationStaleAfterMs }
 
     mutating func syncTrustedSenders(_ senders: [String]) {
         let normalized = normalizedTrustedSenderList(senders)
@@ -457,6 +459,15 @@ private func mergeAutomationRoute(incoming: CodexAutomationRoute, existing: Code
     let lastDeliveredSessionId = incomingDeliveryIsLatest
         ? (incoming.lastDeliveredSessionId ?? existing.lastDeliveredSessionId)
         : (existing.lastDeliveredSessionId ?? incoming.lastDeliveredSessionId)
+    let lastDeliveredAt = latestNonNilTimestamp(incoming.lastDeliveredAt, existing.lastDeliveredAt)
+    // Latest warning stamp wins, EXCEPT that a delivery at or after the
+    // warning clears it (delivery re-arms the alarm and must win even
+    // against a save that still carries the old stamp). A warning newer
+    // than the last delivery is a fresh episode and sticks.
+    var staleWarnedAt = latestNonNilTimestamp(incoming.staleWarnedAt, existing.staleWarnedAt)
+    if let warnedAt = staleWarnedAt, let deliveredAt = lastDeliveredAt, deliveredAt >= warnedAt {
+        staleWarnedAt = nil
+    }
     return CodexAutomationRoute(
         automationId: incoming.automationId,
         name: incoming.name,
@@ -467,10 +478,11 @@ private func mergeAutomationRoute(incoming: CodexAutomationRoute, existing: Code
         createdAt: min(incoming.createdAt, existing.createdAt),
         lastSeenSessionId: lastSeenSessionId,
         lastDeliveredSessionId: lastDeliveredSessionId,
-        lastDeliveredAt: latestNonNilTimestamp(incoming.lastDeliveredAt, existing.lastDeliveredAt),
+        lastDeliveredAt: lastDeliveredAt,
         // Stable once chosen: newest-wins/backfill so a save that predates
         // the first delivery can never erase the persisted thread key.
-        threadKey: incoming.threadKey ?? existing.threadKey
+        threadKey: incoming.threadKey ?? existing.threadKey,
+        staleWarnedAt: staleWarnedAt
     )
 }
 

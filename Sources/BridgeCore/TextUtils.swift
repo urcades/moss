@@ -258,3 +258,17 @@ public func recordLiveSmokeResult(stores: RuntimeStores, name: String, marker: S
     state.liveSmokeResults = updatedLiveSmokeResults(state.liveSmokeResults ?? [], with: result)
     try stores.state.save(state)
 }
+
+/// Plain-words age of an ISO stamp against an injected clock ("just now",
+/// "3m ago", "2h ago", "5d ago") — deterministic in tests because the
+/// caller supplies now. An unparseable stamp falls back to the raw string.
+public func plainWordsRelativeAge(of stamp: String, now: Date) -> String {
+    guard let date = DateCodec.parse(stamp) else { return stamp }
+    let seconds = max(0, now.timeIntervalSince(date))
+    if seconds < 60 { return "just now" }
+    let minutes = Int(seconds / 60)
+    if minutes < 60 { return "\(minutes)m ago" }
+    let hours = minutes / 60
+    if hours < 24 { return "\(hours)h ago" }
+    return "\(hours / 24)d ago"
+}
