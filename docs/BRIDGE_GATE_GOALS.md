@@ -233,6 +233,23 @@ Success means one chat can hold several named Codex threads at once: batches rou
   - Phase 1 landed on `feature/aggregator-dispatcher`: `BridgeState.threads` registry with legacy mirrors and migration, per-destination pending batches, inline-reply anchoring via `sentMessageIndex`, concurrent per-thread jobs capped by `codex.maxConcurrentThreads`, 【thread】-tagged replies while more than one thread is live, per-thread `/cancel`/`/reset`, keyed recoverable batches, `/threads`, and the `multithread`/`reply-anchor` smokes with deterministic coverage.
   - Live trusted-number evidence for `/codex smoke multithread`, `/codex smoke reply-anchor`, `/threads`, concurrent tagged threads, an inline-reply continuation, and Doctor/status thread-count agreement is still pending (pre-merge gate).
 
+## Goal 8: Tapback Steering And Question Relay (Phase 2)
+
+Success means tapbacks anchored to bridge-sent messages act with the v1 vocabulary (👍/👎 answer a pending Codex question yes/no, 👎 cancels a running thread's job or queues a rethink on an idle one, ❓ returns that thread's plain-words status), Codex's interactive-callback questions are tagged/indexed and answerable precisely, and anchored texts queued at a running thread get exactly one immediate ack per batch open.
+
+- Deterministic gates:
+  - `swift run BridgeCoreTests` includes the steering suite (tagged/indexed callback question, timeout, and detached-recovery sends with running → waitingForUser → running thread status transitions; 👍/👎 tapback yes/no answers through the real callback path; dislike-cancels-running; dislike-queues-rethink-on-idle; ❓ status replies; unresolvable-target, closed-thread, unlisted-kind, and 3000-band-removal no-ops; once-per-batch-open steering acks at running threads with no ack at idle threads and no double-ack for multi-message batches).
+  - `/codex smoke tapback` sends an indexed probe on behalf of a fresh thread, synthesizes the ❓ tapback Messages would deliver for the probe guid, runs it through the real `handleTapback` router, and self-verifies the status reply shape, reporting `SMOKE tapback OK <threadKey>`; deterministic coverage includes the missing-delivery-guid failure path and probe-thread cleanup on success and failure paths.
+- Live gates:
+  - `/codex smoke tapback` from the trusted number replies `SMOKE tapback OK <threadKey>`.
+  - 👍 on a pending Codex question in the trusted chat answers it "yes" and the original turn completes (👎 answers "no").
+  - ❓ on a bridge-sent message in the trusted chat returns that thread's plain-words status without starting a Codex job.
+  - 👎 on a running thread's message cancels its job; an anchored text at a running thread gets the one-line queued ack and the batch runs after the job finishes.
+- Current status:
+  - Phase 2 landed on `fix/followups`: info-level logging plus tagged/indexed interactive-callback question/timeout/recovery/confirmation sends with waitingForUser status tracking, the tapback vocabulary v1 router replacing the Phase 1 skip, steering acks for texts queued at running threads, and `/codex smoke tapback`, all with deterministic coverage.
+  - Mid-turn input injection into a live Codex turn is explicitly descoped for Phase 2 (no steering RPC in the bridge's app-server client); steering is tapback actions plus queued follow-up turns with an immediate ack.
+  - Live trusted-number evidence for `/codex smoke tapback`, 👍-answers-question, ❓-status, 👎-cancel, and the queued-ack flow is still pending (pre-merge gate).
+
 ## Required Green Gate Set
 
 Before this workstream is complete, the installed helper must satisfy:
@@ -255,6 +272,7 @@ Before this workstream is complete, the installed helper must satisfy:
 - `/codex status` from the trusted Messages chat
 - `/codex smoke multithread` from the trusted Messages chat
 - `/codex smoke reply-anchor` from the trusted Messages chat
+- `/codex smoke tapback` from the trusted Messages chat
 - Doctor/status thread counts agree with `state.json`
 - A live inbound-image follow-up edit probe
 - A live automation creation/list/delivery probe

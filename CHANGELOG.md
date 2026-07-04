@@ -1,5 +1,31 @@
 # Changelog
 
+## v0.5.0
+
+- Gave tapbacks their v1 vocabulary, anchored through the sent-message
+  index: 👍/👎 on a pending Codex question answer it yes/no through the real
+  callback path, 👎 on a reply/progress message cancels that thread's
+  running job or queues a rethink follow-up on an idle one, and ❓ on any
+  bridge-sent message replies immediately with that thread's plain-words
+  status. Removals (3000-band), unlisted kinds, unresolvable targets, and
+  closed threads are info-logged no-ops.
+- Tagged and indexed the interactive-callback question, timeout, recovery,
+  and confirmation sends (kinds question/progress/reply) and tracked the
+  owning thread through running → waitingForUser → running as callbacks are
+  claimed and answered; added `logBridgeServiceInfo` beside the existing
+  warning logger.
+- Acknowledged steering texts queued at running threads with exactly one
+  tagged `(queued — applies when the current step finishes)` note per batch
+  open — no ack for idle threads, no double-ack for multi-message batches —
+  while the queued batch still runs after the current job finishes.
+- Added `/codex smoke tapback`, a self-verifying ❓-status probe through the
+  real tapback handler with probe-thread cleanup on all paths (including
+  thrown errors), plus whitelist, usage, `/help`, and gate checklist
+  entries and the new deterministic steering suite.
+- Documented the Phase 2 descope: no mid-turn input injection into a live
+  Codex turn; steering is tapback actions plus queued follow-up turns with
+  an immediate ack.
+
 ## v0.4.0
 
 - Added a per-chat thread registry (`BridgeState.threads`) with concurrent

@@ -1071,7 +1071,7 @@ public final class BridgeService: @unchecked Sendable {
         case "/codex trusted-gates runbook":
             return trustedGateRunbookText()
         default:
-            return "Use /codex status, /codex status verbose, /codex open, /codex history, /codex automations, /codex gates, /codex gates verbose, /codex trusted-gates, /codex trusted-gates runbook, /codex retry-last-send, or /codex smoke text|attachment|automation|callback|bridge-attach|generated-image|edit-image-check|app-server-callback|mcp-elicitation-callback|app-server|inbound-image-check|outbound-image-check|chrome|browser|computer-use|multithread|reply-anchor."
+            return "Use /codex status, /codex status verbose, /codex open, /codex history, /codex automations, /codex gates, /codex gates verbose, /codex trusted-gates, /codex trusted-gates runbook, /codex retry-last-send, or /codex smoke text|attachment|automation|callback|bridge-attach|generated-image|edit-image-check|app-server-callback|mcp-elicitation-callback|app-server|inbound-image-check|outbound-image-check|chrome|browser|computer-use|multithread|reply-anchor|tapback."
         }
     }
 
@@ -1441,6 +1441,7 @@ public final class BridgeService: @unchecked Sendable {
             /codex smoke edit-image-check - ask Codex to edit the latest chat image and BRIDGE_ATTACH the result
             /codex smoke multithread - run two tagged probe threads through the registry pipeline
             /codex smoke reply-anchor - verify inline-reply anchoring resolves to the probe thread
+            /codex smoke tapback - verify a ❓ tapback on a probe message returns that thread's status
             /codex smoke automation - create an inactive marked automation and route
             /codex smoke callback - create a pending callback and verify the next reply is routed to it
             /codex smoke app-server-callback - start a real app-server requestUserInput callback turn and reply to finish it
@@ -2528,7 +2529,8 @@ private let supportedBridgeCodexSmokeSubcommands: Set<String> = [
     "browser",
     "computer-use",
     "multithread",
-    "reply-anchor"
+    "reply-anchor",
+    "tapback"
 ]
 
 private func failureText(_ error: CodexBackendFailure) -> String {

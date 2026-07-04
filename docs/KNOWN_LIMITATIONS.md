@@ -7,8 +7,18 @@
   bridge-sent message continues that thread, and anything else starts a new
   thread. The natural-language dispatcher that routes plain prompts to
   existing threads by content arrives in Phase 3.
-- Tapbacks (❤️/👍 and friends) are read from Messages but ignored;
-  tapback-driven approvals and steering arrive in Phase 2.
+- Tapbacks act with a v1 vocabulary, and only on bridge-sent messages still
+  in the sent-message index: 👍/👎 on a pending Codex question answers it
+  yes/no, 👎 on a reply/progress message cancels that thread's running job
+  (or queues a rethink follow-up when the thread is idle and live), and ❓ on
+  any bridge message returns that thread's plain-words status. Everything
+  else — ❤️/😂/‼️, tapback removals (3000-band), and tapbacks on non-bridge
+  or aged-out messages — is an info-logged no-op.
+- Steering a running thread never injects into the live Codex turn
+  (Phase 2 descope: the bridge has no mid-turn steering RPC). An anchored
+  text at a running thread queues as that thread's next turn and is
+  acknowledged once per batch with
+  `(queued — applies when the current step finishes)`.
 - Replies carry a 【thread】 name tag only while more than one thread is
   live; with a single thread, replies look exactly like the pre-thread
   bridge.

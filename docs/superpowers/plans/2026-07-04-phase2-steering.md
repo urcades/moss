@@ -10,6 +10,8 @@
 
 **Conventions:** identical to the Phase 1 plan (custom test runner, ISO timestamps, injected now(), mutateStateAndSave-only thread mutations, explicit git adds). New tests go in Sources/BridgeCoreTests/TestsSteering.swift with aggregator `runSteeringTests()` registered once in BridgeCoreFocusedTests.main().
 
+**Descope (Phase 2, shipped in v0.5.0):** mid-turn input injection into a live Codex turn is NOT part of Phase 2 — the bridge's app-server client has no steering RPC, so nothing is injected into a running turn. Steering is expressed entirely as tapback-driven actions (👍/👎 answer a pending question, 👎 cancels a running thread or queues a rethink on an idle one, ❓ returns thread status) plus queued follow-up turns: an anchored text at a RUNNING thread appends to that thread's next batch and is acknowledged exactly once per batch open with `(queued — applies when the current step finishes)`.
+
 ---
 
 ### Task 1: Info-level logging + tag/index the callback and recovery sends

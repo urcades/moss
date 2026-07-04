@@ -5,6 +5,8 @@ func runSmokeVariantTests() async throws {
     try await testCodexSmokeMultithreadRunsTwoTaggedThreads()
     try await testCodexSmokeReplyAnchorSelfVerifies()
     try await testCodexSmokeReplyAnchorFailsWithoutDeliveryGuid()
+    try await testCodexSmokeTapbackSelfVerifies()
+    try await testCodexSmokeTapbackFailsWithoutDeliveryGuid()
 }
 
 // The tests drive `runCodexSmokeCommandForTesting`, which enters
@@ -132,6 +134,83 @@ func testCodexSmokeReplyAnchorFailsWithoutDeliveryGuid() async throws {
     try expect(final.thread(forKey: "reply-anchor-probe")?.closedAt != nil, "the probe thread is closed even when the smoke fails")
     let smokeResult = final.liveSmokeResults?.first { $0.name == "messages-reply-anchor" }
     try expect(smokeResult?.status == "failed", "reply-anchor smoke records a failed live smoke result, got \(smokeResult?.status ?? "none")")
+}
+
+func testCodexSmokeTapbackSelfVerifies() async throws {
+    let paths = testPaths()
+    try ensureRuntimeDirectories(paths)
+    let stores = RuntimeStores(paths: paths)
+    var config = defaultBridgeConfig(paths: paths)
+    config.allowedSender = "+15206099095"
+    try stores.config.save(config)
+    let sink = SmokeVariantCapturingReplySink(guidPrefix: "probe-guid")
+    let fixedNow = DateCodec.parse("2026-07-03T12:00:00.000Z")!
+    let service = BridgeService(
+        paths: paths,
+        stores: stores,
+        makeSource: { _ in SmokeVariantEmptyMessageSource() },
+        makeReplySink: { _ in sink },
+        makeCodex: { _ in SmokeVariantUnusedCodexBackend() },
+        now: { fixedNow }
+    )
+    try await service.initialize()
+    try await service.runCodexSmokeCommandForTesting(
+        "/codex smoke tapback",
+        message: smokeVariantCommandMessage(guid: "smoke-tapback-1", text: "/codex smoke tapback")
+    )
+
+    let replies = sink.repliesSnapshot()
+    try expect(replies.count == 3, "tapback smoke sends the probe text, the ❓ status reply, plus one summary, got \(replies.count)")
+    try expect(replies.first?.contains("CODEX_BRIDGE_SMOKE_TAPBACK_") == true, "probe text carries the smoke marker")
+    let statusReply = replies.dropFirst().first ?? ""
+    try expect(statusReply.hasPrefix("【tapback-probe】 is idle."), "the simulated ❓ tapback replies with the probe thread's plain-words status")
+    try expect(statusReply.contains("Last activity: "), "the status reply includes the last activity timestamp")
+    let summary = replies.last ?? ""
+    try expect(summary.contains("SMOKE tapback OK tapback-probe"), "summary reports the probe thread key in the mandated OK shape")
+    try expect(summary.contains("Smoke tapback passed: CODEX_BRIDGE_SMOKE_TAPBACK_"), "summary carries the sibling-style pass line with the marker")
+    try expect(summary.contains("probe-guid-1"), "summary names the probe guid the tapback anchored to")
+
+    let final = try stores.state.load()
+    try expect(final.threadKey(forSentGuid: "probe-guid-1") == "tapback-probe", "the probe delivery guid is indexed to the probe thread")
+    let statusRef = final.sentMessageIndex?.last { $0.guid == "probe-guid-2" }
+    try expect(statusRef?.threadKey == "tapback-probe", "the ❓ status reply is indexed under the probe thread")
+    try expect(statusRef?.messageKind == .progress, "the ❓ status reply is indexed with kind progress")
+    try expect(final.thread(forKey: "tapback-probe")?.closedAt != nil, "the probe thread is closed after the smoke")
+    let smokeResult = final.liveSmokeResults?.first { $0.name == "messages-tapback" }
+    try expect(smokeResult?.status == "passed", "tapback smoke records a passed live smoke result, got \(smokeResult?.status ?? "none")")
+}
+
+func testCodexSmokeTapbackFailsWithoutDeliveryGuid() async throws {
+    let paths = testPaths()
+    try ensureRuntimeDirectories(paths)
+    let stores = RuntimeStores(paths: paths)
+    var config = defaultBridgeConfig(paths: paths)
+    config.allowedSender = "+15206099095"
+    try stores.config.save(config)
+    let sink = SmokeVariantCapturingReplySink(guidPrefix: nil)
+    let fixedNow = DateCodec.parse("2026-07-03T12:00:00.000Z")!
+    let service = BridgeService(
+        paths: paths,
+        stores: stores,
+        makeSource: { _ in SmokeVariantEmptyMessageSource() },
+        makeReplySink: { _ in sink },
+        makeCodex: { _ in SmokeVariantUnusedCodexBackend() },
+        now: { fixedNow }
+    )
+    try await service.initialize()
+    try await service.runCodexSmokeCommandForTesting(
+        "/codex smoke tapback",
+        message: smokeVariantCommandMessage(guid: "smoke-tapback-noguid", text: "/codex smoke tapback")
+    )
+
+    let replies = sink.repliesSnapshot()
+    let summary = replies.last ?? ""
+    try expect(summary.contains("SMOKE tapback FAILED"), "guid-less delivery evidence fails the smoke visibly")
+    try expect(summary.contains("no delivery guid"), "failure detail explains the missing tapback target")
+    let final = try stores.state.load()
+    try expect(final.thread(forKey: "tapback-probe")?.closedAt != nil, "the probe thread is closed even when the smoke fails")
+    let smokeResult = final.liveSmokeResults?.first { $0.name == "messages-tapback" }
+    try expect(smokeResult?.status == "failed", "tapback smoke records a failed live smoke result, got \(smokeResult?.status ?? "none")")
 }
 
 // MARK: - Fakes (private clones of the aggregator-suite fakes, which are file-private there)

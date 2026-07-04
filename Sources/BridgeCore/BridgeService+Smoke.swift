@@ -39,8 +39,10 @@ extension BridgeService {
             summary = await runMultithreadSmokeCommand(marker: marker, message: message, config: config)
         case "reply-anchor":
             summary = await runReplyAnchorSmokeCommand(marker: marker, message: message, config: config, sink: sink)
+        case "tapback":
+            summary = await runTapbackSmokeCommand(marker: marker, message: message, config: config, sink: sink)
         default:
-            summary = "Use /codex smoke text, attachment, bridge-attach, generated-image, edit-image-check, automation, callback, app-server-callback, mcp-elicitation-callback, app-server, inbound-image-check, outbound-image-check, chrome, browser, computer-use, multithread, or reply-anchor."
+            summary = "Use /codex smoke text, attachment, bridge-attach, generated-image, edit-image-check, automation, callback, app-server-callback, mcp-elicitation-callback, app-server, inbound-image-check, outbound-image-check, chrome, browser, computer-use, multithread, reply-anchor, or tapback."
         }
         recordMessagesSmokeResult(name: subcommand, marker: marker, summary: summary)
         _ = try await sink.sendReply(recipient: message.handleId, service: message.service, text: summary)
@@ -521,6 +523,119 @@ extension BridgeService {
         SMOKE reply-anchor OK \(key)
         Smoke reply-anchor passed: \(marker)
         Probe guid \(ref.guid) anchors inline replies back to 【\(key)】 (self-verified via the sent-message index; the probe thread is now closed).
+        Evidence: \(lastOutboundSendStatusText())
+        """
+    }
+
+    private func runTapbackSmokeCommand(marker: String, message: MessageItem, config: BridgeConfig, sink: ReplySink) async -> String {
+        do {
+            return try await startTapbackSmoke(marker: marker, message: message, config: config, sink: sink)
+        } catch {
+            return """
+            SMOKE tapback FAILED
+            Smoke tapback failed: \(marker)
+            Error: \(error)
+            Evidence: \(lastOutboundSendStatusText())
+            """
+        }
+    }
+
+    /// Self-verifying Phase 2 variant: sends a probe text on behalf of a
+    /// fresh thread through the real recording path (indexed kind .reply in
+    /// `sentMessageIndex`), synthesizes the ❓ tapback Messages would deliver
+    /// for that probe guid, runs it through the real `handleTapback` router,
+    /// and asserts the bridge-side status reply shape (【name】 + idle state +
+    /// last activity, indexed kind .progress). The probe thread is closed on
+    /// every path — including thrown errors — so the smoke leaves
+    /// single-thread reply behavior unchanged.
+    private func startTapbackSmoke(marker: String, message: MessageItem, config: BridgeConfig, sink: ReplySink) async throws -> String {
+        let startedAt = now()
+        let ttlMs = config.codex.effectiveThreadTtlMs(sessionTtlMs: config.sessionTtlMs)
+        let key = try mutateStateAndSave { state -> String in
+            let key = threadKeySlug(from: "tapback probe", existingKeys: (state.threads ?? []).map(\.key))
+            state.upsertThread(BridgeThread(
+                key: key,
+                displayName: key,
+                recipient: message.handleId,
+                service: message.service,
+                cwd: config.codex.cwd,
+                createdAt: DateCodec.iso(startedAt),
+                lastActivityAt: DateCodec.iso(startedAt),
+                expiresAt: DateCodec.iso(startedAt.addingTimeInterval(Double(ttlMs) / 1000))
+            ))
+            return key
+        }
+        func closeProbeThread() {
+            try? mutateStateAndSave { state in
+                state.closeThread(key: key, now: now())
+            }
+        }
+        do {
+            try await sendReplyRecording(sink, recipient: message.handleId, service: message.service, text: "\(marker) tapback probe.", threadKey: key, kind: .reply)
+        } catch {
+            closeProbeThread()
+            throw error
+        }
+        let recorded: BridgeState
+        do {
+            recorded = try stores.state.load()
+        } catch {
+            closeProbeThread()
+            throw error
+        }
+        guard let ref = recorded.sentMessageIndex?.last(where: { $0.threadKey == key }) else {
+            closeProbeThread()
+            return """
+            SMOKE tapback FAILED
+            Smoke tapback failed: \(marker)
+            Error: the probe send captured no delivery guid, so no tapback target landed in the sent-message index.
+            Evidence: \(lastOutboundSendStatusText())
+            """
+        }
+        // Synthesize exactly what Messages delivers for a ❓ tapback on the
+        // probe row and run it through the real router.
+        var tapback = MessageItem(
+            rowId: message.rowId,
+            guid: "\(message.guid)-tapback-simulated",
+            text: "",
+            handleId: message.handleId,
+            service: message.service,
+            receivedAt: message.receivedAt,
+            attachments: []
+        )
+        tapback.associatedMessageGuid = "p:0/\(ref.guid)"
+        tapback.associatedMessageType = TapbackKind.questioned.rawValue
+        await handleTapback(tapback)
+        let afterTapback: BridgeState
+        do {
+            afterTapback = try stores.state.load()
+        } catch {
+            closeProbeThread()
+            throw error
+        }
+        let statusRef = afterTapback.sentMessageIndex?.last { $0.threadKey == key && $0.guid != ref.guid }
+        let statusBody = afterTapback.lastOutboundSend?.body ?? ""
+        closeProbeThread()
+        guard let statusRef, statusRef.messageKind == .progress else {
+            return """
+            SMOKE tapback FAILED
+            Smoke tapback failed: \(marker)
+            Error: the simulated ❓ tapback on probe guid \(ref.guid) produced no indexed kind-progress status reply for 【\(key)】.
+            Evidence: \(lastOutboundSendStatusText())
+            """
+        }
+        guard statusBody.hasPrefix("【\(key)】 is idle."), statusBody.contains("Last activity: ") else {
+            return """
+            SMOKE tapback FAILED
+            Smoke tapback failed: \(marker)
+            Error: the status reply for 【\(key)】 did not have the expected idle-thread shape. Observed: \(statusBody)
+            Evidence: \(lastOutboundSendStatusText())
+            """
+        }
+        return """
+        SMOKE tapback OK \(key)
+        Smoke tapback passed: \(marker)
+        Probe guid \(ref.guid) took a simulated ❓ tapback through the real handler, and the bridge replied with 【\(key)】 status (indexed kind progress; the probe thread is now closed).
         Evidence: \(lastOutboundSendStatusText())
         """
     }
