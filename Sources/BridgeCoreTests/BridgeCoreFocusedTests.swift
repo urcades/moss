@@ -164,6 +164,7 @@ struct BridgeCoreFocusedTests {
         try runThreadRegistryTests()
         try await runAggregatorServiceTests()
         try await runSmokeVariantTests()
+        try await runSteeringTests()
         print("BridgeCoreTests passed.")
     }
 

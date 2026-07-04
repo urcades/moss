@@ -225,7 +225,15 @@ public final class BridgeService: @unchecked Sendable {
     }
 
     private func logBridgeServiceWarning(_ message: String) {
-        let line = "\(DateCodec.iso(now())) WARNING \(message)\n"
+        logBridgeService(level: "WARNING", message)
+    }
+
+    private func logBridgeServiceInfo(_ message: String) {
+        logBridgeService(level: "INFO", message)
+    }
+
+    private func logBridgeService(level: String, _ message: String) {
+        let line = "\(DateCodec.iso(now())) \(level) \(message)\n"
         let url = paths.logsDir.appendingPathComponent("swift-helper.log")
         guard let data = line.data(using: .utf8) else { return }
         if FileManager.default.fileExists(atPath: url.path), let handle = try? FileHandle(forWritingTo: url) {
@@ -377,12 +385,17 @@ public final class BridgeService: @unchecked Sendable {
         guard let callback = stateBox.mutate({ state in
             state.markPendingInteractiveCallbackAnswered(message: message, answeredAt: DateCodec.iso(now()))
         }) else { return }
+        var owningKey: String?
         if let jobId = callback.jobId {
+            owningKey = owningThreadKey(forJobId: jobId)
             updateActiveJob(jobId: jobId) { job in
                 job.setStatus(.waitingForUser)
                 job.lastObservedSummary = "Captured a Messages reply for pending app-server callback \(callback.callbackId)."
                 job.lastEventAt = DateCodec.iso(now())
             }
+            // The captured answer unblocks the turn, so the thread resumes
+            // running while the job finishes the callback round-trip.
+            setThreadStatus(.running, threadKey: owningKey)
         }
         try saveStateSnapshot()
         let config = try stores.config.load()
@@ -408,7 +421,9 @@ public final class BridgeService: @unchecked Sendable {
             makeReplySink(config),
             recipient: message.handleId,
             service: message.service,
-            text: "Got it. I captured that reply for the pending Codex prompt."
+            text: taggedTextIfThreadKnown("Got it. I captured that reply for the pending Codex prompt.", threadKey: owningKey),
+            threadKey: owningKey,
+            kind: .reply
         )
     }
 
@@ -418,6 +433,7 @@ public final class BridgeService: @unchecked Sendable {
         }) else {
             return
         }
+        let owningKey = callback.jobId.flatMap { owningThreadKey(forJobId: $0) }
         if let jobId = callback.jobId {
             updateActiveJob(jobId: jobId) { job in
                 job.setStatus(.failed)
@@ -430,7 +446,9 @@ public final class BridgeService: @unchecked Sendable {
             makeReplySink(config),
             recipient: callback.recipient,
             service: callback.service,
-            text: "The pending Codex prompt timed out waiting for your reply."
+            text: taggedTextIfThreadKnown("The pending Codex prompt timed out waiting for your reply.", threadKey: owningKey),
+            threadKey: owningKey,
+            kind: .question
         )
         try mutateStateAndSave { state in
             state.clearPendingInteractiveCallback()
@@ -482,28 +500,43 @@ public final class BridgeService: @unchecked Sendable {
             logBridgeServiceWarning("Declined interactive callback \(method) for job \(jobId): \(interactiveCallbackBusyDeclineReason)")
             return interactiveCallbackBusyResponse()
         }
+        let owningKey = owningThreadKey(forJobId: jobId)
         updateActiveJob(jobId: jobId) { job in
             job.setStatus(.waitingForUser)
             job.lastObservedSummary = "Codex is waiting for a Messages reply to continue."
             job.lastEventAt = DateCodec.iso(startedAt)
         }
+        setThreadStatus(.waitingForUser, threadKey: owningKey)
+        let questionText = """
+        Codex needs your input to continue:
+        \(callback.prompt)
+
+        Reply here with your answer, or send /cancel.
+        """
         try runAsyncBlocking {
             try await self.sendReplyRecording(
                 replySink,
                 recipient: recipient,
                 service: service,
-                text: """
-                Codex needs your input to continue:
-                \(callback.prompt)
-
-                Reply here with your answer, or send /cancel.
-                """
+                text: self.taggedTextIfThreadKnown(questionText, threadKey: owningKey),
+                threadKey: owningKey,
+                kind: .question
             )
         }
         guard let answer = try waitForInteractiveCallbackAnswer(callbackId: callbackId, until: deadline) else {
             markInteractiveCallbackFinished(callbackId: callbackId, status: "timedOut", failureText: "Timed out waiting for a Messages reply.")
+            // The turn continues with a cancel response, so the thread goes
+            // back to running rather than staying parked on waitingForUser.
+            setThreadStatus(.running, threadKey: owningKey)
             try runAsyncBlocking {
-                try await self.sendReplyRecording(replySink, recipient: recipient, service: service, text: "The pending Codex prompt timed out waiting for your reply.")
+                try await self.sendReplyRecording(
+                    replySink,
+                    recipient: recipient,
+                    service: service,
+                    text: self.taggedTextIfThreadKnown("The pending Codex prompt timed out waiting for your reply.", threadKey: owningKey),
+                    threadKey: owningKey,
+                    kind: .question
+                )
             }
             return interactiveCallbackCancelResponse(method: method, answer: nil, params: params)
         }
@@ -1455,6 +1488,29 @@ public final class BridgeService: @unchecked Sendable {
         return "【\(thread.displayName)】 \(text)"
     }
 
+    /// taggedText for callers that resolved a thread key best-effort (for
+    /// example from a job id): a nil key sends the text untouched.
+    private func taggedTextIfThreadKnown(_ text: String, threadKey: String?) -> String {
+        guard let threadKey else { return text }
+        return taggedText(text, threadKey: threadKey)
+    }
+
+    /// Finds the thread that owns a job; the legacy `state.activeJob` mirror
+    /// only exposes the oldest running job, so per-job lookups scan the
+    /// registry.
+    private func owningThreadKey(forJobId jobId: String) -> String? {
+        stateBox.snapshot().threads?.first { $0.activeJob?.jobId == jobId }?.key
+    }
+
+    private func setThreadStatus(_ status: ThreadStatus, threadKey: String?) {
+        guard let threadKey else { return }
+        _ = try? mutateStateAndSave { state in
+            state.updateThread(key: threadKey, now: now()) { thread in
+                thread.status = status.rawValue
+            }
+        }
+    }
+
     private func draftCodexAutomationSpec(for batch: PendingBatch, config: BridgeConfig) async -> CodexAutomationSpec? {
         let userText = batch.items.map(\.text).joined(separator: "\n\n").trimmingCharacters(in: .whitespacesAndNewlines)
         let request = PromptRequest(
@@ -2149,7 +2205,9 @@ public final class BridgeService: @unchecked Sendable {
                     makeReplySink(config),
                     recipient: recipient,
                     service: service,
-                    text: "That active job stopped before it could finish, so I cleared it. \(retryHint)"
+                    text: taggedText("That active job stopped before it could finish, so I cleared it. \(retryHint)", threadKey: key),
+                    threadKey: key,
+                    kind: .progress
                 )
             }
         }
