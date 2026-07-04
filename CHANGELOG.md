@@ -1,5 +1,36 @@
 # Changelog
 
+## v0.6.0
+
+- Added the Phase 3 model-based dispatcher for unanchored texts, opt-in via
+  the new `codex.dispatchModel` config key (nil default — Phase 1 new-thread
+  behavior remains shipped until the user enables it): a one-shot Codex call
+  (no session, dispatch model, 30s-capped timeout) sees a live-thread digest
+  (`key | status | summary | last activity`) plus the batch text and returns
+  strict JSON `{"action":"continue"|"new",...}`; continue re-targets the
+  batch at the existing live thread, new proceeds to thread creation with
+  the proposed name as the slug source, and ANY failure (disabled, timeout,
+  malformed JSON, unknown key) falls back to a new thread without blocking
+  the pipeline. Anchors, pending-question routing, and local commands are
+  untouched ahead of it. A present-but-blank `codex.dispatchModel` is
+  rejected by config validation.
+- Continue decisions targeting a RUNNING thread re-queue the batch items
+  into that thread's keyed pending batch (normal order/window semantics;
+  the existing drainQueue gating runs it after the current job) and send
+  the Phase 2 `(queued — applies when the current step finishes)` ack once.
+- Added the `/new <text>` escape hatch: it skips the dispatcher and forces
+  a fresh thread named from the remainder (the documented correction path
+  for a misroute — there is no 👎-reroute, since Phase 2 assigned
+  👎-on-reply to rethink/cancel). Bare `/new` keeps its legacy reset
+  behavior.
+- Thread summaries are now maintained bridge-side for the dispatcher
+  digest without extra model calls: seeded from the creating batch's
+  preview and refreshed with the completed batch's preview on job
+  completion.
+- Added the deterministic dispatcher suite (`TestsDispatcher.swift`) and
+  gate Goal 9 documenting the disabled-by-default posture and the live
+  continue-routing evidence required before merge.
+
 ## v0.5.0
 
 - Gave tapbacks their v1 vocabulary, anchored through the sent-message

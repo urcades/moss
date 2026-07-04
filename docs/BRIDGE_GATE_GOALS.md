@@ -250,6 +250,23 @@ Success means tapbacks anchored to bridge-sent messages act with the v1 vocabula
   - Mid-turn input injection into a live Codex turn is explicitly descoped for Phase 2 (no steering RPC in the bridge's app-server client); steering is tapback actions plus queued follow-up turns with an immediate ack.
   - Live trusted-number evidence for `/codex smoke tapback`, 👍-answers-question, ❓-status, 👎-cancel, and the queued-ack flow is still pending (pre-merge gate).
 
+## Goal 9: Model-Based Dispatcher (Phase 3)
+
+Success means an unanchored text reaches the right thread by a fast model call instead of always opening a new thread — with anchors, pending-question routing, and local commands untouched ahead of it, and ANY dispatcher failure falling back to Phase 1 new-thread behavior without blocking the pipeline.
+
+- Deterministic gates:
+  - `swift run BridgeCoreTests` includes the dispatcher suite (nil-default config knob with blank-value validation; digest-line prompt shape with the strict-JSON instruction and prefer-new tie-break; parser tolerance for fenced/prose-wrapped JSON and rejection of unknown actions/non-live keys; disabled-by-default Phase 1 pin; continue routing onto an idle thread's Codex session with the dispatch-model swap and 30s timeout cap asserted; continue at a RUNNING thread re-queuing into the keyed pending batch with exactly one queued ack and no second concurrent job; malformed/unknown-key fallback to a new thread; the `/new <text>` escape hatch with zero dispatch invocations and the remainder-named thread).
+  - Thread summaries are seeded from the creating batch's preview and refreshed on job completion (bridge-side, no extra model calls), so the dispatcher digest always has content.
+- Live gates (require the user to opt in by setting `codex.dispatchModel`; the dispatcher is disabled by default and ships inert):
+  - An unanchored follow-up text about an existing thread's work routes INTO that thread: the reply arrives tagged with the existing 【thread】 name and the turn resumes that thread's Codex session (continue-routing evidence).
+  - An unanchored follow-up sent while that thread is RUNNING gets the one-line queued ack and its batch runs after the current job finishes.
+  - A clearly-new topic opens a new thread (dispatcher-proposed name or slug).
+  - `/new <text>` forces a fresh thread named from the text with no dispatcher call.
+- Current status:
+  - Phase 3 landed on `fix/followups`: `ThreadDispatch.swift` decision engine (prompt + strict-JSON parser), the `startPromptBatch` Layer-4 seam with continue/new/re-queue handling, the `/new <text>` escape hatch, bridge-side summaries, and the deterministic dispatcher suite.
+  - The dispatcher is documented as opt-in (`codex.dispatchModel`, nil default); `mossctl configure` has no per-key setter yet, so enabling it is a config.json edit.
+  - Live trusted-number evidence (continue-routing into an existing thread, clearly-new topic opening a new thread, `/new` escape hatch) is still pending until the user sets `codex.dispatchModel` (pre-merge gate).
+
 ## Required Green Gate Set
 
 Before this workstream is complete, the installed helper must satisfy:

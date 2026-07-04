@@ -3,10 +3,26 @@
 - A chat can now run several named Codex threads concurrently, but every
   thread's working directory defaults to the global `codex.cwd` config value;
   there is no user-facing per-thread cwd override yet.
-- Inbound routing is inline-reply anchoring only: replying inline to a
-  bridge-sent message continues that thread, and anything else starts a new
-  thread. The natural-language dispatcher that routes plain prompts to
-  existing threads by content arrives in Phase 3.
+- The Phase 3 model-based dispatcher is OFF by default: it runs only when
+  `codex.dispatchModel` is set (nil default). `mossctl configure` has no
+  per-key setter for it yet, so enable it by editing the `codex.dispatchModel`
+  key in the bridge `config.json` directly. Until then, inbound routing keeps
+  the Phase 1 shape: inline replies continue their anchored thread and
+  everything else opens a new thread.
+- With the dispatcher enabled, an unanchored text takes one short model call
+  (dispatch model, 30s-capped timeout) that either continues an existing live
+  thread or opens a new one. Any dispatcher failure — timeout, malformed
+  JSON, an unknown thread key — falls back to a new thread and can never
+  block the pipeline. Anchors, pending-question routing, and local commands
+  still win before the dispatcher is consulted.
+- There is no 👎-reroute for dispatcher misroutes (Phase 2 already assigned
+  👎-on-reply to rethink/cancel). The correction path is the explicit
+  `/new <text>` escape hatch, which skips the dispatcher and forces a fresh
+  thread named from the text; bare `/new` keeps its legacy reset behavior.
+- Thread summaries feeding the dispatcher digest are maintained bridge-side
+  without extra model calls: seeded from the creating batch's preview and
+  refreshed with the latest completed batch's preview, so they describe the
+  thread's last request rather than Codex's actual output.
 - Tapbacks act with a v1 vocabulary, and only on bridge-sent messages still
   in the sent-message index: 👍/👎 on a pending Codex question answers it
   yes/no, 👎 on a reply/progress message cancels that thread's running job
