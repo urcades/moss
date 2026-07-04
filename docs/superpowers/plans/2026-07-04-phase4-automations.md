@@ -39,3 +39,19 @@
 
 ## Gate (before merge)
 Deterministic suites; live: next real digest arrives tagged 【morning-news-and-weather-digest】; replying to it continues the heartbeat thread; `/codex automations` shows the route healthy; staleness warning verified with a temporarily short threshold.
+
+---
+
+## Carry-overs (recorded from final review, 2026-07-04 — both Low, non-blocking)
+
+- The bridge's automation write path now goes through the in-memory state box:
+  a route present on disk but absent from the box (out-of-band creation while
+  the helper runs) is skipped every poll until restart. Normal operation
+  creates routes via the bridge, and `codexmsgctl automation-forward` still
+  works from disk; fix by re-syncing the box from disk before the scan if
+  out-of-band route creation ever becomes a real workflow.
+- A delivered run whose `completedAt` predates the staleness warning stamp
+  does not clear `staleWarnedAt` (merge resurrects the stamp over the clear),
+  so a second stale episode after such a delivery never warns. Self-heals on
+  any run completing after the stamp; fix by clearing on `lastDeliveredAt`
+  advance rather than comparing against `completedAt`.
