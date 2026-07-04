@@ -184,7 +184,7 @@ public final class BridgeService: @unchecked Sendable {
                 state.lastProcessedRowId = message.rowId
             }
             recordInboundMediaRefs(message)
-            processIncoming(config: config, message: message)
+            await processIncoming(config: config, message: message)
         }
         return !messages.isEmpty
     }
@@ -245,9 +245,13 @@ public final class BridgeService: @unchecked Sendable {
         }
     }
 
-    private func processIncoming(config: BridgeConfig, message: MessageItem) {
-        if message.associatedMessageType != nil {
-            logBridgeServiceWarning("Ignoring tapback/associated message \(message.guid) (Phase 2 will route these).")
+    private func processIncoming(config: BridgeConfig, message: MessageItem) async {
+        if let associatedType = message.associatedMessageType {
+            if TapbackKind(rawValue: associatedType) != nil {
+                await handleTapback(message)
+            } else {
+                logBridgeServiceInfo("Ignoring associated message \(message.guid) with type \(associatedType): tapback removals (3000-band) and unknown types are no-ops.")
+            }
             return
         }
         if shouldRouteToPendingInteractiveCallback(message) {
@@ -272,6 +276,142 @@ public final class BridgeService: @unchecked Sendable {
               let thread = state.thread(forKey: key),
               thread.closedAt == nil else { return nil }
         return key
+    }
+
+    /// Tapback vocabulary v1 (Phase 2): resolves the tapback's target through
+    /// the sent-message index and routes 👍/👎/❓ to their meanings; anything
+    /// unlisted (loved/laughed/emphasized, unresolvable targets, closed
+    /// threads) is an info-logged no-op. Public for tests (mirrors the
+    /// sendReplyRecording precedent).
+    public func handleTapback(_ message: MessageItem) async {
+        guard let rawType = message.associatedMessageType, let tapback = TapbackKind(rawValue: rawType) else {
+            logBridgeServiceInfo("Ignoring associated message \(message.guid) with type \(message.associatedMessageType?.description ?? "none"): not a tapback add.")
+            return
+        }
+        guard let targetGuid = normalizedAssociatedMessageGuid(message.associatedMessageGuid) else {
+            logBridgeServiceInfo("Ignoring \(tapback) tapback \(message.guid): it carries no associated message guid.")
+            return
+        }
+        guard let ref = state.sentMessageIndex?.last(where: { $0.guid == targetGuid }) else {
+            logBridgeServiceInfo("Ignoring \(tapback) tapback \(message.guid): target \(targetGuid) is not an indexed bridge-sent message (aged out or not bridge-sent).")
+            return
+        }
+        guard let thread = state.thread(forKey: ref.threadKey), thread.closedAt == nil else {
+            logBridgeServiceInfo("Ignoring \(tapback) tapback \(message.guid): thread \(ref.threadKey) is closed.")
+            return
+        }
+        switch (tapback, ref.messageKind) {
+        case (.liked, .some(.question)):
+            await answerPendingCallback(fromTapback: message, thread: thread, answer: "yes")
+        case (.disliked, .some(.question)):
+            await answerPendingCallback(fromTapback: message, thread: thread, answer: "no")
+        case (.disliked, .some(.reply)), (.disliked, .some(.progress)):
+            await steerThreadForDislike(fromTapback: message, threadKey: thread.key)
+        case (.questioned, _):
+            await sendThreadStatus(forTapback: message, threadKey: thread.key)
+        default:
+            logBridgeServiceInfo("No tapback action for \(tapback) on a \(ref.kind) message \(targetGuid) (vocabulary v1); ignoring.")
+        }
+    }
+
+    /// 👍/👎 on a still-pending question answers the callback with a
+    /// synthesized yes/no through the normal reply path, so the blocking
+    /// waiter, job bookkeeping, and tagged confirmation all behave exactly
+    /// as if the user had texted the word.
+    private func answerPendingCallback(fromTapback message: MessageItem, thread: BridgeThread, answer: String) async {
+        guard let callback = state.pendingInteractiveCallback,
+              callback.status == "pending",
+              let jobId = thread.activeJob?.jobId,
+              callback.jobId == jobId else {
+            logBridgeServiceInfo("Ignoring tapback answer \"\(answer)\" for thread \(thread.key): no pending interactive callback belongs to that thread's job.")
+            return
+        }
+        var synthetic = message
+        synthetic.text = answer
+        synthetic.attachments = []
+        do {
+            try await handleInteractiveCallbackReply(synthetic)
+        } catch {
+            logBridgeServiceWarning("Tapback answer \"\(answer)\" for thread \(thread.key) failed: \(error)")
+        }
+    }
+
+    /// 👎 on a reply/progress message: cancel the thread's running job, or
+    /// queue a rethink follow-up turn when the thread is idle and live.
+    private func steerThreadForDislike(fromTapback message: MessageItem, threadKey: String) async {
+        let config: BridgeConfig
+        do {
+            config = try stores.config.load()
+        } catch {
+            logBridgeServiceWarning("Dropping dislike tapback \(message.guid): could not load config (\(error)).")
+            return
+        }
+        if state.runningThreadKeys().contains(threadKey) {
+            let text = cancelJob(threadKey: threadKey)
+            try? await sendReplyRecording(makeReplySink(config), recipient: message.handleId, service: message.service, text: text, threadKey: threadKey, kind: .reply)
+            return
+        }
+        guard let thread = state.thread(forKey: threadKey), thread.isLive(now: now()), thread.threadStatus == .idle else {
+            logBridgeServiceInfo("No dislike action for thread \(threadKey): it is neither running nor idle and live (vocabulary v1); ignoring.")
+            return
+        }
+        var synthetic = message
+        synthetic.text = tapbackRethinkPromptText
+        synthetic.attachments = []
+        appendToPendingBatch(config: config, message: synthetic, threadKey: threadKey)
+    }
+
+    /// ❓ on any bridge message: reply immediately (bridge-side, no Codex
+    /// call) with a plain-words status of the target thread.
+    private func sendThreadStatus(forTapback message: MessageItem, threadKey: String) async {
+        guard let thread = state.thread(forKey: threadKey) else { return }
+        let config: BridgeConfig
+        do {
+            config = try stores.config.load()
+        } catch {
+            logBridgeServiceWarning("Dropping question tapback \(message.guid): could not load config (\(error)).")
+            return
+        }
+        try? await sendReplyRecording(
+            makeReplySink(config),
+            recipient: message.handleId,
+            service: message.service,
+            text: tapbackThreadStatusText(thread),
+            threadKey: threadKey,
+            kind: .progress
+        )
+    }
+
+    /// The status body always opens with the 【name】 tag (regardless of live
+    /// thread count, since the answer is about one specific thread), so it is
+    /// not additionally wrapped in taggedText.
+    private func tapbackThreadStatusText(_ thread: BridgeThread) -> String {
+        var lines = ["【\(thread.displayName)】 is \(plainWordsThreadStatus(thread.threadStatus))."]
+        if let job = thread.activeJob {
+            lines.append("Working on: \(job.promptPreview)")
+            if let summary = job.lastObservedSummary, !summary.isEmpty {
+                lines.append("Latest: \(summary)")
+            }
+        } else {
+            if let summary = thread.summary, !summary.isEmpty {
+                lines.append("Summary: \(summary)")
+            }
+            lines.append("Last activity: \(thread.lastActivityAt)")
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    private func plainWordsThreadStatus(_ status: ThreadStatus) -> String {
+        switch status {
+        case .idle:
+            return "idle"
+        case .running:
+            return "running"
+        case .waitingForUser:
+            return "waiting for your reply"
+        case .failed:
+            return "failed"
+        }
     }
 
     private func replayLastRecoverableBatchIfRequested(_ message: MessageItem) -> Bool {
@@ -2443,6 +2583,9 @@ public func shouldDeferMessageForMissingAttachments(
         return !FileManager.default.fileExists(atPath: path)
     }
 }
+
+/// Follow-up prompt queued when a 👎 lands on an idle thread's reply.
+public let tapbackRethinkPromptText = "The user rejected your previous answer with a thumbs-down. Stop and rethink the approach, then revise."
 
 public let emptyTrustedSendersWarningText = "No trusted senders configured: the bridge is running but will ignore all inbound messages until one is added via Trusted Senders or mossctl."
 

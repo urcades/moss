@@ -5,6 +5,13 @@ func runSteeringTests() async throws {
     try await testInteractiveCallbackQuestionIsTaggedIndexedAndTracksThreadStatus()
     try await testExpiredCallbackTimeoutTextIsTaggedAndIndexed()
     try await testDetachedJobRecoveryTextIsTaggedAndIndexed()
+    try await testTapbackLikeAnswersPendingQuestionYes()
+    try await testTapbackDislikeAnswersPendingQuestionNo()
+    try await testTapbackDislikeCancelsRunningThread()
+    try await testTapbackDislikeQueuesRethinkOnIdleThread()
+    try await testTapbackQuestionRepliesWithThreadStatus()
+    try await testTapbackUnresolvableTargetIsNoOp()
+    try await testTapbackRemovalBandIsIgnoredByPipeline()
 }
 
 /// Task 1 callback flow: the "Codex needs your input…" send is tagged with
@@ -187,6 +194,327 @@ func testDetachedJobRecoveryTextIsTaggedAndIndexed() async throws {
     try expect(final.thread(forKey: "detached")?.threadStatus == .failed, "the recovered thread is marked failed")
 }
 
+// MARK: - Task 2: tapback vocabulary v1
+
+/// Shared seed for the tapback answer tests: a waiting thread whose job owns
+/// the pending callback, a second live thread so tags apply, and an indexed
+/// question send to anchor the tapback to.
+private func makeTapbackAnswerFixture() throws -> (stores: RuntimeStores, service: BridgeService, sink: SteeringCapturingReplySink) {
+    let paths = testPaths()
+    try ensureRuntimeDirectories(paths)
+    let stores = RuntimeStores(paths: paths)
+    var config = defaultBridgeConfig(paths: paths)
+    config.allowedSender = "+15206099095"
+    try stores.config.save(config)
+    var seeded = defaultBridgeState()
+    var probe = BridgeThread.forTesting(key: "probe")
+    probe.activeJob = ActiveJob.forTesting(jobId: "job-probe", threadKey: "probe")
+    probe.status = ThreadStatus.waitingForUser.rawValue
+    seeded.upsertThread(probe)
+    seeded.upsertThread(BridgeThread.forTesting(key: "other"))
+    seeded.pendingInteractiveCallback = PendingInteractiveCallback(
+        callbackId: "cb-tapback",
+        jobId: "job-probe",
+        method: "item/tool/requestUserInput",
+        recipient: "+15206099095",
+        service: "iMessage",
+        prompt: "Ship it?",
+        createdAt: "2026-07-03T11:55:00.000Z",
+        expiresAt: "2026-07-03T13:00:00.000Z",
+        status: "pending"
+    )
+    seeded.appendSentMessageRef(SentMessageRef(guid: "question-guid", threadKey: "probe", sentAt: "2026-07-03T11:55:00.000Z", kind: .question))
+    try stores.state.save(seeded)
+    let sink = SteeringCapturingReplySink()
+    let fixedNow = DateCodec.parse("2026-07-03T12:00:00.000Z")!
+    let service = BridgeService(
+        paths: paths,
+        stores: stores,
+        makeSource: { _ in SteeringQueueMessageSource(messages: []) },
+        makeReplySink: { _ in sink },
+        makeCodex: { _ in SteeringUnusedCodexBackend() },
+        now: { fixedNow }
+    )
+    return (stores, service, sink)
+}
+
+private func makeTapback(rowId: Int64, guid: String, type: Int, targetGuid: String) -> MessageItem {
+    MessageItem(
+        rowId: rowId, guid: guid, text: "",
+        handleId: "+15206099095", service: "iMessage",
+        receivedAt: "2026-07-03T11:59:00.000Z", attachments: [],
+        associatedMessageGuid: "p:0/\(targetGuid)",
+        associatedMessageType: type
+    )
+}
+
+/// 👍 on a pending question answers the callback "yes" and confirms like a
+/// texted reply would; a second 👍 after the callback is answered is a no-op.
+func testTapbackLikeAnswersPendingQuestionYes() async throws {
+    let (stores, service, sink) = try makeTapbackAnswerFixture()
+    try await service.initialize()
+
+    await service.handleTapback(makeTapback(rowId: 5, guid: "tap-like", type: 2001, targetGuid: "question-guid"))
+
+    let after = try stores.state.load()
+    try expect(after.pendingInteractiveCallback?.status == "answered", "a like on the pending question answers the callback")
+    try expect(after.pendingInteractiveCallback?.responseText == "yes", "the synthesized answer is \"yes\"")
+    try expect(after.thread(forKey: "probe")?.threadStatus == .running, "the answered thread resumes running")
+    let confirmations = sink.repliesSnapshot().filter { $0.text.contains("Got it. I captured that reply for the pending Codex prompt.") }
+    try expect(confirmations.count == 1, "the tapback answer sends exactly one confirmation")
+    try expect(confirmations.first?.text.hasPrefix("【probe】 ") == true, "the confirmation is tagged with the owning thread's name")
+
+    await service.handleTapback(makeTapback(rowId: 6, guid: "tap-like-again", type: 2001, targetGuid: "question-guid"))
+
+    let final = try stores.state.load()
+    try expect(final.pendingInteractiveCallback?.responseText == "yes", "a second like after the answer changes nothing")
+    try expect(sink.repliesSnapshot().count == 1, "a like without a pending callback is an info-logged no-op")
+}
+
+/// 👎 on a pending question answers the callback "no".
+func testTapbackDislikeAnswersPendingQuestionNo() async throws {
+    let (stores, service, sink) = try makeTapbackAnswerFixture()
+    try await service.initialize()
+
+    await service.handleTapback(makeTapback(rowId: 5, guid: "tap-dislike", type: 2002, targetGuid: "question-guid"))
+
+    let after = try stores.state.load()
+    try expect(after.pendingInteractiveCallback?.status == "answered", "a dislike on the pending question answers the callback")
+    try expect(after.pendingInteractiveCallback?.responseText == "no", "the synthesized answer is \"no\"")
+    try expect(after.thread(forKey: "probe")?.threadStatus == .running, "the answered thread resumes running")
+    try expect(sink.repliesSnapshot().contains { $0.text.hasPrefix("【probe】 Got it.") }, "the tapback answer is confirmed like a texted reply")
+}
+
+/// 👎 on a running thread's reply/progress message cancels that thread's job.
+func testTapbackDislikeCancelsRunningThread() async throws {
+    let paths = testPaths()
+    try ensureRuntimeDirectories(paths)
+    let stores = RuntimeStores(paths: paths)
+    var config = defaultBridgeConfig(paths: paths)
+    config.allowedSender = "+15206099095"
+    try stores.config.save(config)
+    var seeded = defaultBridgeState()
+    var busy = BridgeThread.forTesting(key: "busy")
+    busy.activeJob = ActiveJob.forTesting(jobId: "job-busy", threadKey: "busy")
+    busy.status = ThreadStatus.running.rawValue
+    seeded.upsertThread(busy)
+    seeded.upsertThread(BridgeThread.forTesting(key: "other"))
+    seeded.appendSentMessageRef(SentMessageRef(guid: "progress-guid", threadKey: "busy", sentAt: "2026-07-03T11:58:00.000Z", kind: .progress))
+    try stores.state.save(seeded)
+    let sink = SteeringCapturingReplySink()
+    let fixedNow = DateCodec.parse("2026-07-03T12:00:00.000Z")!
+    let service = BridgeService(
+        paths: paths,
+        stores: stores,
+        makeSource: { _ in SteeringQueueMessageSource(messages: []) },
+        makeReplySink: { _ in sink },
+        makeCodex: { _ in SteeringUnusedCodexBackend() },
+        now: { fixedNow }
+    )
+    try await service.initialize()
+
+    await service.handleTapback(makeTapback(rowId: 7, guid: "tap-cancel", type: 2002, targetGuid: "progress-guid"))
+
+    let after = try stores.state.load()
+    try expect(after.thread(forKey: "busy")?.activeJob == nil, "a dislike on a running thread's message cancels its job")
+    try expect(after.thread(forKey: "busy")?.threadStatus == .idle, "the canceled thread returns to idle")
+    let replies = sink.repliesSnapshot()
+    try expect(replies.count == 1, "the cancel sends exactly one reply")
+    try expect(replies.first?.text == "Canceled the active Codex job in 【busy】.", "the cancel reply keeps /cancel's exact voice as-is")
+    let cancelRef = after.sentMessageIndex?.last { $0.guid == replies.first?.dbGuid }
+    try expect(cancelRef?.threadKey == "busy", "the cancel reply is indexed under the canceled thread")
+    try expect(cancelRef?.messageKind == .reply, "the cancel reply is indexed with kind reply")
+}
+
+/// 👎 on an idle live thread's reply queues a rethink follow-up turn through
+/// the normal per-destination batch → job pipeline, and the revision arrives
+/// tagged.
+func testTapbackDislikeQueuesRethinkOnIdleThread() async throws {
+    let paths = testPaths()
+    try ensureRuntimeDirectories(paths)
+    let stores = RuntimeStores(paths: paths)
+    var config = defaultBridgeConfig(paths: paths)
+    config.allowedSender = "+15206099095"
+    config.batchWindowMs = 1
+    try stores.config.save(config)
+    var seeded = defaultBridgeState()
+    seeded.upsertThread(BridgeThread.forTesting(key: "quiet"))
+    seeded.upsertThread(BridgeThread.forTesting(key: "other"))
+    seeded.appendSentMessageRef(SentMessageRef(guid: "reply-guid", threadKey: "quiet", sentAt: "2026-07-03T11:58:00.000Z", kind: .reply))
+    try stores.state.save(seeded)
+    let sink = SteeringCapturingReplySink()
+    let backend = SteeringRecordingCodexBackend(response: "revised answer", sessionIdToReturn: "sess-rethink")
+    let fixedNow = DateCodec.parse("2026-07-03T12:00:00.000Z")!
+    let service = BridgeService(
+        paths: paths,
+        stores: stores,
+        makeSource: { _ in SteeringQueueMessageSource(messages: []) },
+        makeReplySink: { _ in sink },
+        makeCodex: { _ in backend },
+        now: { fixedNow }
+    )
+    try await service.initialize()
+
+    await service.handleTapback(makeTapback(rowId: 8, guid: "tap-rethink", type: 2002, targetGuid: "reply-guid"))
+    _ = try await service.tick()
+
+    let final = try await waitForSteeringState(stores) { state in
+        backend.invocationsSnapshot().count == 1 && state.thread(forKey: "quiet")?.activeJob == nil
+    }
+    try expect(backend.invocationsSnapshot().first?.promptText.contains(tapbackRethinkPromptText) == true, "the rethink prompt runs through the normal batch pipeline")
+    try expect(final.thread(forKey: "quiet")?.threadStatus == .idle, "the rethink turn finishes back at idle")
+    let replies = try await waitForSteeringReplies(sink, count: 1)
+    try expect(replies.first?.text == "【quiet】 revised answer", "the revision arrives tagged with the thread's name")
+}
+
+/// ❓ on any bridge message replies immediately with a plain-words status of
+/// that thread — no Codex call.
+func testTapbackQuestionRepliesWithThreadStatus() async throws {
+    let paths = testPaths()
+    try ensureRuntimeDirectories(paths)
+    let stores = RuntimeStores(paths: paths)
+    var config = defaultBridgeConfig(paths: paths)
+    config.allowedSender = "+15206099095"
+    try stores.config.save(config)
+    var seeded = defaultBridgeState()
+    var busy = BridgeThread.forTesting(key: "busy")
+    var job = ActiveJob.forTesting(jobId: "job-busy", threadKey: "busy")
+    job.lastObservedSummary = "Compiling the header."
+    // The test runner's own pid, so startup recovery sees a running process
+    // and preserves the seeded job summary instead of repainting it.
+    job.codexPid = ProcessInfo.processInfo.processIdentifier
+    busy.activeJob = job
+    busy.status = ThreadStatus.running.rawValue
+    seeded.upsertThread(busy)
+    var quiet = BridgeThread.forTesting(key: "quiet")
+    quiet.summary = "Built the sticky header."
+    seeded.upsertThread(quiet)
+    seeded.appendSentMessageRef(SentMessageRef(guid: "busy-guid", threadKey: "busy", sentAt: "2026-07-03T11:58:00.000Z", kind: .progress))
+    seeded.appendSentMessageRef(SentMessageRef(guid: "quiet-guid", threadKey: "quiet", sentAt: "2026-07-03T11:58:30.000Z", kind: .reply))
+    try stores.state.save(seeded)
+    let sink = SteeringCapturingReplySink()
+    let fixedNow = DateCodec.parse("2026-07-03T12:00:00.000Z")!
+    let service = BridgeService(
+        paths: paths,
+        stores: stores,
+        makeSource: { _ in SteeringQueueMessageSource(messages: []) },
+        makeReplySink: { _ in sink },
+        makeCodex: { _ in SteeringUnusedCodexBackend() },
+        now: { fixedNow }
+    )
+    try await service.initialize()
+
+    await service.handleTapback(makeTapback(rowId: 9, guid: "tap-status-busy", type: 2005, targetGuid: "busy-guid"))
+    await service.handleTapback(makeTapback(rowId: 10, guid: "tap-status-quiet", type: 2005, targetGuid: "quiet-guid"))
+
+    let replies = sink.repliesSnapshot()
+    try expect(replies.count == 2, "each question tapback sends exactly one status reply")
+    let busyStatus = replies[0].text
+    try expect(busyStatus.hasPrefix("【busy】 is running."), "the running thread's status names the thread and its state")
+    try expect(busyStatus.contains("Working on: test"), "the running thread's status includes the job preview")
+    try expect(busyStatus.contains("Latest: Compiling the header."), "the running thread's status includes the latest observed summary")
+    let quietStatus = replies[1].text
+    try expect(quietStatus.hasPrefix("【quiet】 is idle."), "the idle thread's status names the thread and its state")
+    try expect(quietStatus.contains("Summary: Built the sticky header."), "the idle thread's status includes the thread summary")
+    try expect(quietStatus.contains("Last activity: "), "the idle thread's status includes the last activity timestamp")
+    let after = try stores.state.load()
+    let statusRef = after.sentMessageIndex?.last { $0.guid == replies[0].dbGuid }
+    try expect(statusRef?.threadKey == "busy", "the status reply is indexed under its thread")
+    try expect(statusRef?.messageKind == .progress, "the status reply is indexed with kind progress")
+}
+
+/// Unresolvable targets, closed threads, and unlisted tapback kinds are
+/// info-logged no-ops: no reply, no state change.
+func testTapbackUnresolvableTargetIsNoOp() async throws {
+    let paths = testPaths()
+    try ensureRuntimeDirectories(paths)
+    let stores = RuntimeStores(paths: paths)
+    var config = defaultBridgeConfig(paths: paths)
+    config.allowedSender = "+15206099095"
+    try stores.config.save(config)
+    var seeded = defaultBridgeState()
+    var gone = BridgeThread.forTesting(key: "gone")
+    gone.closedAt = "2026-07-03T11:00:00.000Z"
+    seeded.upsertThread(gone)
+    seeded.upsertThread(BridgeThread.forTesting(key: "alive"))
+    seeded.appendSentMessageRef(SentMessageRef(guid: "gone-guid", threadKey: "gone", sentAt: "2026-07-03T10:59:00.000Z", kind: .reply))
+    seeded.appendSentMessageRef(SentMessageRef(guid: "alive-guid", threadKey: "alive", sentAt: "2026-07-03T11:30:00.000Z", kind: .reply))
+    try stores.state.save(seeded)
+    let sink = SteeringCapturingReplySink()
+    let fixedNow = DateCodec.parse("2026-07-03T12:00:00.000Z")!
+    let service = BridgeService(
+        paths: paths,
+        stores: stores,
+        makeSource: { _ in SteeringQueueMessageSource(messages: []) },
+        makeReplySink: { _ in sink },
+        makeCodex: { _ in SteeringUnusedCodexBackend() },
+        now: { fixedNow }
+    )
+    try await service.initialize()
+
+    // Not bridge-sent (or aged out of the index).
+    await service.handleTapback(makeTapback(rowId: 11, guid: "tap-mystery", type: 2005, targetGuid: "mystery-guid"))
+    // Indexed, but the thread is closed.
+    await service.handleTapback(makeTapback(rowId: 12, guid: "tap-gone", type: 2002, targetGuid: "gone-guid"))
+    // Resolvable, but loved has no vocabulary v1 action.
+    await service.handleTapback(makeTapback(rowId: 13, guid: "tap-loved", type: 2000, targetGuid: "alive-guid"))
+
+    try expect(sink.repliesSnapshot().isEmpty, "unresolvable and unlisted tapbacks never text a reply")
+    let after = try stores.state.load()
+    try expect(after.thread(forKey: "alive")?.closedAt == nil, "the live thread is untouched")
+    try expect(after.pendingBatches?.isEmpty != false, "no follow-up batch is queued")
+    let log = (try? String(contentsOf: paths.logsDir.appendingPathComponent("swift-helper.log"), encoding: .utf8)) ?? ""
+    try expect(log.contains("INFO Ignoring questioned tapback tap-mystery"), "the unresolvable target is info-logged")
+    try expect(log.contains("INFO Ignoring disliked tapback tap-gone: thread gone is closed."), "the closed thread is info-logged")
+    try expect(log.contains("INFO No tapback action for loved"), "the unlisted tapback kind is info-logged")
+}
+
+/// 3000-band tapback removals flow through the normal inbound pipeline as
+/// info-logged no-ops: the cursor advances and nothing else happens.
+func testTapbackRemovalBandIsIgnoredByPipeline() async throws {
+    let paths = testPaths()
+    try ensureRuntimeDirectories(paths)
+    let stores = RuntimeStores(paths: paths)
+    var config = defaultBridgeConfig(paths: paths)
+    config.allowedSender = "+15206099095"
+    try stores.config.save(config)
+    var seeded = defaultBridgeState()
+    var busy = BridgeThread.forTesting(key: "busy")
+    busy.activeJob = ActiveJob.forTesting(jobId: "job-busy", threadKey: "busy")
+    busy.status = ThreadStatus.running.rawValue
+    seeded.upsertThread(busy)
+    seeded.appendSentMessageRef(SentMessageRef(guid: "progress-guid", threadKey: "busy", sentAt: "2026-07-03T11:58:00.000Z", kind: .progress))
+    try stores.state.save(seeded)
+    var removal = MessageItem(
+        rowId: 3, guid: "tap-removal", text: "",
+        handleId: "+15206099095", service: "iMessage",
+        receivedAt: "2026-07-03T11:59:00.000Z", attachments: []
+    )
+    removal.associatedMessageGuid = "p:0/progress-guid"
+    removal.associatedMessageType = 3001
+    let sink = SteeringCapturingReplySink()
+    let fixedNow = DateCodec.parse("2026-07-03T12:00:00.000Z")!
+    let service = BridgeService(
+        paths: paths,
+        stores: stores,
+        makeSource: { _ in SteeringQueueMessageSource(messages: [removal]) },
+        makeReplySink: { _ in sink },
+        makeCodex: { _ in SteeringUnusedCodexBackend() },
+        now: { fixedNow }
+    )
+    try await service.initialize()
+
+    _ = try await service.tick()
+
+    let after = try stores.state.load()
+    try expect(after.lastProcessedRowId == 3, "the cursor advances past the removal row")
+    try expect(after.thread(forKey: "busy")?.activeJob?.jobId == "job-busy", "a dislike removal never cancels the running job")
+    try expect(after.pendingBatches?.isEmpty != false, "a removal never opens a batch")
+    try expect(sink.repliesSnapshot().isEmpty, "a removal never texts a reply")
+    let log = (try? String(contentsOf: paths.logsDir.appendingPathComponent("swift-helper.log"), encoding: .utf8)) ?? ""
+    try expect(log.contains("INFO Ignoring associated message tap-removal with type 3001"), "the removal is info-logged, not warned")
+}
+
 // MARK: - Fixtures
 
 final class SteeringQueueMessageSource: MessageSource, @unchecked Sendable {
@@ -309,6 +637,41 @@ final class SteeringUnusedCodexBackend: CodexBackend {
     }
 }
 
+/// Records every invocation (sessionId + prompt) and answers immediately.
+final class SteeringRecordingCodexBackend: CodexBackend, @unchecked Sendable {
+    struct Invocation {
+        var sessionId: String?
+        var promptText: String
+    }
+
+    private let lock = NSLock()
+    private var invocations: [Invocation] = []
+    private let response: String
+    private let sessionIdToReturn: String
+
+    init(response: String, sessionIdToReturn: String) {
+        self.response = response
+        self.sessionIdToReturn = sessionIdToReturn
+    }
+
+    func invocationsSnapshot() -> [Invocation] {
+        lock.lock()
+        defer { lock.unlock() }
+        return invocations
+    }
+
+    private func record(_ invocation: Invocation) {
+        lock.lock()
+        invocations.append(invocation)
+        lock.unlock()
+    }
+
+    func invoke(_ request: PromptRequest, sessionId: String?, onEvent: (@Sendable (CodexStreamEvent) -> Void)?) async throws -> CodexResponse {
+        record(Invocation(sessionId: sessionId, promptText: request.promptText))
+        return CodexResponse(text: response, sessionId: sessionIdToReturn, stdout: "", stderr: "", args: [], outputPath: "")
+    }
+}
+
 func waitForSteeringState(_ stores: RuntimeStores, timeout: TimeInterval = 10, condition: (BridgeState) -> Bool) async throws -> BridgeState {
     let deadline = Date().addingTimeInterval(timeout)
     while Date() < deadline {
@@ -317,4 +680,14 @@ func waitForSteeringState(_ stores: RuntimeStores, timeout: TimeInterval = 10, c
         try await Task.sleep(nanoseconds: 20_000_000)
     }
     throw TestFailure(description: "Timed out waiting for steering state condition")
+}
+
+func waitForSteeringReplies(_ sink: SteeringCapturingReplySink, count: Int, timeout: TimeInterval = 10) async throws -> [SteeringCapturingReplySink.Reply] {
+    let deadline = Date().addingTimeInterval(timeout)
+    while Date() < deadline {
+        let replies = sink.repliesSnapshot()
+        if replies.count >= count { return replies }
+        try await Task.sleep(nanoseconds: 20_000_000)
+    }
+    throw TestFailure(description: "Timed out waiting for \(count) steering replies; have \(sink.repliesSnapshot().map(\.text))")
 }

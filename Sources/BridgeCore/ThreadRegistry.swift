@@ -136,6 +136,16 @@ public func threadKeySlug(from preview: String, existingKeys: some Collection<St
     return "\(slug)-\(counter)"
 }
 
+/// Apple tapback add-codes (removals are 3000-band and ignored).
+public enum TapbackKind: Int, Sendable {
+    case loved = 2000
+    case liked = 2001
+    case disliked = 2002
+    case laughed = 2003
+    case emphasized = 2004
+    case questioned = 2005
+}
+
 /// Messages stores tapback targets as "p:<part>/<guid>"; strip the part prefix.
 public func normalizedAssociatedMessageGuid(_ raw: String?) -> String? {
     guard let raw, !raw.isEmpty else { return nil }
