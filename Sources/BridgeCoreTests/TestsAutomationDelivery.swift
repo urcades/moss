@@ -5,6 +5,8 @@ func runAutomationDeliveryTests() async throws {
     try await testAutomationDeliveryPersistsWatermarkBeforeSinkSend()
     try await testAutomationDeliverySinkFailureRollsBackWatermarkForRetry()
     try await testAutomationDeliveryHappyPathForwardsEachRunOnce()
+    try await testAutomationDeliveryForwardsHeartbeatTaggedRunsPerTurn()
+    try testAutomationScanReadBudgetKeepsActiveHeartbeatThread()
 }
 
 /// Ordering proof: the delivery watermark must already be persisted to bridge
@@ -162,6 +164,125 @@ func testAutomationDeliveryHappyPathForwardsEachRunOnce() async throws {
     try expect(repeatSink.snapshot().isEmpty, "re-running sends no replies")
 }
 
+/// Heartbeat automations (Codex 0.140+) append each run as a turn to one
+/// long-lived thread and mark it with an `<automation_id>` tag instead of the
+/// legacy `Automation ID:` header. Each new turn must forward exactly once,
+/// keyed by its `session#turn` delivery id.
+func testAutomationDeliveryForwardsHeartbeatTaggedRunsPerTurn() async throws {
+    let paths = automationDeliveryTestPaths()
+    try ensureRuntimeDirectories(paths)
+    let stores = RuntimeStores(paths: paths)
+    try stores.config.save(defaultBridgeConfig(paths: paths, codexCommand: "/bin/echo"))
+    let automationId = "morning-news-and-weather-digest"
+    let sessionId = "019e93e4-8d75-7ad3-aef7-0d7610c25fdf"
+    try stores.state.save(automationDeliveryState(routes: [automationDeliveryRoute(automationId: automationId)]))
+    try writeAutomationHeartbeatThreadFixture(
+        paths: paths,
+        automationId: automationId,
+        sessionId: sessionId,
+        turns: [(turnId: "019e9771-ab7b-7461-a8a9-d6c27c13f5e4", completedAt: "2026-06-05T11:03:57.242Z", message: "Friday digest: heat warning.")]
+    )
+
+    let firstSink = AutomationDeliveryRecordingSink()
+    let firstResult = try await forwardCompletedAutomationRunsOnce(
+        paths: paths,
+        stores: stores,
+        replySink: firstSink,
+        now: Date(timeIntervalSince1970: 1_780_000_000),
+        maximumFilesToRead: 10
+    )
+    try expect(firstResult.forwardedCount == 1, "heartbeat-tagged run forwards to the route")
+    try expect(firstSink.snapshot().map(\.text) == ["Friday digest: heat warning."], "heartbeat run forwards the digest text")
+    let routeAfterFirst = try expectAutomationRoute(stores, automationId: automationId)
+    try expect(
+        routeAfterFirst.lastDeliveredSessionId == "\(sessionId)#019e9771-ab7b-7461-a8a9-d6c27c13f5e4",
+        "heartbeat delivery watermark is turn-scoped"
+    )
+
+    // The next run appends a new turn to the same rollout file.
+    try writeAutomationHeartbeatThreadFixture(
+        paths: paths,
+        automationId: automationId,
+        sessionId: sessionId,
+        turns: [
+            (turnId: "019e9771-ab7b-7461-a8a9-d6c27c13f5e4", completedAt: "2026-06-05T11:03:57.242Z", message: "Friday digest: heat warning."),
+            (turnId: "019e9bbb-77c6-7b43-b87c-d68635bd52e9", completedAt: "2026-06-06T07:01:58.411Z", message: "Saturday digest: rain later.")
+        ]
+    )
+    let secondSink = AutomationDeliveryRecordingSink()
+    let secondResult = try await forwardCompletedAutomationRunsOnce(
+        paths: paths,
+        stores: stores,
+        replySink: secondSink,
+        now: Date(timeIntervalSince1970: 1_780_100_000),
+        maximumFilesToRead: 10
+    )
+    try expect(secondResult.forwardedCount == 1, "a later heartbeat turn in the same thread forwards once")
+    try expect(secondSink.snapshot().map(\.text) == ["Saturday digest: rain later."], "only the newest heartbeat turn is forwarded")
+    let routeAfterSecond = try expectAutomationRoute(stores, automationId: automationId)
+    try expect(
+        routeAfterSecond.lastDeliveredSessionId == "\(sessionId)#019e9bbb-77c6-7b43-b87c-d68635bd52e9",
+        "watermark advances to the newest delivered turn"
+    )
+
+    let repeatSink = AutomationDeliveryRecordingSink()
+    let repeatResult = try await forwardCompletedAutomationRunsOnce(
+        paths: paths,
+        stores: stores,
+        replySink: repeatSink,
+        now: Date(timeIntervalSince1970: 1_780_200_000),
+        maximumFilesToRead: 10
+    )
+    try expect(repeatResult.forwardedCount == 0, "delivered heartbeat turns are not redelivered")
+    try expect(repeatSink.snapshot().isEmpty, "no replies once the newest turn is delivered")
+}
+
+/// The read budget must keep the most recently modified rollout files, not the
+/// files with the newest session ids: a heartbeat thread keeps its original
+/// session id forever while newer unrelated sessions accumulate after it.
+func testAutomationScanReadBudgetKeepsActiveHeartbeatThread() throws {
+    let paths = automationDeliveryTestPaths()
+    try ensureRuntimeDirectories(paths)
+    let automationId = "morning-news-and-weather-digest"
+    let heartbeatSessionId = "019e93e4-8d75-7ad3-aef7-0d7610c25fdf"
+    let heartbeatFile = try writeAutomationHeartbeatThreadFixture(
+        paths: paths,
+        automationId: automationId,
+        sessionId: heartbeatSessionId,
+        turns: [(turnId: "019f27a3-14b6-75c1-a87a-d830671b26b9", completedAt: "2026-07-03T11:05:17.490Z", message: "Thursday digest: extreme heat.")]
+    )
+    let decoySessionIds = [
+        "019f0000-0000-7000-8000-000000000001",
+        "019f0000-0000-7000-8000-000000000002",
+        "019f0000-0000-7000-8000-000000000003"
+    ]
+    var decoyFiles: [URL] = []
+    for decoySessionId in decoySessionIds {
+        decoyFiles.append(try writeAutomationDecoySessionFixture(paths: paths, sessionId: decoySessionId))
+    }
+    // Decoy session ids all sort after the heartbeat thread's id, but the
+    // heartbeat thread is the most recently modified file.
+    try setAutomationFixtureModificationDate(heartbeatFile, to: Date(timeIntervalSince1970: 1_782_000_000))
+    for (index, decoyFile) in decoyFiles.enumerated() {
+        try setAutomationFixtureModificationDate(decoyFile, to: Date(timeIntervalSince1970: 1_781_000_000 + TimeInterval(index)))
+    }
+
+    let scan = completedCodexAutomationRunScan(
+        in: paths.codexSessionsDir,
+        routes: [automationDeliveryRoute(automationId: automationId)],
+        options: CodexAutomationScanOptions(maximumFilesToRead: 2)
+    )
+
+    try expect(scan.candidateFileCount == 4, "scan sees the heartbeat thread and all decoy sessions")
+    try expect(scan.readFileCount == 2, "scan reads only files inside the read budget")
+    try expect(scan.skippedFileCount == 2, "scan accounts for files trimmed by the read budget")
+    try expect(
+        scan.runs.map(\.sessionId) == ["\(heartbeatSessionId)#019f27a3-14b6-75c1-a87a-d830671b26b9"],
+        "read budget keeps the recently modified heartbeat thread over newer session ids"
+    )
+    try expect(scan.runs.first?.message == "Thursday digest: extreme heat.", "budgeted scan still parses the heartbeat run")
+}
+
 private func automationDeliveryTestPaths() -> RuntimePaths {
     let root = URL(fileURLWithPath: NSTemporaryDirectory())
         .appendingPathComponent("MessagesCodexBridgeTests")
@@ -218,6 +339,55 @@ private func writeAutomationDeliverySessionFixture(
 
     """.utf8)
     try data.write(to: file, options: .atomic)
+}
+
+/// Writes a heartbeat automation thread in the Codex 0.140+ layout: one
+/// long-lived rollout file where each run is a `<heartbeat>` user message
+/// (automation id carried in an `<automation_id>` tag) followed by a
+/// turn-scoped `task_complete`. Rewriting with more turns models the scheduler
+/// appending the next day's run to the same file.
+@discardableResult
+private func writeAutomationHeartbeatThreadFixture(
+    paths: RuntimePaths,
+    automationId: String,
+    sessionId: String,
+    turns: [(turnId: String, completedAt: String, message: String)]
+) throws -> URL {
+    let dir = paths.codexSessionsDir.appendingPathComponent("2026/06/04")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let file = dir.appendingPathComponent("rollout-2026-06-04T14-28-09-\(sessionId).jsonl")
+    var lines = [
+        #"{"timestamp":"2026-06-04T18:30:16.635Z","type":"session_meta","payload":{"id":"\#(sessionId)","cwd":"/Users/moss"}}"#,
+        #"{"timestamp":"2026-06-04T18:51:14.672Z","type":"event_msg","payload":{"type":"user_message","message":"cool. I'll see you tomorrow morning at 7am!"}}"#,
+        #"{"timestamp":"2026-06-04T18:51:20.000Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-setup","last_agent_message":"See you tomorrow."}}"#
+    ]
+    for turn in turns {
+        let heartbeat = "<heartbeat>\\n  <automation_id>\(automationId)</automation_id>\\n  <current_time_iso>\(turn.completedAt)</current_time_iso>\\n  <instructions>Create a concise morning digest.</instructions>\\n</heartbeat>"
+        lines.append(#"{"timestamp":"\#(turn.completedAt)","type":"event_msg","payload":{"type":"user_message","message":"\#(heartbeat)"}}"#)
+        lines.append(#"{"timestamp":"\#(turn.completedAt)","type":"event_msg","payload":{"type":"task_complete","turn_id":"\#(turn.turnId)","last_agent_message":"\#(turn.message)"}}"#)
+    }
+    try Data((lines.joined(separator: "\n") + "\n").utf8).write(to: file, options: .atomic)
+    return file
+}
+
+/// Writes a rollout session with no automation content whose session id sorts
+/// after the heartbeat thread's id.
+private func writeAutomationDecoySessionFixture(paths: RuntimePaths, sessionId: String) throws -> URL {
+    let dir = paths.codexSessionsDir.appendingPathComponent("2026/07/03")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let file = dir.appendingPathComponent("rollout-2026-07-03T01-00-00-\(sessionId).jsonl")
+    let data = Data("""
+    {"timestamp":"2026-07-03T01:00:00.000Z","type":"session_meta","payload":{"id":"\(sessionId)","cwd":"/Users/moss"}}
+    {"timestamp":"2026-07-03T01:00:01.000Z","type":"event_msg","payload":{"type":"user_message","message":"Ordinary bridge thread chatter."}}
+    {"timestamp":"2026-07-03T01:00:02.000Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-ordinary","last_agent_message":"Ordinary reply"}}
+
+    """.utf8)
+    try data.write(to: file, options: .atomic)
+    return file
+}
+
+private func setAutomationFixtureModificationDate(_ file: URL, to date: Date) throws {
+    try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: file.path)
 }
 
 private func expectAutomationRoute(_ stores: RuntimeStores, automationId: String) throws -> CodexAutomationRoute {

@@ -229,7 +229,7 @@ public func completedCodexAutomationRunScan(in sessionsDir: URL, routes: [CodexA
     }
     if let maximumFilesToRead = scanOptions.maximumFilesToRead, filesToRead.count > maximumFilesToRead {
         skippedFileCount += filesToRead.count - maximumFilesToRead
-        filesToRead = Array(filesToRead.suffix(maximumFilesToRead))
+        filesToRead = mostRecentlyModifiedFiles(filesToRead, limit: maximumFilesToRead)
     }
 
     var runs: [CodexAutomationRunResult] = []
@@ -421,6 +421,30 @@ private func automationTomlSettingStatusInactive(_ text: String) -> String {
     return lines.joined(separator: "\n")
 }
 
+/// Heartbeat automations (Codex 0.140+) append each run as a new turn to one
+/// long-lived rollout file whose name keeps its original session id, so
+/// "newest session id" is not "most recently active". When the read budget
+/// forces a choice, keep the most recently modified files rather than the
+/// files with the lexicographically newest session ids; otherwise an actively
+/// appended heartbeat thread permanently falls out of the read window once
+/// enough newer sessions exist.
+private func mostRecentlyModifiedFiles(_ files: [URL], limit: Int) -> [URL] {
+    guard files.count > limit else { return files }
+    let stamped = files.map { file -> (file: URL, modifiedAt: Date) in
+        let date = (try? file.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+        return (file, date ?? .distantPast)
+    }
+    let kept = stamped
+        .sorted { lhs, rhs in
+            if lhs.modifiedAt != rhs.modifiedAt { return lhs.modifiedAt > rhs.modifiedAt }
+            return lhs.file.path > rhs.file.path
+        }
+        .prefix(limit)
+    let keptPaths = Set(kept.map(\.file.path))
+    // Preserve the caller's session-id read order for the surviving files.
+    return files.filter { keptPaths.contains($0.path) }
+}
+
 private func sessionIdLowerBound(from routes: [CodexAutomationRoute]) -> String? {
     let deliveredSessionIds = routes.compactMap(\.lastDeliveredSessionId).map(baseSessionId)
     guard deliveredSessionIds.count == routes.count else { return nil }
@@ -492,9 +516,22 @@ private func automationIdInObject(_ value: Any, routeIds: Set<String>) -> String
 private func automationId(in text: String, routeIds: Set<String>) -> String? {
     for line in text.components(separatedBy: .newlines) {
         let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed.lowercased().hasPrefix("automation id:") else { continue }
-        let id = trimmed.dropFirst("automation id:".count).trimmingCharacters(in: .whitespacesAndNewlines)
-        if routeIds.contains(id) { return id }
+        let lowered = trimmed.lowercased()
+        if lowered.hasPrefix("automation id:") {
+            let id = trimmed.dropFirst("automation id:".count).trimmingCharacters(in: .whitespacesAndNewlines)
+            if routeIds.contains(id) { return id }
+            continue
+        }
+        // Heartbeat automation runs (Codex 0.140+) mark the run inside a
+        // <heartbeat> envelope with a tag line instead of the header line:
+        //   <automation_id>morning-news-and-weather-digest</automation_id>
+        if lowered.hasPrefix("<automation_id>"), lowered.hasSuffix("</automation_id>") {
+            let id = trimmed
+                .dropFirst("<automation_id>".count)
+                .dropLast("</automation_id>".count)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if routeIds.contains(id) { return id }
+        }
     }
     return nil
 }
