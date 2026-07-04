@@ -514,6 +514,11 @@ private func automationIdInObject(_ value: Any, routeIds: Set<String>) -> String
 }
 
 private func automationId(in text: String, routeIds: Set<String>) -> String? {
+    // Tag-form attribution is only trusted inside a real heartbeat envelope:
+    // trusted-sender chat text lands verbatim in rollout user messages, so a
+    // pasted/quoted <automation_id> line would otherwise advance the route
+    // watermark to the quoting session and orphan the heartbeat thread.
+    let looksLikeHeartbeatEnvelope = text.range(of: "<heartbeat>", options: .caseInsensitive) != nil
     for line in text.components(separatedBy: .newlines) {
         let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
         let lowered = trimmed.lowercased()
@@ -525,7 +530,7 @@ private func automationId(in text: String, routeIds: Set<String>) -> String? {
         // Heartbeat automation runs (Codex 0.140+) mark the run inside a
         // <heartbeat> envelope with a tag line instead of the header line:
         //   <automation_id>morning-news-and-weather-digest</automation_id>
-        if lowered.hasPrefix("<automation_id>"), lowered.hasSuffix("</automation_id>") {
+        if looksLikeHeartbeatEnvelope, lowered.hasPrefix("<automation_id>"), lowered.hasSuffix("</automation_id>") {
             let id = trimmed
                 .dropFirst("<automation_id>".count)
                 .dropLast("</automation_id>".count)

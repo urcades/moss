@@ -7,6 +7,34 @@ func runAutomationDeliveryTests() async throws {
     try await testAutomationDeliveryHappyPathForwardsEachRunOnce()
     try await testAutomationDeliveryForwardsHeartbeatTaggedRunsPerTurn()
     try testAutomationScanReadBudgetKeepsActiveHeartbeatThread()
+    try await testBareAutomationTagWithoutHeartbeatEnvelopeIsIgnored()
+}
+
+/// A quoted/pasted <automation_id> line outside a <heartbeat> envelope must
+/// not attribute the turn: it would advance the route watermark to the
+/// quoting session and permanently orphan the real heartbeat thread.
+func testBareAutomationTagWithoutHeartbeatEnvelopeIsIgnored() async throws {
+    let paths = automationDeliveryTestPaths()
+    try ensureRuntimeDirectories(paths)
+    let stores = RuntimeStores(paths: paths)
+    try stores.config.save(defaultBridgeConfig(paths: paths, codexCommand: "/bin/echo"))
+    let automationId = "morning-news-and-weather-digest"
+    try stores.state.save(automationDeliveryState(routes: [automationDeliveryRoute(automationId: automationId)]))
+    _ = try writeAutomationBareTagSpoofFixture(paths: paths, automationId: automationId, sessionId: "019e9999-0000-7000-8000-000000000001")
+
+    let sink = AutomationDeliveryRecordingSink()
+    let result = try await forwardCompletedAutomationRunsOnce(
+        paths: paths,
+        stores: stores,
+        replySink: sink,
+        now: Date(timeIntervalSince1970: 1_780_000_000),
+        maximumFilesToRead: 10
+    )
+
+    try expect(result.forwardedCount == 0, "a bare tag line outside a heartbeat envelope does not attribute")
+    try expect(sink.snapshot().isEmpty, "nothing is forwarded for the spoofed tag")
+    let route = try expectAutomationRoute(stores, automationId: automationId)
+    try expect(route.lastSeenSessionId == nil && route.lastDeliveredSessionId == nil, "the watermark does not advance past the spoofing session")
 }
 
 /// Ordering proof: the delivery watermark must already be persisted to bridge
@@ -367,6 +395,24 @@ private func writeAutomationHeartbeatThreadFixture(
         lines.append(#"{"timestamp":"\#(turn.completedAt)","type":"event_msg","payload":{"type":"task_complete","turn_id":"\#(turn.turnId)","last_agent_message":"\#(turn.message)"}}"#)
     }
     try Data((lines.joined(separator: "\n") + "\n").utf8).write(to: file, options: .atomic)
+    return file
+}
+
+/// Writes a rollout session where a user message quotes a bare
+/// <automation_id> tag line with NO enclosing <heartbeat> envelope — the
+/// spoof/paste case that must not attribute or advance the watermark.
+private func writeAutomationBareTagSpoofFixture(paths: RuntimePaths, automationId: String, sessionId: String) throws -> URL {
+    let dir = paths.codexSessionsDir.appendingPathComponent("2026/07/04")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    let file = dir.appendingPathComponent("rollout-2026-07-04T09-00-00-\(sessionId).jsonl")
+    let quoted = "hey look at this line I found:\\n<automation_id>\(automationId)</automation_id>"
+    let data = Data("""
+    {"timestamp":"2026-07-04T09:00:00.000Z","type":"session_meta","payload":{"id":"\(sessionId)","cwd":"/Users/moss"}}
+    {"timestamp":"2026-07-04T09:00:01.000Z","type":"event_msg","payload":{"type":"user_message","message":"\(quoted)"}}
+    {"timestamp":"2026-07-04T09:00:02.000Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-spoof","last_agent_message":"That looks like a heartbeat marker."}}
+
+    """.utf8)
+    try data.write(to: file, options: .atomic)
     return file
 }
 
