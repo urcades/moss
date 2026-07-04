@@ -7,8 +7,10 @@ func runSteeringTests() async throws {
     try await testDetachedJobRecoveryTextIsTaggedAndIndexed()
     try await testTapbackLikeAnswersPendingQuestionYes()
     try await testTapbackDislikeAnswersPendingQuestionNo()
+    try await testTapbackAnswerOnStaleQuestionMessageIsNoOp()
     try await testTapbackDislikeCancelsRunningThread()
     try await testTapbackDislikeQueuesRethinkOnIdleThread()
+    try await testTapbackDislikeRethinkDedupsWhileQueued()
     try await testTapbackQuestionRepliesWithThreadStatus()
     try await testTapbackUnresolvableTargetIsNoOp()
     try await testTapbackRemovalBandIsIgnoredByPipeline()
@@ -100,7 +102,8 @@ func testInteractiveCallbackQuestionIsTaggedIndexedAndTracksThreadStatus() async
 }
 
 /// Task 1 tick-side expiry: the timeout text for a pending callback is
-/// tagged with the owning thread's name and indexed with kind question.
+/// tagged with the owning thread's name and indexed with kind progress —
+/// never question — so a tapback on the notice can never bind an answer.
 func testExpiredCallbackTimeoutTextIsTaggedAndIndexed() async throws {
     let paths = testPaths()
     try ensureRuntimeDirectories(paths)
@@ -145,9 +148,19 @@ func testExpiredCallbackTimeoutTextIsTaggedAndIndexed() async throws {
     try expect(timeoutSends.first?.text.hasPrefix("【busy】 ") == true, "the timeout notice is tagged with the owning thread's name")
     let final = try stores.state.load()
     let timeoutRef = final.sentMessageIndex?.last { $0.guid == timeoutSends.first?.dbGuid }
-    try expect(timeoutRef?.messageKind == .question, "the timeout notice is indexed with kind question")
+    try expect(timeoutRef?.messageKind == .progress, "the timeout notice is indexed with kind progress so it can never bind a tapback answer")
     try expect(timeoutRef?.threadKey == "busy", "the timeout notice is indexed under the owning thread")
     try expect(final.pendingInteractiveCallback == nil, "the expired callback is cleared")
+
+    // A 👍 anchored to the timeout NOTICE is a no-op — progress messages
+    // have no like action, so the notice can never answer anything.
+    await service.handleTapback(makeTapback(rowId: 20, guid: "tap-timeout-notice", type: 2001, targetGuid: timeoutSends.first!.dbGuid))
+
+    try expect(sink.repliesSnapshot().count == 1, "a like on the timeout notice never texts a reply")
+    let afterTapback = try stores.state.load()
+    try expect(afterTapback.pendingInteractiveCallback == nil, "a like on the timeout notice never resurrects a callback")
+    let log = (try? String(contentsOf: paths.logsDir.appendingPathComponent("swift-helper.log"), encoding: .utf8)) ?? ""
+    try expect(log.contains("INFO No tapback action for liked on a progress message \(timeoutSends.first!.dbGuid)"), "the timeout-notice tapback is info-logged as a no-op")
 }
 
 /// Task 1 detached-job recovery: the "job stopped" text is tagged with the
@@ -199,8 +212,10 @@ func testDetachedJobRecoveryTextIsTaggedAndIndexed() async throws {
 // MARK: - Task 2: tapback vocabulary v1
 
 /// Shared seed for the tapback answer tests: a waiting thread whose job owns
-/// the pending callback, a second live thread so tags apply, and an indexed
-/// question send to anchor the tapback to.
+/// the pending callback (bound to its question message via questionGuid), a
+/// second live thread so tags apply, and two indexed question sends — the
+/// stale one from an earlier callback and the current one the tapback must
+/// anchor to.
 private func makeTapbackAnswerFixture() throws -> (stores: RuntimeStores, service: BridgeService, sink: SteeringCapturingReplySink) {
     let paths = testPaths()
     try ensureRuntimeDirectories(paths)
@@ -223,8 +238,10 @@ private func makeTapbackAnswerFixture() throws -> (stores: RuntimeStores, servic
         prompt: "Ship it?",
         createdAt: "2026-07-03T11:55:00.000Z",
         expiresAt: "2026-07-03T13:00:00.000Z",
-        status: "pending"
+        status: "pending",
+        questionGuid: "question-guid"
     )
+    seeded.appendSentMessageRef(SentMessageRef(guid: "stale-question-guid", threadKey: "probe", sentAt: "2026-07-03T11:40:00.000Z", kind: .question))
     seeded.appendSentMessageRef(SentMessageRef(guid: "question-guid", threadKey: "probe", sentAt: "2026-07-03T11:55:00.000Z", kind: .question))
     try stores.state.save(seeded)
     let sink = SteeringCapturingReplySink()
@@ -285,6 +302,31 @@ func testTapbackDislikeAnswersPendingQuestionNo() async throws {
     try expect(after.pendingInteractiveCallback?.responseText == "no", "the synthesized answer is \"no\"")
     try expect(after.thread(forKey: "probe")?.threadStatus == .running, "the answered thread resumes running")
     try expect(sink.repliesSnapshot().contains { $0.text.hasPrefix("【probe】 Got it.") }, "the tapback answer is confirmed like a texted reply")
+}
+
+/// Message-level binding: a 👍 anchored to an OLD question message while a
+/// NEWER callback pends is an info-logged no-op — only a tapback anchored to
+/// the pending callback's own question message answers it.
+func testTapbackAnswerOnStaleQuestionMessageIsNoOp() async throws {
+    let (stores, service, sink) = try makeTapbackAnswerFixture()
+    let paths = stores.paths
+    try await service.initialize()
+
+    await service.handleTapback(makeTapback(rowId: 5, guid: "tap-stale", type: 2001, targetGuid: "stale-question-guid"))
+
+    let after = try stores.state.load()
+    try expect(after.pendingInteractiveCallback?.status == "pending", "a like anchored to a stale question leaves the newer callback pending")
+    try expect(after.thread(forKey: "probe")?.threadStatus == .waitingForUser, "the waiting thread is untouched")
+    try expect(sink.repliesSnapshot().isEmpty, "a stale-question like never texts a reply")
+    let log = (try? String(contentsOf: paths.logsDir.appendingPathComponent("swift-helper.log"), encoding: .utf8)) ?? ""
+    try expect(log.contains("INFO Ignoring tapback answer \"yes\" for thread probe: the tapback anchors to stale-question-guid, not the pending callback's question question-guid."), "the stale anchor is info-logged")
+
+    // The same callback still answers when the tapback anchors to ITS question.
+    await service.handleTapback(makeTapback(rowId: 6, guid: "tap-current", type: 2001, targetGuid: "question-guid"))
+
+    let final = try stores.state.load()
+    try expect(final.pendingInteractiveCallback?.status == "answered", "a like anchored to the current question still answers the callback")
+    try expect(final.pendingInteractiveCallback?.responseText == "yes", "the synthesized answer is \"yes\"")
 }
 
 /// 👎 on a running thread's reply/progress message cancels that thread's job.
@@ -369,6 +411,48 @@ func testTapbackDislikeQueuesRethinkOnIdleThread() async throws {
     try expect(replies.first?.text == "【quiet】 revised answer", "the revision arrives tagged with the thread's name")
 }
 
+/// A second 👎 while the first rethink is still queued is an info-logged
+/// skip: the next turn carries the rethink prompt exactly once.
+func testTapbackDislikeRethinkDedupsWhileQueued() async throws {
+    let paths = testPaths()
+    try ensureRuntimeDirectories(paths)
+    let stores = RuntimeStores(paths: paths)
+    var config = defaultBridgeConfig(paths: paths)
+    config.allowedSender = "+15206099095"
+    config.batchWindowMs = 1
+    try stores.config.save(config)
+    var seeded = defaultBridgeState()
+    seeded.upsertThread(BridgeThread.forTesting(key: "quiet"))
+    seeded.upsertThread(BridgeThread.forTesting(key: "other"))
+    seeded.appendSentMessageRef(SentMessageRef(guid: "reply-guid", threadKey: "quiet", sentAt: "2026-07-03T11:58:00.000Z", kind: .reply))
+    try stores.state.save(seeded)
+    let sink = SteeringCapturingReplySink()
+    let backend = SteeringRecordingCodexBackend(response: "revised once", sessionIdToReturn: "sess-rethink-dedup")
+    let fixedNow = DateCodec.parse("2026-07-03T12:00:00.000Z")!
+    let service = BridgeService(
+        paths: paths,
+        stores: stores,
+        makeSource: { _ in SteeringQueueMessageSource(messages: []) },
+        makeReplySink: { _ in sink },
+        makeCodex: { _ in backend },
+        now: { fixedNow }
+    )
+    try await service.initialize()
+
+    await service.handleTapback(makeTapback(rowId: 8, guid: "tap-rethink-one", type: 2002, targetGuid: "reply-guid"))
+    await service.handleTapback(makeTapback(rowId: 9, guid: "tap-rethink-two", type: 2002, targetGuid: "reply-guid"))
+    _ = try await service.tick()
+
+    let final = try await waitForSteeringState(stores) { state in
+        backend.invocationsSnapshot().count == 1 && state.thread(forKey: "quiet")?.activeJob == nil
+    }
+    let prompt = backend.invocationsSnapshot().first?.promptText ?? ""
+    try expect(prompt.components(separatedBy: tapbackRethinkPromptText).count == 2, "the deduped turn carries the rethink prompt exactly once")
+    try expect(final.thread(forKey: "quiet")?.threadStatus == .idle, "the deduped rethink turn finishes back at idle")
+    let log = (try? String(contentsOf: paths.logsDir.appendingPathComponent("swift-helper.log"), encoding: .utf8)) ?? ""
+    try expect(log.contains("INFO Skipping rethink for thread quiet: a pending batch already carries the rethink prompt."), "the duplicate dislike is info-logged as a skip")
+}
+
 /// ❓ on any bridge message replies immediately with a plain-words status of
 /// that thread — no Codex call.
 func testTapbackQuestionRepliesWithThreadStatus() async throws {
@@ -418,7 +502,9 @@ func testTapbackQuestionRepliesWithThreadStatus() async throws {
     let quietStatus = replies[1].text
     try expect(quietStatus.hasPrefix("【quiet】 is idle."), "the idle thread's status names the thread and its state")
     try expect(quietStatus.contains("Summary: Built the sticky header."), "the idle thread's status includes the thread summary")
-    try expect(quietStatus.contains("Last activity: "), "the idle thread's status includes the last activity timestamp")
+    // forTesting's lastActivityAt is 2026-07-03T00:00:00Z; the fixed clock is
+    // 12:00Z, so the plain-words phrase is deterministic.
+    try expect(quietStatus.contains("Last activity: 12h ago"), "the idle thread's status renders last activity as a plain-words relative phrase")
     let after = try stores.state.load()
     let statusRef = after.sentMessageIndex?.last { $0.guid == replies[0].dbGuid }
     try expect(statusRef?.threadKey == "busy", "the status reply is indexed under its thread")

@@ -322,9 +322,9 @@ public final class BridgeService: @unchecked Sendable {
         }
         switch (tapback, ref.messageKind) {
         case (.liked, .some(.question)):
-            await answerPendingCallback(fromTapback: message, thread: thread, answer: "yes")
+            await answerPendingCallback(fromTapback: message, thread: thread, anchorGuid: targetGuid, answer: "yes")
         case (.disliked, .some(.question)):
-            await answerPendingCallback(fromTapback: message, thread: thread, answer: "no")
+            await answerPendingCallback(fromTapback: message, thread: thread, anchorGuid: targetGuid, answer: "no")
         case (.disliked, .some(.reply)), (.disliked, .some(.progress)):
             await steerThreadForDislike(fromTapback: message, threadKey: thread.key)
         case (.questioned, _):
@@ -337,13 +337,21 @@ public final class BridgeService: @unchecked Sendable {
     /// 👍/👎 on a still-pending question answers the callback with a
     /// synthesized yes/no through the normal reply path, so the blocking
     /// waiter, job bookkeeping, and tagged confirmation all behave exactly
-    /// as if the user had texted the word.
-    private func answerPendingCallback(fromTapback message: MessageItem, thread: BridgeThread, answer: String) async {
+    /// as if the user had texted the word. Binding is message-level: when
+    /// the callback recorded its question send's guid, the tapback must be
+    /// anchored to that exact message — a 👍 on an OLDER question can never
+    /// answer a newer callback. A nil questionGuid (legacy state, or a sink
+    /// without delivery guids) keeps the thread-level behavior.
+    private func answerPendingCallback(fromTapback message: MessageItem, thread: BridgeThread, anchorGuid: String, answer: String) async {
         guard let callback = state.pendingInteractiveCallback,
               callback.status == "pending",
               let jobId = thread.activeJob?.jobId,
               callback.jobId == jobId else {
             logBridgeServiceInfo("Ignoring tapback answer \"\(answer)\" for thread \(thread.key): no pending interactive callback belongs to that thread's job.")
+            return
+        }
+        guard callback.questionGuid == nil || callback.questionGuid == anchorGuid else {
+            logBridgeServiceInfo("Ignoring tapback answer \"\(answer)\" for thread \(thread.key): the tapback anchors to \(anchorGuid), not the pending callback's question \(callback.questionGuid ?? "?").")
             return
         }
         var synthetic = message
@@ -373,6 +381,15 @@ public final class BridgeService: @unchecked Sendable {
         }
         guard let thread = state.thread(forKey: threadKey), thread.isLive(now: now()), thread.threadStatus == .idle else {
             logBridgeServiceInfo("No dislike action for thread \(threadKey): it is neither running nor idle and live (vocabulary v1); ignoring.")
+            return
+        }
+        // Dedup: a second 👎 while the rethink is still queued would just
+        // double the same prompt in the next turn; skip it.
+        let rethinkAlreadyQueued = state.pendingBatches?.contains { batch in
+            batch.threadKey == threadKey && batch.items.contains { $0.text == tapbackRethinkPromptText }
+        } ?? false
+        if rethinkAlreadyQueued {
+            logBridgeServiceInfo("Skipping rethink for thread \(threadKey): a pending batch already carries the rethink prompt.")
             return
         }
         var synthetic = message
@@ -416,9 +433,24 @@ public final class BridgeService: @unchecked Sendable {
             if let summary = thread.summary, !summary.isEmpty {
                 lines.append("Summary: \(summary)")
             }
-            lines.append("Last activity: \(thread.lastActivityAt)")
+            lines.append("Last activity: \(plainWordsRelativeAge(of: thread.lastActivityAt))")
         }
         return lines.joined(separator: "\n")
+    }
+
+    /// Plain-words age of an ISO stamp against the injected clock ("just
+    /// now", "3m ago", "2h ago", "5d ago") — deterministic in tests because
+    /// it computes from now(). An unparseable stamp falls back to the raw
+    /// string.
+    private func plainWordsRelativeAge(of stamp: String) -> String {
+        guard let date = DateCodec.parse(stamp) else { return stamp }
+        let seconds = max(0, now().timeIntervalSince(date))
+        if seconds < 60 { return "just now" }
+        let minutes = Int(seconds / 60)
+        if minutes < 60 { return "\(minutes)m ago" }
+        let hours = minutes / 60
+        if hours < 24 { return "\(hours)h ago" }
+        return "\(hours / 24)d ago"
     }
 
     private func plainWordsThreadStatus(_ status: ThreadStatus) -> String {
@@ -611,13 +643,15 @@ public final class BridgeService: @unchecked Sendable {
             }
         }
         try saveStateSnapshot()
+        // Indexed as progress, not question: a timeout NOTICE must never be
+        // able to bind a tapback answer to a later callback.
         try await sendReplyRecording(
             makeReplySink(config),
             recipient: callback.recipient,
             service: callback.service,
             text: taggedTextIfThreadKnown("The pending Codex prompt timed out waiting for your reply.", threadKey: owningKey),
             threadKey: owningKey,
-            kind: .question
+            kind: .progress
         )
         try mutateStateAndSave { state in
             state.clearPendingInteractiveCallback()
@@ -682,7 +716,7 @@ public final class BridgeService: @unchecked Sendable {
 
         Reply here with your answer, or send /cancel.
         """
-        try runAsyncBlocking {
+        let questionGuid = try runAsyncBlocking {
             try await self.sendReplyRecording(
                 replySink,
                 recipient: recipient,
@@ -692,11 +726,21 @@ public final class BridgeService: @unchecked Sendable {
                 kind: .question
             )
         }
+        // Message-level answer binding: remember which send asked this
+        // callback's question so only a tapback anchored to that exact
+        // message can answer it.
+        if let questionGuid {
+            try? mutateStateAndSave { state in
+                state.setPendingInteractiveCallbackQuestionGuid(callbackId: callbackId, questionGuid: questionGuid)
+            }
+        }
         guard let answer = try waitForInteractiveCallbackAnswer(callbackId: callbackId, until: deadline) else {
             markInteractiveCallbackFinished(callbackId: callbackId, status: "timedOut", failureText: "Timed out waiting for a Messages reply.")
             // The turn continues with a cancel response, so the thread goes
             // back to running rather than staying parked on waitingForUser.
             setThreadStatus(.running, threadKey: owningKey)
+            // Indexed as progress, not question: a timeout NOTICE must never
+            // be able to bind a tapback answer to a later callback.
             try runAsyncBlocking {
                 try await self.sendReplyRecording(
                     replySink,
@@ -704,7 +748,7 @@ public final class BridgeService: @unchecked Sendable {
                     service: service,
                     text: self.taggedTextIfThreadKnown("The pending Codex prompt timed out waiting for your reply.", threadKey: owningKey),
                     threadKey: owningKey,
-                    kind: .question
+                    kind: .progress
                 )
             }
             return interactiveCallbackCancelResponse(method: method, answer: nil, params: params)
@@ -1926,12 +1970,17 @@ public final class BridgeService: @unchecked Sendable {
         }
     }
 
-    public func sendReplyRecording(_ replySink: ReplySink, recipient: String, service: String, text: String, threadKey: String? = nil, kind: SentMessageKind = .reply) async throws {
+    /// Returns the delivery guid recorded for the send (nil when the sink's
+    /// evidence carries none), so callers can bind follow-up behavior — like
+    /// tapback answers — to the exact message that was sent.
+    @discardableResult
+    public func sendReplyRecording(_ replySink: ReplySink, recipient: String, service: String, text: String, threadKey: String? = nil, kind: SentMessageKind = .reply) async throws -> String? {
         let attemptId = recordOutboundSendStarted(kind: "text", recipient: recipient, service: service, artifact: nil, body: text)
         do {
             let evidence = try await replySink.sendReply(recipient: recipient, service: service, text: text)
             recordOutboundSendCompleted(attemptId: attemptId, evidence: evidence)
             indexSentMessageGuid(evidence: evidence, threadKey: threadKey, kind: kind)
+            return evidence.dbGuid
         } catch {
             recordOutboundSendFailed(attemptId: attemptId, error: error, retryable: true)
             throw error

@@ -644,8 +644,12 @@ public struct PendingInteractiveCallback: Codable, Equatable, Sendable {
     public var responseRowId: Int64?
     public var responseGuid: String?
     public var answeredAt: String?
+    /// Guid of the bridge-sent message that asked this callback's question.
+    /// A tapback answer must anchor to exactly this message; nil (legacy
+    /// states, or sinks without delivery guids) keeps thread-level binding.
+    public var questionGuid: String?
 
-    public init(callbackId: String, jobId: String? = nil, jsonRpcId: String? = nil, method: String, recipient: String, service: String, prompt: String, createdAt: String, expiresAt: String? = nil, status: String, failureText: String? = nil, responseText: String? = nil, responseRowId: Int64? = nil, responseGuid: String? = nil, answeredAt: String? = nil) {
+    public init(callbackId: String, jobId: String? = nil, jsonRpcId: String? = nil, method: String, recipient: String, service: String, prompt: String, createdAt: String, expiresAt: String? = nil, status: String, failureText: String? = nil, responseText: String? = nil, responseRowId: Int64? = nil, responseGuid: String? = nil, answeredAt: String? = nil, questionGuid: String? = nil) {
         self.callbackId = callbackId
         self.jobId = jobId
         self.jsonRpcId = jsonRpcId
@@ -661,6 +665,7 @@ public struct PendingInteractiveCallback: Codable, Equatable, Sendable {
         self.responseRowId = responseRowId
         self.responseGuid = responseGuid
         self.answeredAt = answeredAt
+        self.questionGuid = questionGuid
     }
 }
 

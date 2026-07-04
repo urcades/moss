@@ -210,6 +210,18 @@ extension BridgeState {
         pendingInteractiveCallback = nil
     }
 
+    /// Binds the pending callback to the guid of the message that asked its
+    /// question, so tapback answers can be required to anchor to that exact
+    /// send. No-ops when the slot has moved on to a different callback or
+    /// already left "pending".
+    mutating func setPendingInteractiveCallbackQuestionGuid(callbackId: String, questionGuid: String) {
+        guard var callback = pendingInteractiveCallback,
+              callback.callbackId == callbackId,
+              callback.status == "pending" else { return }
+        callback.questionGuid = questionGuid
+        pendingInteractiveCallback = callback
+    }
+
     mutating func markPendingInteractiveCallbackAnswered(message: MessageItem, answeredAt: String) -> PendingInteractiveCallback? {
         guard var callback = pendingInteractiveCallback, callback.status == "pending" else { return nil }
         callback.status = "answered"
