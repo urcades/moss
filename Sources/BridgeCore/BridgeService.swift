@@ -266,7 +266,27 @@ public final class BridgeService: @unchecked Sendable {
             jobQueue.enqueueLocalCommand(command, message)
             return
         }
-        appendToPendingBatch(config: config, message: message, threadKey: resolveAnchoredThreadKey(message))
+        let anchorKey = resolveAnchoredThreadKey(message)
+        let openedBatch = appendToPendingBatch(config: config, message: message, threadKey: anchorKey)
+        if openedBatch, let anchorKey, state.runningThreadKeys().contains(anchorKey) {
+            await sendSteeringQueuedAck(config: config, message: message, threadKey: anchorKey)
+        }
+    }
+
+    /// Task 3 steering ack (Phase 2): an anchored text routed to a RUNNING
+    /// thread queues behind the current job, so tell the sender immediately.
+    /// Callers gate on batch-open (the appended batch's item count hitting 1)
+    /// so multi-message batches ack exactly once, and this is a direct send —
+    /// not the throttled progress-update path — so the ack is throttle-exempt.
+    private func sendSteeringQueuedAck(config: BridgeConfig, message: MessageItem, threadKey: String) async {
+        try? await sendReplyRecording(
+            makeReplySink(config),
+            recipient: message.handleId,
+            service: message.service,
+            text: taggedText(steeringQueuedAckText, threadKey: threadKey),
+            threadKey: threadKey,
+            kind: .progress
+        )
     }
 
     /// Phase 1 routing: inline-reply anchor or nothing.
@@ -430,14 +450,23 @@ public final class BridgeService: @unchecked Sendable {
         shouldDeferMessageForMissingAttachments(message, now: now)
     }
 
-    private func appendToPendingBatch(config: BridgeConfig, message: MessageItem, threadKey: String?) {
+    /// Returns true when the append opened a fresh batch for the message's
+    /// destination (its item count is 1 after the mutation) — the once-per-
+    /// batch-open signal the steering ack keys on.
+    @discardableResult
+    private func appendToPendingBatch(config: BridgeConfig, message: MessageItem, threadKey: String?) -> Bool {
         let messageDate = DateCodec.parse(message.receivedAt) ?? now()
-        let finalized = stateBox.mutate { state in
-            state.appendPendingBatchMessage(message, threadKey: threadKey, batchWindowMs: config.batchWindowMs, messageDate: messageDate)
+        let (finalized, openedBatch) = stateBox.mutate { state -> (PendingBatch?, Bool) in
+            let finalized = state.appendPendingBatchMessage(message, threadKey: threadKey, batchWindowMs: config.batchWindowMs, messageDate: messageDate)
+            let opened = state.pendingBatches?
+                .first { $0.threadKey == threadKey && $0.handleId == message.handleId && $0.service == message.service }?
+                .items.count == 1
+            return (finalized, opened)
         }
         if let finalized {
             jobQueue.enqueuePromptBatch(finalized)
         }
+        return openedBatch
     }
 
     @discardableResult
@@ -2586,6 +2615,10 @@ public func shouldDeferMessageForMissingAttachments(
 
 /// Follow-up prompt queued when a 👎 lands on an idle thread's reply.
 public let tapbackRethinkPromptText = "The user rejected your previous answer with a thumbs-down. Stop and rethink the approach, then revise."
+
+/// One-line acknowledgment texted (once per batch open) when an anchored
+/// message is queued behind a RUNNING thread's current job.
+public let steeringQueuedAckText = "(queued — applies when the current step finishes)"
 
 public let emptyTrustedSendersWarningText = "No trusted senders configured: the bridge is running but will ignore all inbound messages until one is added via Trusted Senders or mossctl."
 

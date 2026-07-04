@@ -12,6 +12,8 @@ func runSteeringTests() async throws {
     try await testTapbackQuestionRepliesWithThreadStatus()
     try await testTapbackUnresolvableTargetIsNoOp()
     try await testTapbackRemovalBandIsIgnoredByPipeline()
+    try await testSteeringAckOncePerBatchAtRunningThreadAndBatchRunsAfterCompletion()
+    try await testSteeringAckAbsentForAnchoredTextAtIdleThread()
 }
 
 /// Task 1 callback flow: the "Codex needs your input…" send is tagged with
@@ -515,6 +517,131 @@ func testTapbackRemovalBandIsIgnoredByPipeline() async throws {
     try expect(log.contains("INFO Ignoring associated message tap-removal with type 3001"), "the removal is info-logged, not warned")
 }
 
+// MARK: - Task 3: steering ack for texts queued at running threads
+
+/// Anchored texts arriving while their thread is RUNNING get exactly one
+/// immediate ack per batch open — not one per message — and the queued batch
+/// still runs through the normal pipeline once the current job finishes.
+func testSteeringAckOncePerBatchAtRunningThreadAndBatchRunsAfterCompletion() async throws {
+    let paths = testPaths()
+    try ensureRuntimeDirectories(paths)
+    let stores = RuntimeStores(paths: paths)
+    var config = defaultBridgeConfig(paths: paths)
+    config.allowedSender = "+15206099095"
+    config.batchWindowMs = 1
+    try stores.config.save(config)
+    var seeded = defaultBridgeState()
+    seeded.upsertThread(BridgeThread.forTesting(key: "busy"))
+    // A second live thread so taggedText actually prefixes 【busy】.
+    seeded.upsertThread(BridgeThread.forTesting(key: "other"))
+    seeded.appendSentMessageRef(SentMessageRef(guid: "busy-guid", threadKey: "busy", sentAt: "2026-07-03T11:58:00.000Z", kind: .reply))
+    try stores.state.save(seeded)
+    func anchored(rowId: Int64, guid: String, text: String, receivedAt: String) -> MessageItem {
+        MessageItem(
+            rowId: rowId, guid: guid, text: text,
+            handleId: "+15206099095", service: "iMessage",
+            receivedAt: receivedAt, attachments: [],
+            threadOriginatorGuid: "busy-guid"
+        )
+    }
+    let source = SteeringQueueMessageSource(messages: [
+        anchored(rowId: 1, guid: "steer-start", text: "begin the refactor", receivedAt: "2026-01-01T00:00:00.000Z")
+    ])
+    let sink = SteeringCapturingReplySink()
+    let backend = SteeringGatedFirstInvocationBackend(firstResponse: "first answer", laterResponse: "revised per steering")
+    let service = BridgeService(
+        paths: paths,
+        stores: stores,
+        makeSource: { _ in source },
+        makeReplySink: { _ in sink },
+        makeCodex: { _ in backend },
+        now: Date.init
+    )
+    try await service.initialize()
+
+    _ = try await service.tick()
+    _ = try await waitForSteeringState(stores) { state in
+        state.thread(forKey: "busy")?.activeJob != nil
+    }
+    try expect(sink.repliesSnapshot().isEmpty, "the job-starting text arrived at an idle thread, so no ack is sent")
+
+    // Two anchored messages with the same receivedAt land in one batch: the
+    // first opens it (ack), the second only extends it (no second ack).
+    source.append(anchored(rowId: 2, guid: "steer-two", text: "steer part one", receivedAt: "2026-01-01T00:00:01.000Z"))
+    source.append(anchored(rowId: 3, guid: "steer-three", text: "steer part two", receivedAt: "2026-01-01T00:00:01.000Z"))
+    _ = try await service.tick()
+
+    let acks = sink.repliesSnapshot().filter { $0.text.contains(steeringQueuedAckText) }
+    try expect(acks.count == 1, "a multi-message batch queued at a running thread acks exactly once, got \(acks.count)")
+    try expect(acks.first?.text == "【busy】 \(steeringQueuedAckText)", "the ack is tagged with the running thread's name")
+    let afterAck = try stores.state.load()
+    let ackRef = afterAck.sentMessageIndex?.last { $0.guid == acks.first?.dbGuid }
+    try expect(ackRef?.messageKind == .progress, "the ack is indexed with kind progress")
+    try expect(ackRef?.threadKey == "busy", "the ack is indexed under the running thread")
+    try expect(afterAck.thread(forKey: "busy")?.activeJob != nil, "the running job is untouched by the queued steering batch")
+
+    backend.release()
+    _ = try await waitForSteeringState(stores) { state in
+        state.thread(forKey: "busy")?.activeJob == nil
+    }
+    _ = try await service.tick()
+    let final = try await waitForSteeringState(stores) { state in
+        backend.invocationsSnapshot().count == 2 && state.thread(forKey: "busy")?.activeJob == nil
+    }
+    let steeringPrompt = backend.invocationsSnapshot().last?.promptText ?? ""
+    try expect(steeringPrompt.contains("steer part one"), "the queued batch runs after job completion and carries the first steering text")
+    try expect(steeringPrompt.contains("steer part two"), "the queued batch carries the second steering text in the same turn")
+    try expect(final.thread(forKey: "busy")?.threadStatus == .idle, "the steering turn finishes back at idle")
+    try expect(sink.repliesSnapshot().filter { $0.text.contains(steeringQueuedAckText) }.count == 1, "running the queued batch never re-acks")
+    let steeringReplies = try await waitForSteeringReplies(sink, count: 3)
+    try expect(steeringReplies.contains { $0.text == "【busy】 revised per steering" }, "the steering turn's reply arrives tagged")
+}
+
+/// Anchored texts at an idle thread route exactly as before: no ack, the
+/// batch just starts the thread's next turn.
+func testSteeringAckAbsentForAnchoredTextAtIdleThread() async throws {
+    let paths = testPaths()
+    try ensureRuntimeDirectories(paths)
+    let stores = RuntimeStores(paths: paths)
+    var config = defaultBridgeConfig(paths: paths)
+    config.allowedSender = "+15206099095"
+    config.batchWindowMs = 1
+    try stores.config.save(config)
+    var seeded = defaultBridgeState()
+    seeded.upsertThread(BridgeThread.forTesting(key: "quiet"))
+    seeded.upsertThread(BridgeThread.forTesting(key: "other"))
+    seeded.appendSentMessageRef(SentMessageRef(guid: "quiet-guid", threadKey: "quiet", sentAt: "2026-07-03T11:58:00.000Z", kind: .reply))
+    try stores.state.save(seeded)
+    let source = SteeringQueueMessageSource(messages: [
+        MessageItem(
+            rowId: 1, guid: "idle-anchored", text: "tweak the footer",
+            handleId: "+15206099095", service: "iMessage",
+            receivedAt: "2026-01-01T00:00:00.000Z", attachments: [],
+            threadOriginatorGuid: "quiet-guid"
+        )
+    ])
+    let sink = SteeringCapturingReplySink()
+    let backend = SteeringRecordingCodexBackend(response: "footer tweaked", sessionIdToReturn: "sess-idle-ack")
+    let service = BridgeService(
+        paths: paths,
+        stores: stores,
+        makeSource: { _ in source },
+        makeReplySink: { _ in sink },
+        makeCodex: { _ in backend },
+        now: Date.init
+    )
+    try await service.initialize()
+
+    _ = try await service.tick()
+    let final = try await waitForSteeringState(stores) { state in
+        backend.invocationsSnapshot().count == 1 && state.thread(forKey: "quiet")?.activeJob == nil
+    }
+    try expect(final.thread(forKey: "quiet")?.threadStatus == .idle, "the anchored turn finishes back at idle")
+    let replies = try await waitForSteeringReplies(sink, count: 1)
+    try expect(!replies.contains { $0.text.contains(steeringQueuedAckText) }, "an anchored text at an idle thread never acks")
+    try expect(replies.first?.text == "【quiet】 footer tweaked", "the anchored turn's reply arrives tagged, with no ack before it")
+}
+
 // MARK: - Fixtures
 
 final class SteeringQueueMessageSource: MessageSource, @unchecked Sendable {
@@ -628,6 +755,66 @@ final class SteeringGatedResponderBackend: CodexBackend, @unchecked Sendable {
             try await Task.sleep(nanoseconds: 20_000_000)
         }
         return CodexResponse(text: "Callback completed with \(answer).", sessionId: "thread-steering", stdout: "", stderr: "", args: [], outputPath: "")
+    }
+}
+
+/// Records every invocation; the FIRST invocation holds its turn open until
+/// `release()` (so a thread stays deterministically running while queued
+/// steering texts arrive), and later invocations answer immediately.
+final class SteeringGatedFirstInvocationBackend: CodexBackend, @unchecked Sendable {
+    struct Invocation {
+        var sessionId: String?
+        var promptText: String
+    }
+
+    private let lock = NSLock()
+    private var invocations: [Invocation] = []
+    private var released = false
+    private let firstResponse: String
+    private let laterResponse: String
+
+    init(firstResponse: String, laterResponse: String) {
+        self.firstResponse = firstResponse
+        self.laterResponse = laterResponse
+    }
+
+    func release() {
+        lock.lock()
+        released = true
+        lock.unlock()
+    }
+
+    func invocationsSnapshot() -> [Invocation] {
+        lock.lock()
+        defer { lock.unlock() }
+        return invocations
+    }
+
+    private func isReleased() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return released
+    }
+
+    /// Records the invocation and returns its 1-based ordinal.
+    private func record(_ invocation: Invocation) -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        invocations.append(invocation)
+        return invocations.count
+    }
+
+    func invoke(_ request: PromptRequest, sessionId: String?, onEvent: (@Sendable (CodexStreamEvent) -> Void)?) async throws -> CodexResponse {
+        let ordinal = record(Invocation(sessionId: sessionId, promptText: request.promptText))
+        onEvent?(.sessionStarted("thread-steering-gated"))
+        onEvent?(.turnStarted("turn-steering-gated-\(ordinal)"))
+        guard ordinal == 1 else {
+            return CodexResponse(text: laterResponse, sessionId: "thread-steering-gated", stdout: "", stderr: "", args: [], outputPath: "")
+        }
+        while !isReleased() {
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        return CodexResponse(text: firstResponse, sessionId: "thread-steering-gated", stdout: "", stderr: "", args: [], outputPath: "")
     }
 }
 
