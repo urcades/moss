@@ -3606,7 +3606,10 @@ struct BridgeCoreFocusedTests {
 
         let replies = await sink.repliesSnapshot()
         try expect(replies.map(\.text) == ["final answer only"], "progress and milestone events are state-only, not SMS replies")
-        let state = try stores.state.load()
+        // The reply is sent before clearActiveJob runs in the detached job
+        // task (see BridgeService.runActiveCodexJob), so poll for the
+        // cleared state rather than asserting immediately after the reply.
+        let state = try await waitForState(stores, timeout: 3) { $0.activeJob == nil }
         try expect(state.codexSession.sessionId == "thread-progress", "progress test keeps app-server thread id")
         try expect(state.activeJob == nil, "progress test clears completed active job")
     }
@@ -3870,7 +3873,10 @@ struct BridgeCoreFocusedTests {
         let request = await backend.requestSnapshot()
         try expect(request?.promptText.contains("Use Computer Use to play Dungeon Crawl Stone Soup.") == true, "replayed prompt contains original request")
         try expect(request?.promptText.contains("Ok try again") == false, "replayed prompt does not replace original with retry text")
-        let state = try stores.state.load()
+        // The reply is sent before clearActiveJob runs in the detached job
+        // task (see BridgeService.runActiveCodexJob), so poll for the
+        // cleared state rather than asserting immediately after the reply.
+        let state = try await waitForState(stores, timeout: 3) { $0.activeJob == nil && $0.lastRecoverablePromptBatch == nil }
         try expect(state.lastRecoverablePromptBatch == nil, "successful retry clears recoverable batch")
         try expect(state.activeJob == nil, "successful retry clears active job")
     }
