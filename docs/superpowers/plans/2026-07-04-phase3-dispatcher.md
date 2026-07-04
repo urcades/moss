@@ -46,3 +46,15 @@ Consistency script green; all suites green.
 
 ## Gate (before merge)
 Deterministic suites; live evidence once the user sets `codex.dispatchModel`: an unanchored follow-up text routes into the existing thread (tagged reply, same session), a clearly-new topic opens a new thread, `/new` escape hatch works. Documented as opt-in.
+
+---
+
+## Before default-on (recorded from review, 2026-07-04)
+
+`dispatchRouteIfEnabled` runs inside `startPromptBatch`, which the queued-job
+drain executes on the tick loop's path — so a slow dispatch call can hold the
+poll loop for up to the full `threadDispatchTimeoutCapMs` (30s), delaying
+message pickup and other queued work for that window. Acceptable while the
+dispatcher is opt-in; before it becomes the default, either move the dispatch
+call off the tick loop (into the job task, alongside the Codex invocation it
+precedes) or drop the timeout cap to ~10s.

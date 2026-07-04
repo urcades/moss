@@ -12,6 +12,8 @@ func runDispatcherTests() async throws {
     try await testDispatcherContinueAtRunningThreadQueuesAndAcksOnce()
     try await testDispatcherFailureFallsBackToNewThread()
     try await testNewThreadEscapeHatchSkipsDispatcherAndNamesThread()
+    try await testNewThreadEscapeHatchBypassesPendingCallback()
+    try await testDispatcherDigestScopedToBatchSender()
 }
 
 // MARK: - Task 1: config knob + dispatch decision engine
@@ -417,6 +419,144 @@ func testNewThreadEscapeHatchSkipsDispatcherAndNamesThread() async throws {
     try expect(created?.displayName == "build-me-a-parser", "the new thread is named from the remainder")
     try expect(created?.summary == "build me a parser", "the seeded summary is the stripped preview")
     try expect(final.thread(forKey: "blog")?.closedAt == nil, "the existing thread is untouched")
+}
+
+/// "/new <text>" must reach startPromptBatch even while an interactive
+/// callback is pending: the escape hatch is exempt from callback capture,
+/// the callback stays pending, and the remainder-named thread is created.
+func testNewThreadEscapeHatchBypassesPendingCallback() async throws {
+    let paths = testPaths()
+    try ensureRuntimeDirectories(paths)
+    let stores = RuntimeStores(paths: paths)
+    var config = defaultBridgeConfig(paths: paths)
+    config.allowedSender = "+15206099095"
+    config.batchWindowMs = 1
+    try stores.config.save(config)
+    var seeded = defaultBridgeState()
+    // nil expiresAt: the callback can never expire mid-test under the real
+    // clock, so a consumed answer is the only way it stops being pending.
+    seeded.pendingInteractiveCallback = PendingInteractiveCallback(
+        callbackId: "cb-pending",
+        method: "item/tool/requestUserInput",
+        recipient: "+15206099095",
+        service: "iMessage",
+        prompt: "Pick an option",
+        createdAt: "2026-07-04T12:00:00.000Z",
+        status: "pending"
+    )
+    try stores.state.save(seeded)
+    let source = SteeringQueueMessageSource(messages: [
+        MessageItem(
+            rowId: 1, guid: "escape-callback-1", text: "/new build a parser",
+            handleId: "+15206099095", service: "iMessage",
+            receivedAt: "2026-07-04T12:00:05.000Z", attachments: []
+        )
+    ])
+    let sink = SteeringCapturingReplySink()
+    let backend = DispatcherScriptedCodexBackend(steps: [
+        .init(response: "parser thread started", sessionIdToReturn: "sess-parser")
+    ])
+    let service = BridgeService(
+        paths: paths,
+        stores: stores,
+        makeSource: { _ in source },
+        makeReplySink: { _ in sink },
+        makeCodex: { _ in backend },
+        now: Date.init
+    )
+    try await service.initialize()
+
+    try expect(
+        !service.shouldRouteToPendingInteractiveCallback(MessageItem(
+            rowId: 99, guid: "escape-probe", text: "  /NEW build a parser",
+            handleId: "+15206099095", service: "iMessage",
+            receivedAt: "2026-07-04T12:00:04.000Z", attachments: []
+        )),
+        "the escape hatch exemption trims whitespace and ignores case"
+    )
+    try expect(
+        service.shouldRouteToPendingInteractiveCallback(MessageItem(
+            rowId: 100, guid: "plain-answer-probe", text: "option two please",
+            handleId: "+15206099095", service: "iMessage",
+            receivedAt: "2026-07-04T12:00:04.500Z", attachments: []
+        )),
+        "an ordinary text is still consumed as the callback's answer"
+    )
+
+    _ = try await service.tick()
+    let final = try await waitForSteeringState(stores) { state in
+        state.thread(forKey: "build-a-parser") != nil
+            && state.thread(forKey: "build-a-parser")?.activeJob == nil
+    }
+    try expect(final.pendingInteractiveCallback?.status == "pending", "the pending callback is not consumed by the escape hatch")
+    try expect(final.pendingInteractiveCallback?.responseText == nil, "no answer text is captured for the callback")
+    try expect(final.thread(forKey: "build-a-parser")?.displayName == "build-a-parser", "the escape hatch still creates the remainder-named thread")
+    let invocations = backend.invocationsSnapshot()
+    try expect(invocations.count == 1, "exactly one job runs for the escape-hatch batch")
+    try expect(invocations.first?.promptText.contains("build a parser") == true, "the job prompt carries the remainder text")
+}
+
+/// The dispatcher digest is scoped to the batch's sender: another
+/// recipient's live thread is never offered to the model, and a stray
+/// `continue` decision naming it is rejected (its key is outside the scoped
+/// liveKeys), falling back to a new thread instead of landing the batch in
+/// someone else's thread.
+func testDispatcherDigestScopedToBatchSender() async throws {
+    let paths = testPaths()
+    try ensureRuntimeDirectories(paths)
+    let stores = RuntimeStores(paths: paths)
+    var config = defaultBridgeConfig(paths: paths)
+    config.allowedSender = "+15206099095"
+    config.batchWindowMs = 1
+    config.codex.dispatchModel = "dispatch-mini"
+    try stores.config.save(config)
+    var seeded = defaultBridgeState()
+    var blog = BridgeThread.forTesting(key: "blog")
+    blog.summary = "Writing the launch post"
+    seeded.upsertThread(blog)
+    var foreign = BridgeThread.forTesting(key: "family-recap", recipient: "+15550123")
+    foreign.codexThreadId = "sess-family"
+    foreign.summary = "Weekend recap for the family chat"
+    seeded.upsertThread(foreign)
+    try stores.state.save(seeded)
+    let source = SteeringQueueMessageSource(messages: [
+        MessageItem(
+            rowId: 1, guid: "scoped-1", text: "add a weekend recap section",
+            handleId: "+15206099095", service: "iMessage",
+            receivedAt: "2026-01-01T00:00:00.000Z", attachments: []
+        )
+    ])
+    let sink = SteeringCapturingReplySink()
+    let backend = DispatcherScriptedCodexBackend(steps: [
+        .init(response: #"{"action":"continue","threadKey":"family-recap"}"#, sessionIdToReturn: nil),
+        .init(response: "recap section drafted", sessionIdToReturn: "sess-recap")
+    ])
+    let service = BridgeService(
+        paths: paths,
+        stores: stores,
+        makeSource: { _ in source },
+        makeReplySink: { _ in sink },
+        makeCodex: { _ in backend },
+        now: Date.init
+    )
+    try await service.initialize()
+
+    _ = try await service.tick()
+    let final = try await waitForSteeringState(stores) { state in
+        state.thread(forKey: "add-a-weekend-recap-section") != nil
+            && state.thread(forKey: "add-a-weekend-recap-section")?.activeJob == nil
+    }
+    let invocations = backend.invocationsSnapshot()
+    let dispatch = invocations.first
+    try expect(dispatch?.promptText.contains(dispatchPromptMarker) == true, "the first invocation is the routing call")
+    try expect(dispatch?.promptText.contains("blog |") == true, "the sender's own live thread is offered in the digest")
+    try expect(dispatch?.promptText.contains("family-recap") == false, "another recipient's thread never appears in the digest")
+    let job = invocations.last
+    try expect(job?.sessionId == nil, "the fallback thread starts fresh instead of resuming the foreign thread's session")
+    try expect(final.thread(forKey: "family-recap")?.activeJob == nil, "the foreign thread never receives the batch")
+    try expect(final.thread(forKey: "family-recap")?.summary == "Weekend recap for the family chat", "the foreign thread is untouched")
+    try expect(final.thread(forKey: "add-a-weekend-recap-section") != nil, "the rejected foreign continue falls back to a new thread")
+    try expect(final.threads?.count == 3, "blog and the foreign thread remain beside the batch's own new thread")
 }
 
 // MARK: - Fixtures

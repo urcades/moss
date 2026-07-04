@@ -605,6 +605,13 @@ public final class BridgeService: @unchecked Sendable {
         if message.attachments.isEmpty, localCommandName(message.text) != nil {
             return false
         }
+        // "/new <text>" is the Phase 3 new-thread escape hatch, deliberately
+        // NOT a local command (bare "/new" is caught above): it must reach
+        // startPromptBatch to force a fresh thread, so a pending callback
+        // never swallows it as its answer.
+        if message.text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("/new ") {
+            return false
+        }
         // Anchor-aware routing: an inline reply anchored to a DIFFERENT thread
         // than the callback's owning job routes normally instead of being
         // consumed as the callback answer. When the callback's job or its
@@ -1811,7 +1818,13 @@ public final class BridgeService: @unchecked Sendable {
               !batchLooksLikeBridgeSmokeProbe(batch) else {
             return nil
         }
-        let live = state.liveThreads(now: now())
+        // Scope the digest to the batch's sender: another recipient's threads
+        // are never offered to the model, and (because liveKeys derives from
+        // the same filtered list) a stray `continue` decision naming one is
+        // rejected by the parser and falls back to a new thread.
+        let live = state.liveThreads(now: now()).filter {
+            $0.recipient == batch.handleId && $0.service == batch.service
+        }
         guard !live.isEmpty else { return nil }
         var dispatchConfig = config
         dispatchConfig.codex.model = dispatchModel
