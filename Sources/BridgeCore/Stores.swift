@@ -467,7 +467,10 @@ private func mergeAutomationRoute(incoming: CodexAutomationRoute, existing: Code
         createdAt: min(incoming.createdAt, existing.createdAt),
         lastSeenSessionId: lastSeenSessionId,
         lastDeliveredSessionId: lastDeliveredSessionId,
-        lastDeliveredAt: latestNonNilTimestamp(incoming.lastDeliveredAt, existing.lastDeliveredAt)
+        lastDeliveredAt: latestNonNilTimestamp(incoming.lastDeliveredAt, existing.lastDeliveredAt),
+        // Stable once chosen: newest-wins/backfill so a save that predates
+        // the first delivery can never erase the persisted thread key.
+        threadKey: incoming.threadKey ?? existing.threadKey
     )
 }
 

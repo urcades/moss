@@ -470,6 +470,10 @@ public struct CodexAutomationRoute: Codable, Equatable, Sendable {
     public var lastSeenSessionId: String?
     public var lastDeliveredSessionId: String?
     public var lastDeliveredAt: String?
+    /// Stable key of the pinned registry thread that anchors this route's
+    /// deliveries. Persisted on first delivery so the route never re-slugs
+    /// even if other threads later claim similar display names.
+    public var threadKey: String?
 
     public init(
         automationId: String,
@@ -481,7 +485,8 @@ public struct CodexAutomationRoute: Codable, Equatable, Sendable {
         createdAt: String,
         lastSeenSessionId: String? = nil,
         lastDeliveredSessionId: String? = nil,
-        lastDeliveredAt: String? = nil
+        lastDeliveredAt: String? = nil,
+        threadKey: String? = nil
     ) {
         self.automationId = automationId
         self.name = name
@@ -493,6 +498,7 @@ public struct CodexAutomationRoute: Codable, Equatable, Sendable {
         self.lastSeenSessionId = lastSeenSessionId
         self.lastDeliveredSessionId = lastDeliveredSessionId
         self.lastDeliveredAt = lastDeliveredAt
+        self.threadKey = threadKey
     }
 }
 

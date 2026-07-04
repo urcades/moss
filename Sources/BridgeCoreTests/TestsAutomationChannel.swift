@@ -1,0 +1,430 @@
+import BridgeCore
+import Foundation
+
+/// Phase 4 automation-channel suite: automation routes anchored to pinned
+/// registry threads, indexed delivery sends, and reply-to-digest routing.
+func runAutomationChannelTests() async throws {
+    try await testAutomationDeliveryCreatesPinnedRegistryThreadOnce()
+    try await testAutomationDeliveryHonorsPersistedThreadKey()
+    try await testAutomationDeliveryNonHeartbeatRouteThreadHasNilCodexThreadId()
+    try await testAutomationDeliverySendIndexedAsAutomationKind()
+    try await testReplyToDigestContinuesHeartbeatThread()
+    try testAutomationRouteThreadKeyMergeRoundTrip()
+}
+
+/// First delivery slugs the route name into a stable pinned thread; later
+/// deliveries reuse the persisted key instead of re-slugging, update
+/// activity, and never create a second thread.
+func testAutomationDeliveryCreatesPinnedRegistryThreadOnce() async throws {
+    let paths = automationDeliveryTestPaths()
+    try ensureRuntimeDirectories(paths)
+    let stores = RuntimeStores(paths: paths)
+    try stores.config.save(defaultBridgeConfig(paths: paths, codexCommand: "/bin/echo"))
+    let automationId = "morning-news-and-weather-digest"
+    let heartbeatThreadId = "019e93e4-8d75-7ad3-aef7-0d7610c25fdf"
+    var seeded = automationDeliveryState(routes: [
+        automationChannelRoute(automationId: automationId, name: "Morning News and Weather Digest")
+    ])
+    seeded.threads = []
+    try stores.state.save(seeded)
+    try writeAutomationChannelToml(paths: paths, automationId: automationId, name: "Morning News and Weather Digest", targetThreadId: heartbeatThreadId)
+    try writeAutomationHeartbeatThreadFixture(
+        paths: paths,
+        automationId: automationId,
+        sessionId: heartbeatThreadId,
+        turns: [(turnId: "turn-day-1", completedAt: "2026-07-03T11:03:57.242Z", message: "Thursday digest: extreme heat.")]
+    )
+
+    let firstResult = try await forwardCompletedAutomationRunsOnce(
+        paths: paths,
+        stores: stores,
+        replySink: AutomationDeliveryRecordingSink(),
+        now: Date(timeIntervalSince1970: 1_782_000_000),
+        maximumFilesToRead: 10
+    )
+    try expect(firstResult.forwardedCount == 1, "first heartbeat run forwards")
+    let afterFirst = try stores.state.load()
+    let expectedKey = "morning-news-and-weather-digest"
+    let firstThread = afterFirst.thread(forKey: expectedKey)
+    try expect(firstThread != nil, "delivery creates the route's registry thread keyed by the name slug")
+    try expect(firstThread?.pinned == true, "the automation thread is pinned")
+    try expect(firstThread?.displayName == expectedKey, "the automation thread display name is the slug")
+    try expect(firstThread?.recipient == "+15550100" && firstThread?.service == "iMessage", "the automation thread carries the route's recipient and service")
+    try expect(firstThread?.codexThreadId == heartbeatThreadId, "the automation thread anchors the heartbeat target thread id")
+    try expect(afterFirst.automationRoutes?.first?.threadKey == expectedKey, "the chosen thread key is persisted on the route")
+    let firstCreatedAt = firstThread?.createdAt
+
+    // The scheduler appends the next day's run to the same heartbeat file.
+    try writeAutomationHeartbeatThreadFixture(
+        paths: paths,
+        automationId: automationId,
+        sessionId: heartbeatThreadId,
+        turns: [
+            (turnId: "turn-day-1", completedAt: "2026-07-03T11:03:57.242Z", message: "Thursday digest: extreme heat."),
+            (turnId: "turn-day-2", completedAt: "2026-07-04T11:01:58.411Z", message: "Friday digest: rain later.")
+        ]
+    )
+    let secondResult = try await forwardCompletedAutomationRunsOnce(
+        paths: paths,
+        stores: stores,
+        replySink: AutomationDeliveryRecordingSink(),
+        now: Date(timeIntervalSince1970: 1_782_086_400),
+        maximumFilesToRead: 10
+    )
+    try expect(secondResult.forwardedCount == 1, "the next heartbeat turn forwards once")
+    let afterSecond = try stores.state.load()
+    try expect(afterSecond.threads?.count == 1, "later deliveries reuse the pinned thread instead of creating another")
+    let secondThread = afterSecond.thread(forKey: expectedKey)
+    try expect(secondThread?.createdAt == firstCreatedAt, "the pinned thread keeps its original createdAt")
+    try expect((secondThread?.lastActivityAt ?? "") > (firstThread?.lastActivityAt ?? ""), "a later delivery stamps fresh activity")
+    try expect(afterSecond.automationRoutes?.first?.threadKey == expectedKey, "the persisted thread key is stable across runs")
+}
+
+/// A route with a persisted threadKey never re-slugs — delivery reuses the
+/// exact key, revives a closed thread, and refreshes its Codex session to
+/// the declared heartbeat target.
+func testAutomationDeliveryHonorsPersistedThreadKey() async throws {
+    let paths = automationDeliveryTestPaths()
+    try ensureRuntimeDirectories(paths)
+    let stores = RuntimeStores(paths: paths)
+    try stores.config.save(defaultBridgeConfig(paths: paths, codexCommand: "/bin/echo"))
+    let automationId = "morning-news-and-weather-digest"
+    let heartbeatThreadId = "019e93e4-8d75-7ad3-aef7-0d7610c25fdf"
+    var route = automationChannelRoute(automationId: automationId, name: "Morning News and Weather Digest")
+    route.threadKey = "digest-legacy"
+    var seeded = automationDeliveryState(routes: [route])
+    seeded.threads = [BridgeThread(
+        key: "digest-legacy",
+        displayName: "digest-legacy",
+        recipient: "+15550100",
+        service: "iMessage",
+        codexThreadId: "stale-session",
+        createdAt: "2026-06-01T00:00:00.000Z",
+        lastActivityAt: "2026-06-01T00:00:00.000Z",
+        closedAt: "2026-06-02T00:00:00.000Z"
+    )]
+    try stores.state.save(seeded)
+    try writeAutomationChannelToml(paths: paths, automationId: automationId, name: "Morning News and Weather Digest", targetThreadId: heartbeatThreadId)
+    try writeAutomationHeartbeatThreadFixture(
+        paths: paths,
+        automationId: automationId,
+        sessionId: heartbeatThreadId,
+        turns: [(turnId: "turn-day-1", completedAt: "2026-07-03T11:03:57.242Z", message: "Thursday digest: extreme heat.")]
+    )
+
+    let result = try await forwardCompletedAutomationRunsOnce(
+        paths: paths,
+        stores: stores,
+        replySink: AutomationDeliveryRecordingSink(),
+        now: Date(timeIntervalSince1970: 1_782_000_000),
+        maximumFilesToRead: 10
+    )
+
+    try expect(result.forwardedCount == 1, "run forwards for a route with a persisted thread key")
+    let state = try stores.state.load()
+    try expect(state.threads?.count == 1, "the persisted key is reused instead of slugging a second thread")
+    let thread = state.thread(forKey: "digest-legacy")
+    try expect(thread?.closedAt == nil, "a new delivery revives the closed automation thread")
+    try expect(thread?.pinned == true, "the revived thread is pinned")
+    try expect(thread?.codexThreadId == heartbeatThreadId, "the declared heartbeat target overrides a stale session id")
+    try expect(state.automationRoutes?.first?.threadKey == "digest-legacy", "the persisted thread key never re-slugs")
+}
+
+/// Routes whose automation.toml declares no target_thread_id (legacy cron
+/// automations) still get a pinned thread, but with no Codex session bound.
+func testAutomationDeliveryNonHeartbeatRouteThreadHasNilCodexThreadId() async throws {
+    let paths = automationDeliveryTestPaths()
+    try ensureRuntimeDirectories(paths)
+    let stores = RuntimeStores(paths: paths)
+    try stores.config.save(defaultBridgeConfig(paths: paths, codexCommand: "/bin/echo"))
+    let automationId = "alpha-daily-digest"
+    var seeded = automationDeliveryState(routes: [automationDeliveryRoute(automationId: automationId)])
+    seeded.threads = []
+    try stores.state.save(seeded)
+    try writeAutomationChannelToml(paths: paths, automationId: automationId, name: automationId, targetThreadId: nil)
+    try writeAutomationDeliverySessionFixture(
+        paths: paths,
+        automationId: automationId,
+        sessionId: "019e20ff-4dca-7571-9425-0713bddb0d73",
+        fileStamp: "2026-05-13T07-01-03",
+        completedAt: "2026-05-13T11:05:16.869Z",
+        message: "Alpha digest ready."
+    )
+
+    let result = try await forwardCompletedAutomationRunsOnce(
+        paths: paths,
+        stores: stores,
+        replySink: AutomationDeliveryRecordingSink(),
+        now: Date(timeIntervalSince1970: 1_778_650_000),
+        maximumFilesToRead: 10
+    )
+
+    try expect(result.forwardedCount == 1, "non-heartbeat run forwards")
+    let state = try stores.state.load()
+    let thread = state.thread(forKey: "alpha-daily-digest")
+    try expect(thread != nil, "non-heartbeat routes still get a pinned registry thread")
+    try expect(thread?.pinned == true, "non-heartbeat automation thread is pinned")
+    try expect(thread?.codexThreadId == nil, "a route without a declared heartbeat target binds no Codex session")
+}
+
+/// Through the bridge tick, the delivery send is recorded and indexed under
+/// the route's thread with kind .automation so anchors and tapbacks resolve.
+func testAutomationDeliverySendIndexedAsAutomationKind() async throws {
+    let paths = automationDeliveryTestPaths()
+    try ensureRuntimeDirectories(paths)
+    let stores = RuntimeStores(paths: paths)
+    var config = defaultBridgeConfig(paths: paths, codexCommand: "/bin/echo")
+    config.allowedSender = "+15206099095"
+    try stores.config.save(config)
+    let automationId = "morning-news-and-weather-digest"
+    let heartbeatThreadId = "019e93e4-8d75-7ad3-aef7-0d7610c25fdf"
+    try stores.state.save(automationDeliveryState(routes: [
+        automationChannelRoute(automationId: automationId, name: "Morning News and Weather Digest", recipient: "+15206099095")
+    ]))
+    try writeAutomationChannelToml(paths: paths, automationId: automationId, name: "Morning News and Weather Digest", targetThreadId: heartbeatThreadId)
+    try writeAutomationHeartbeatThreadFixture(
+        paths: paths,
+        automationId: automationId,
+        sessionId: heartbeatThreadId,
+        turns: [(turnId: "turn-day-1", completedAt: "2026-07-03T11:03:57.242Z", message: "Thursday digest: extreme heat.")]
+    )
+    let sink = AutomationChannelSequencedSink(guidPrefix: "automation-sent")
+    let fixedNow = DateCodec.parse("2026-07-03T12:00:00.000Z")!
+    let service = BridgeService(
+        paths: paths,
+        stores: stores,
+        makeSource: { _ in AutomationChannelStagedSource(stages: []) },
+        makeReplySink: { _ in sink },
+        makeCodex: { _ in AutomationChannelRecordingBackend(response: "unused", sessionIdToReturn: "sess-unused") },
+        now: { fixedNow }
+    )
+    try await service.initialize()
+    _ = try await service.tick()
+
+    let replies = sink.snapshot()
+    try expect(replies.map(\.text) == ["Thursday digest: extreme heat."], "the tick forwards the digest once, untagged while it is the only live thread")
+    let state = try stores.state.load()
+    let expectedKey = "morning-news-and-weather-digest"
+    try expect(state.threadKey(forSentGuid: "automation-sent-1") == expectedKey, "the delivery guid is indexed under the automation thread")
+    let ref = state.sentMessageIndex?.first { $0.guid == "automation-sent-1" }
+    try expect(ref?.messageKind == .automation, "the delivery send is indexed with kind automation")
+    try expect(state.thread(forKey: expectedKey)?.pinned == true, "the tick-created automation thread is pinned")
+    try expect(state.thread(forKey: expectedKey)?.codexThreadId == heartbeatThreadId, "the tick-created automation thread binds the heartbeat session")
+}
+
+/// An inline reply to a delivered digest anchors into the automation thread
+/// and the follow-up turn resumes the automation's own Codex session.
+func testReplyToDigestContinuesHeartbeatThread() async throws {
+    let paths = automationDeliveryTestPaths()
+    try ensureRuntimeDirectories(paths)
+    let stores = RuntimeStores(paths: paths)
+    var config = defaultBridgeConfig(paths: paths, codexCommand: "/bin/echo")
+    config.allowedSender = "+15206099095"
+    config.batchWindowMs = 1
+    try stores.config.save(config)
+    let automationId = "morning-news-and-weather-digest"
+    let heartbeatThreadId = "019e93e4-8d75-7ad3-aef7-0d7610c25fdf"
+    try stores.state.save(automationDeliveryState(routes: [
+        automationChannelRoute(automationId: automationId, name: "Morning News and Weather Digest", recipient: "+15206099095")
+    ]))
+    try writeAutomationChannelToml(paths: paths, automationId: automationId, name: "Morning News and Weather Digest", targetThreadId: heartbeatThreadId)
+    try writeAutomationHeartbeatThreadFixture(
+        paths: paths,
+        automationId: automationId,
+        sessionId: heartbeatThreadId,
+        turns: [(turnId: "turn-day-1", completedAt: "2026-07-03T11:03:57.242Z", message: "Thursday digest: extreme heat.")]
+    )
+    let sink = AutomationChannelSequencedSink(guidPrefix: "digest-sent")
+    let reply = MessageItem(
+        rowId: 1, guid: "user-reply-1", text: "tell me more about the heat warning",
+        handleId: "+15206099095", service: "iMessage",
+        receivedAt: "2026-07-03T11:59:00.000Z", attachments: [],
+        threadOriginatorGuid: "digest-sent-1"
+    )
+    let source = AutomationChannelStagedSource(stages: [[], [reply]])
+    let backend = AutomationChannelRecordingBackend(response: "The heat warning runs through Saturday.", sessionIdToReturn: "sess-after-reply")
+    let fixedNow = DateCodec.parse("2026-07-03T12:00:00.000Z")!
+    let service = BridgeService(
+        paths: paths,
+        stores: stores,
+        makeSource: { _ in source },
+        makeReplySink: { _ in sink },
+        makeCodex: { _ in backend },
+        now: { fixedNow }
+    )
+    try await service.initialize()
+    _ = try await service.tick()
+
+    let expectedKey = "morning-news-and-weather-digest"
+    let afterDigest = try stores.state.load()
+    try expect(afterDigest.threadKey(forSentGuid: "digest-sent-1") == expectedKey, "the digest guid anchors the automation thread")
+
+    _ = try await service.tick()
+    let final = try await waitForAutomationChannelState(stores) { state in
+        state.thread(forKey: expectedKey)?.activeJob == nil && state.thread(forKey: expectedKey)?.codexThreadId == "sess-after-reply"
+    }
+    let invocations = backend.invocationsSnapshot()
+    try expect(invocations.count == 1, "the anchored digest reply runs exactly one codex job")
+    try expect(invocations.first?.sessionId == heartbeatThreadId, "the follow-up turn resumes the automation's own heartbeat session")
+    try expect(final.threads?.count == 1, "the digest reply lands on the automation thread instead of opening a new one")
+    let texts = sink.snapshot().map(\.text)
+    try expect(texts.contains { $0.contains("The heat warning runs through Saturday.") }, "the follow-up answer is sent back to the chat")
+}
+
+/// The concurrent-save merge backfills a missing threadKey and lets a newer
+/// save win, so the persisted key survives stale writers.
+func testAutomationRouteThreadKeyMergeRoundTrip() throws {
+    let paths = automationDeliveryTestPaths()
+    try ensureRuntimeDirectories(paths)
+    let stores = RuntimeStores(paths: paths)
+    var keyed = automationChannelRoute(automationId: "alpha-daily-digest", name: "Alpha Daily Digest")
+    keyed.threadKey = "alpha-daily-digest"
+    try stores.state.save(automationDeliveryState(routes: [keyed]))
+
+    // A stale writer that never saw the delivery saves the route without a key.
+    var stale = keyed
+    stale.threadKey = nil
+    try stores.state.save(automationDeliveryState(routes: [stale]))
+    let afterStaleSave = try stores.state.load()
+    try expect(afterStaleSave.automationRoutes?.first?.threadKey == "alpha-daily-digest", "a stale save without a thread key cannot erase the persisted key")
+
+    // A newer save carrying a key wins over the stored one.
+    var renamed = keyed
+    renamed.threadKey = "alpha-renamed"
+    try stores.state.save(automationDeliveryState(routes: [renamed]))
+    let afterRename = try stores.state.load()
+    try expect(afterRename.automationRoutes?.first?.threadKey == "alpha-renamed", "an incoming save with a thread key wins the merge")
+}
+
+// MARK: - Fixtures and fakes
+
+func automationChannelRoute(automationId: String, name: String, recipient: String = "+15550100") -> CodexAutomationRoute {
+    CodexAutomationRoute(
+        automationId: automationId,
+        name: name,
+        recipient: recipient,
+        service: "iMessage",
+        createdFromGuid: nil,
+        createdFromRowId: nil,
+        createdAt: "2026-05-12T00:00:00.000Z"
+    )
+}
+
+/// Writes an automation.toml in the Codex layout; a nil targetThreadId
+/// models a legacy cron automation without a heartbeat thread.
+func writeAutomationChannelToml(paths: RuntimePaths, automationId: String, name: String, targetThreadId: String?) throws {
+    let dir = paths.codexAutomationsDir.appendingPathComponent(automationId)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    var lines = [
+        "version = 1",
+        "id = \"\(automationId)\"",
+        "kind = \"\(targetThreadId == nil ? "cron" : "heartbeat")\"",
+        "name = \"\(name)\"",
+        "status = \"ACTIVE\""
+    ]
+    if let targetThreadId {
+        lines.append("target_thread_id = \"\(targetThreadId)\"")
+    }
+    try Data((lines.joined(separator: "\n") + "\n").utf8).write(to: dir.appendingPathComponent("automation.toml"), options: .atomic)
+}
+
+func waitForAutomationChannelState(_ stores: RuntimeStores, timeout: TimeInterval = 10, condition: (BridgeState) -> Bool) async throws -> BridgeState {
+    let deadline = Date().addingTimeInterval(timeout)
+    while Date() < deadline {
+        let state = try stores.state.load()
+        if condition(state) { return state }
+        try await Task.sleep(nanoseconds: 20_000_000)
+    }
+    throw TestFailure(description: "Timed out waiting for automation channel state condition")
+}
+
+/// Returns one stage of messages per fetch so ticks can interleave the
+/// digest delivery and the user's anchored reply.
+final class AutomationChannelStagedSource: MessageSource {
+    private var stages: [[MessageItem]]
+
+    init(stages: [[MessageItem]]) {
+        self.stages = stages
+    }
+
+    func initializeCursor(state: inout BridgeState) async throws {}
+
+    func fetchNewMessages(afterRowId: Int64) async throws -> [MessageItem] {
+        guard !stages.isEmpty else { return [] }
+        return stages.removeFirst().filter { $0.rowId > afterRowId }
+    }
+}
+
+/// Recording sink whose text sends return sequential delivery guids so
+/// sent-message indexing is observable.
+final class AutomationChannelSequencedSink: ReplySink, @unchecked Sendable {
+    struct Reply: Equatable {
+        var recipient: String
+        var service: String
+        var text: String
+    }
+
+    private let lock = NSLock()
+    private let guidPrefix: String
+    private var replies: [Reply] = []
+
+    init(guidPrefix: String) {
+        self.guidPrefix = guidPrefix
+    }
+
+    func snapshot() -> [Reply] {
+        lock.lock()
+        defer { lock.unlock() }
+        return replies
+    }
+
+    private func record(_ reply: Reply) -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        replies.append(reply)
+        return "\(guidPrefix)-\(replies.count)"
+    }
+
+    func sendReply(recipient: String, service: String, text: String) async throws -> OutboundDeliveryEvidence {
+        let guid = record(Reply(recipient: recipient, service: service, text: text))
+        return OutboundDeliveryEvidence(transport: "test", detail: "recorded automation channel reply", dbGuid: guid)
+    }
+
+    func sendAttachment(recipient: String, service: String, filePath: String) async throws -> OutboundDeliveryEvidence {
+        throw OutboundDeliveryFailure(message: "unexpected attachment send in automation channel test")
+    }
+}
+
+final class AutomationChannelRecordingBackend: CodexBackend, @unchecked Sendable {
+    struct Invocation {
+        var sessionId: String?
+        var promptText: String
+    }
+
+    private let lock = NSLock()
+    private var invocations: [Invocation] = []
+    private let response: String
+    private let sessionIdToReturn: String
+
+    init(response: String, sessionIdToReturn: String) {
+        self.response = response
+        self.sessionIdToReturn = sessionIdToReturn
+    }
+
+    func invocationsSnapshot() -> [Invocation] {
+        lock.lock()
+        defer { lock.unlock() }
+        return invocations
+    }
+
+    private func record(_ invocation: Invocation) {
+        lock.lock()
+        invocations.append(invocation)
+        lock.unlock()
+    }
+
+    func invoke(_ request: PromptRequest, sessionId: String?, onEvent: (@Sendable (CodexStreamEvent) -> Void)?) async throws -> CodexResponse {
+        record(Invocation(sessionId: sessionId, promptText: request.promptText))
+        return CodexResponse(text: response, sessionId: sessionIdToReturn, stdout: "", stderr: "", args: [], outputPath: "")
+    }
+}

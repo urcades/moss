@@ -190,13 +190,40 @@ public final class BridgeService: @unchecked Sendable {
     }
 
     private func forwardAutomationCompletions(config: BridgeConfig) async {
+        let sink = makeReplySink(config)
         _ = try? await forwardCompletedAutomationRunsOnce(
             paths: paths,
             stores: stores,
-            replySink: makeReplySink(config),
+            replySink: sink,
             now: now(),
-            maximumFilesToRead: 50
+            maximumFilesToRead: 50,
+            applyStateMutation: applyAutomationStateMutation,
+            sendDelivery: { delivery in
+                // Delivery sends anchor to the route's pinned registry thread:
+                // tagged like every other thread reply and indexed with kind
+                // .automation so inline replies and tapbacks resolve to it.
+                try await self.sendReplyRecording(
+                    sink,
+                    recipient: delivery.route.recipient,
+                    service: delivery.route.service,
+                    text: self.taggedTextIfThreadKnown(delivery.run.message, threadKey: delivery.threadKey),
+                    threadKey: delivery.threadKey,
+                    kind: .automation
+                )
+            }
         )
+    }
+
+    /// BridgeStateMutationApplier for automation forwarding: applies the
+    /// mutation to the in-memory state box (so the registry thread is visible
+    /// to anchor resolution immediately), persists it, and returns the
+    /// post-merge disk state so the caller's persisted-watermark check keeps
+    /// its original concurrent-save semantics.
+    private func applyAutomationStateMutation(_ mutation: (inout BridgeState) -> Void) throws -> BridgeState {
+        try mutateStateAndSave { state in
+            mutation(&state)
+        }
+        return try stores.state.load()
     }
 
     private func pruneExpiredStreamPublishLedger() throws {

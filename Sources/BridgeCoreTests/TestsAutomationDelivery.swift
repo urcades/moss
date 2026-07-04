@@ -311,7 +311,7 @@ func testAutomationScanReadBudgetKeepsActiveHeartbeatThread() throws {
     try expect(scan.runs.first?.message == "Thursday digest: extreme heat.", "budgeted scan still parses the heartbeat run")
 }
 
-private func automationDeliveryTestPaths() -> RuntimePaths {
+func automationDeliveryTestPaths() -> RuntimePaths {
     let root = URL(fileURLWithPath: NSTemporaryDirectory())
         .appendingPathComponent("MessagesCodexBridgeTests")
         .appendingPathComponent(UUID().uuidString)
@@ -326,7 +326,7 @@ private func automationDeliveryTestPaths() -> RuntimePaths {
     )
 }
 
-private func automationDeliveryRoute(automationId: String, recipient: String = "+15550100") -> CodexAutomationRoute {
+func automationDeliveryRoute(automationId: String, recipient: String = "+15550100") -> CodexAutomationRoute {
     CodexAutomationRoute(
         automationId: automationId,
         name: automationId,
@@ -338,7 +338,7 @@ private func automationDeliveryRoute(automationId: String, recipient: String = "
     )
 }
 
-private func automationDeliveryState(routes: [CodexAutomationRoute]) -> BridgeState {
+func automationDeliveryState(routes: [CodexAutomationRoute]) -> BridgeState {
     BridgeState(
         lastProcessedGuid: nil,
         lastProcessedRowId: 0,
@@ -349,7 +349,7 @@ private func automationDeliveryState(routes: [CodexAutomationRoute]) -> BridgeSt
     )
 }
 
-private func writeAutomationDeliverySessionFixture(
+func writeAutomationDeliverySessionFixture(
     paths: RuntimePaths,
     automationId: String,
     sessionId: String,
@@ -375,7 +375,7 @@ private func writeAutomationDeliverySessionFixture(
 /// turn-scoped `task_complete`. Rewriting with more turns models the scheduler
 /// appending the next day's run to the same file.
 @discardableResult
-private func writeAutomationHeartbeatThreadFixture(
+func writeAutomationHeartbeatThreadFixture(
     paths: RuntimePaths,
     automationId: String,
     sessionId: String,
@@ -436,7 +436,7 @@ private func setAutomationFixtureModificationDate(_ file: URL, to date: Date) th
     try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: file.path)
 }
 
-private func expectAutomationRoute(_ stores: RuntimeStores, automationId: String) throws -> CodexAutomationRoute {
+func expectAutomationRoute(_ stores: RuntimeStores, automationId: String) throws -> CodexAutomationRoute {
     guard let route = try stores.state.load().automationRoutes?.first(where: { $0.automationId == automationId }) else {
         throw TestFailure(description: "Expected automation route \(automationId) in bridge state")
     }
@@ -453,7 +453,7 @@ private struct AutomationDeliveryFailingSink: ReplySink {
     }
 }
 
-private final class AutomationDeliveryRecordingSink: ReplySink, @unchecked Sendable {
+final class AutomationDeliveryRecordingSink: ReplySink, @unchecked Sendable {
     struct Reply: Equatable {
         var recipient: String
         var service: String

@@ -105,6 +105,29 @@ public func completedCodexAutomationRuns(in sessionsDir: URL, routes: [CodexAuto
     completedCodexAutomationRunScan(in: sessionsDir, routes: routes).runs
 }
 
+/// One deliverable automation run, resolved against its route and (when the
+/// thread registry is migrated) the pinned registry thread anchoring it.
+public struct CodexAutomationDelivery: Sendable {
+    public var route: CodexAutomationRoute
+    public var run: CodexAutomationRunResult
+    /// Key of the route's pinned registry thread, or nil when the state has
+    /// no thread registry yet (pre-migration) and the send stays un-anchored.
+    public var threadKey: String?
+
+    public init(route: CodexAutomationRoute, run: CodexAutomationRunResult, threadKey: String?) {
+        self.route = route
+        self.run = run
+        self.threadKey = threadKey
+    }
+}
+
+/// Applies one bridge-state mutation and returns the state that is now
+/// visible to readers. The default (`stores.state.update`) is correct for
+/// standalone callers such as `codexmsgctl automation-forward`; the bridge
+/// helper passes its own applier so the mutation also lands in the service's
+/// in-memory state box.
+public typealias BridgeStateMutationApplier = ((inout BridgeState) -> Void) throws -> BridgeState
+
 /// Forwards each newly completed automation run to its Messages route with
 /// **at-most-once** delivery semantics:
 ///
@@ -113,7 +136,9 @@ public func completedCodexAutomationRuns(in sessionsDir: URL, routes: [CodexAuto
 ///    sink is invoked. If the bridge crashes after the persist but before the
 ///    send completes, at most that one automation message is lost — which is
 ///    preferred over double-texting the recipient (the previous send-then-save
-///    order re-delivered on the next poll after such a crash).
+///    order re-delivered on the next poll after such a crash). The same
+///    mutation ensures the route's pinned registry thread and persists the
+///    route's stable `threadKey`.
 /// 2. If the reply sink throws, the watermark is rolled back (best effort) and
 ///    persisted again so the run is retried on a later poll, then the sink
 ///    error is rethrown. Concurrent-save merging of automation routes is
@@ -126,14 +151,24 @@ public func completedCodexAutomationRuns(in sessionsDir: URL, routes: [CodexAuto
 /// 3. If the pre-send watermark does not persist visibly (a concurrent save
 ///    merged it away), the send is skipped for this poll rather than risking
 ///    a delivery the state cannot record.
+///
+/// `sendDelivery` lets the bridge helper route the send through its recording
+/// path (tagged text, sent-guid indexing with kind `.automation`); nil keeps
+/// the plain `replySink.sendReply` behavior for standalone callers, whose
+/// sends stay un-indexed by design.
 @discardableResult
 public func forwardCompletedAutomationRunsOnce(
     paths: RuntimePaths,
     stores: RuntimeStores,
     replySink: any ReplySink,
     now: Date = Date(),
-    maximumFilesToRead: Int? = 25
+    maximumFilesToRead: Int? = 25,
+    applyStateMutation: BridgeStateMutationApplier? = nil,
+    sendDelivery: ((CodexAutomationDelivery) async throws -> Void)? = nil
 ) async throws -> CodexAutomationForwardingResult {
+    let applyMutation: BridgeStateMutationApplier = applyStateMutation ?? { mutation in
+        try stores.state.update { state in mutation(&state) }
+    }
     let initialState = try stores.state.load()
     let routes = initialState.automationRoutes ?? []
     let scan = completedCodexAutomationRunScan(
@@ -155,15 +190,23 @@ public func forwardCompletedAutomationRunsOnce(
         // forward-biased state merge cannot reject the pre-send mark (which would
         // otherwise skip this run on every poll instead of retrying it).
         let deliveredAt = [run.completedAt ?? DateCodec.iso(now), route.lastDeliveredAt ?? ""].max() ?? DateCodec.iso(now)
-        let persisted = try stores.state.update { state in
+        let heartbeatThreadId = automationHeartbeatTargetThreadId(automationsDir: paths.codexAutomationsDir, automationId: run.automationId)
+        let threadStampedAt = DateCodec.iso(now)
+        let persisted = try applyMutation { state in
             state.markAutomationRouteDelivered(automationId: run.automationId, sessionId: run.sessionId, deliveredAt: deliveredAt)
+            state.ensureAutomationRouteThread(automationId: run.automationId, codexThreadId: heartbeatThreadId, at: threadStampedAt)
         }
         let persistedRoute = persisted.automationRoutes?.first(where: { $0.automationId == run.automationId })
         guard persistedRoute?.lastDeliveredSessionId == run.sessionId else { continue }
+        let delivery = CodexAutomationDelivery(route: route, run: run, threadKey: persistedRoute?.threadKey)
         do {
-            _ = try await replySink.sendReply(recipient: route.recipient, service: route.service, text: run.message)
+            if let sendDelivery {
+                try await sendDelivery(delivery)
+            } else {
+                _ = try await replySink.sendReply(recipient: route.recipient, service: route.service, text: run.message)
+            }
         } catch {
-            rollBackAutomationDeliveryWatermark(stores: stores, priorRoute: route, failedRun: run, attemptedDeliveredAt: deliveredAt)
+            rollBackAutomationDeliveryWatermark(applyMutation: applyMutation, priorRoute: route, failedRun: run, attemptedDeliveredAt: deliveredAt)
             throw error
         }
         forwardedCount += 1
@@ -172,12 +215,25 @@ public func forwardCompletedAutomationRunsOnce(
     return CodexAutomationForwardingResult(scan: scan, forwardedCount: forwardedCount)
 }
 
+/// Reads the automation's declared heartbeat target thread from
+/// `<automations>/<id>/automation.toml`. Returns nil when the file is
+/// missing or declares no non-empty `target_thread_id` (legacy cron
+/// automations), in which case the route's registry thread carries no
+/// Codex session until a reply-to-digest turn creates one.
+public func automationHeartbeatTargetThreadId(automationsDir: URL, automationId: String) -> String? {
+    let file = automationsDir.appendingPathComponent("\(automationId)/automation.toml")
+    guard let text = try? String(contentsOf: file, encoding: .utf8) else { return nil }
+    let target = tomlScalarValues(from: text)["target_thread_id"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let target, !target.isEmpty else { return nil }
+    return target
+}
+
 /// Restores a route's delivery watermark after a failed send so the run is
 /// retried on a later poll. Best effort: if the rollback save itself fails,
 /// the watermark stays advanced, which degrades to the documented crash case
 /// (the message is lost, the recipient is never double-texted).
 private func rollBackAutomationDeliveryWatermark(
-    stores: RuntimeStores,
+    applyMutation: BridgeStateMutationApplier,
     priorRoute: CodexAutomationRoute,
     failedRun: CodexAutomationRunResult,
     attemptedDeliveredAt: String
@@ -198,7 +254,7 @@ private func rollBackAutomationDeliveryWatermark(
         seenSessionId = placeholder
         deliveredSessionId = placeholder
     }
-    _ = try? stores.state.update { state in
+    _ = try? applyMutation { state in
         guard let index = state.automationRoutes?.firstIndex(where: { $0.automationId == failedRun.automationId }) else { return }
         state.automationRoutes?[index].lastSeenSessionId = seenSessionId
         state.automationRoutes?[index].lastDeliveredSessionId = deliveredSessionId
