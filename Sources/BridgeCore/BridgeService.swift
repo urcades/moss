@@ -1580,6 +1580,7 @@ public final class BridgeService: @unchecked Sendable {
     }
 
     func startPromptBatch(_ batch: PendingBatch) async throws {
+        var batch = batch
         let config = try stores.config.load()
         let replySink = makeReplySink(config)
         try await recoverPreviousImageReferenceIfNeeded(for: batch)
@@ -1592,10 +1593,42 @@ public final class BridgeService: @unchecked Sendable {
             )
             return
         }
+        // Phase 3 routing for unrouted batches: the "/new " escape hatch
+        // forces a fresh thread (dispatcher skipped, prefix stripped so the
+        // remainder is the prompt and preview); otherwise the opt-in
+        // dispatcher may re-target the batch at an existing live thread or
+        // propose the new thread's name. Any dispatcher failure falls
+        // through to Phase 1 behavior — a new slug-named thread.
+        var proposedThreadName: String?
+        if batch.threadKey == nil {
+            if let stripped = strippingNewThreadEscapeHatch(batch) {
+                batch = stripped
+            } else if let decision = await dispatchRouteIfEnabled(for: batch, config: config) {
+                switch decision.action {
+                case .continueThread(let key):
+                    batch.threadKey = key
+                    if state.runningThreadKeys().contains(key) {
+                        // The target thread is mid-job: append the items to
+                        // its keyed pending batch (normal order/window
+                        // semantics; finalize + drainQueue gating runs it
+                        // after the job) and ack once — the Phase 2
+                        // queued-steering ack processIncoming could not send
+                        // for a batch that was unanchored at that point.
+                        requeuePendingBatch(batch, config: config)
+                        if let origin = batch.items.first {
+                            await sendSteeringQueuedAck(config: config, message: origin, threadKey: key)
+                        }
+                        return
+                    }
+                case .newThread(let name):
+                    proposedThreadName = name
+                }
+            }
+        }
         let jobStartedAt = now()
         let jobId = UUID().uuidString
         let threadKey = try mutateStateAndSave { state -> String in
-            resolveOrCreateThread(for: batch, state: &state, config: config, now: jobStartedAt)
+            resolveOrCreateThread(for: batch, state: &state, config: config, now: jobStartedAt, proposedName: proposedThreadName)
         }
         // Stamp the resolved key onto the recoverable copy: an unanchored
         // batch arrives with threadKey nil, and an unkeyed recoverable slot
@@ -1668,13 +1701,17 @@ public final class BridgeService: @unchecked Sendable {
     }
 
     /// Reuses the batch's routed thread while it is still open; otherwise
-    /// creates a fresh thread keyed by a slug of the batch preview.
-    private func resolveOrCreateThread(for batch: PendingBatch, state: inout BridgeState, config: BridgeConfig, now nowDate: Date) -> String {
+    /// creates a fresh thread keyed by a slug of the dispatcher-proposed
+    /// name (when present) or the batch preview, seeding the bridge-side
+    /// summary the dispatcher digest reads from the batch preview.
+    private func resolveOrCreateThread(for batch: PendingBatch, state: inout BridgeState, config: BridgeConfig, now nowDate: Date, proposedName: String? = nil) -> String {
         if let key = batch.threadKey, let existing = state.thread(forKey: key), existing.closedAt == nil {
             return key
         }
         let existingKeys = (state.threads ?? []).map(\.key)
-        let key = threadKeySlug(from: buildBatchPreview(batch), existingKeys: existingKeys)
+        let trimmedProposedName = proposedName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let slugSource = trimmedProposedName.isEmpty ? buildBatchPreview(batch) : trimmedProposedName
+        let key = threadKeySlug(from: slugSource, existingKeys: existingKeys)
         let ttlMs = config.codex.effectiveThreadTtlMs(sessionTtlMs: config.sessionTtlMs)
         let thread = BridgeThread(
             key: key,
@@ -1682,6 +1719,7 @@ public final class BridgeService: @unchecked Sendable {
             recipient: batch.handleId,
             service: batch.service,
             cwd: config.codex.cwd,
+            summary: buildBatchPreview(batch),
             createdAt: DateCodec.iso(nowDate),
             lastActivityAt: DateCodec.iso(nowDate),
             expiresAt: DateCodec.iso(nowDate.addingTimeInterval(Double(ttlMs) / 1000))
@@ -1691,6 +1729,94 @@ public final class BridgeService: @unchecked Sendable {
         // pinned or running, it would otherwise be the only evictable candidate.
         state.enforceThreadCap(maxThreads: config.codex.effectiveMaxThreads, now: nowDate, protecting: [key])
         return key
+    }
+
+    /// "/new <text>" on the first item of an unrouted batch forces a fresh
+    /// thread: returns a copy with the prefix stripped (the remainder is the
+    /// prompt text and the preview/slug source), or nil when the batch does
+    /// not use the escape hatch. Bare "/new" never reaches here — it stays a
+    /// local reset command in bridgeLocalCommandName.
+    private func strippingNewThreadEscapeHatch(_ batch: PendingBatch) -> PendingBatch? {
+        guard let first = batch.items.first else { return nil }
+        let text = first.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard text.lowercased().hasPrefix("/new ") else { return nil }
+        let remainder = String(text.dropFirst("/new ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !remainder.isEmpty else { return nil }
+        var stripped = batch
+        stripped.items[0].text = remainder
+        return stripped
+    }
+
+    /// Phase 3 dispatcher seam: a one-shot Codex call (no session, dispatch
+    /// model, short timeout) that routes an unrouted batch onto an existing
+    /// live thread or a new one. Returns nil — Phase 1 new-thread behavior —
+    /// whenever the dispatcher is disabled (nil `codex.dispatchModel`), the
+    /// batch is already routed, it is a smoke/probe batch, no live thread
+    /// exists to continue into, or the call/parse fails: the dispatcher can
+    /// never block the pipeline.
+    func dispatchRouteIfEnabled(for batch: PendingBatch, config: BridgeConfig) async -> ThreadDispatchDecision? {
+        guard let dispatchModel = config.codex.effectiveDispatchModel,
+              batch.threadKey == nil,
+              !batchLooksLikeBridgeSmokeProbe(batch) else {
+            return nil
+        }
+        let live = state.liveThreads(now: now())
+        guard !live.isEmpty else { return nil }
+        var dispatchConfig = config
+        dispatchConfig.codex.model = dispatchModel
+        dispatchConfig.timeoutMs = min(config.timeoutMs, threadDispatchTimeoutCapMs)
+        let batchText = batch.items.map(\.text).joined(separator: "\n\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        let request = PromptRequest(
+            promptText: dispatchPrompt(registryDigest: live, batchText: batchText),
+            attachments: [],
+            threadName: "Route message"
+        )
+        do {
+            let response = try await makeCodex(dispatchConfig).invoke(request, sessionId: nil, onEvent: nil)
+            guard let decision = parseThreadDispatchDecision(response.text, liveKeys: Set(live.map(\.key))) else {
+                logBridgeServiceInfo("Dispatcher returned no usable decision for an unanchored batch; falling back to a new thread.")
+                return nil
+            }
+            logBridgeServiceInfo("Dispatcher decision for unanchored batch: \(threadDispatchDecisionLogText(decision)).")
+            return decision
+        } catch {
+            logBridgeServiceInfo("Dispatcher call failed (\(error)); falling back to a new thread.")
+            return nil
+        }
+    }
+
+    private func threadDispatchDecisionLogText(_ decision: ThreadDispatchDecision) -> String {
+        switch decision.action {
+        case .continueThread(let key): return "continue \(key)"
+        case .newThread(let name): return "new (\(name ?? "unnamed"))"
+        }
+    }
+
+    /// Smoke/probe batches are synthetic pipeline probes and must never
+    /// spend a dispatcher round-trip. Their threadKey is pre-routed anyway;
+    /// this marker check is belt and braces.
+    private func batchLooksLikeBridgeSmokeProbe(_ batch: PendingBatch) -> Bool {
+        batch.items.contains { $0.text.contains("CODEX_BRIDGE_SMOKE_") }
+    }
+
+    /// Re-queues a dispatcher-continued batch behind its RUNNING thread by
+    /// appending each item to the thread's keyed pending batch — the same
+    /// order/window semantics an anchored text would get — so the existing
+    /// finalize + drainQueue gating runs it once the current job finishes.
+    private func requeuePendingBatch(_ batch: PendingBatch, config: BridgeConfig) {
+        guard let threadKey = batch.threadKey else { return }
+        let finalized = stateBox.mutate { state -> [PendingBatch] in
+            var finalized: [PendingBatch] = []
+            for item in batch.items {
+                let messageDate = DateCodec.parse(item.receivedAt) ?? now()
+                if let closed = state.appendPendingBatchMessage(item, threadKey: threadKey, batchWindowMs: config.batchWindowMs, messageDate: messageDate) {
+                    finalized.append(closed)
+                }
+            }
+            return finalized
+        }
+        try? saveStateSnapshot()
+        for closed in finalized { jobQueue.enqueuePromptBatch(closed) }
     }
 
     /// Prefixes outbound text with the thread's display name, but only while
@@ -1836,6 +1962,10 @@ public final class BridgeService: @unchecked Sendable {
             _ = try? mutateStateAndSave { state in
                 state.updateThread(key: threadKey, now: now()) { thread in
                     thread.status = ThreadStatus.idle.rawValue
+                    // Bridge-side summary for the dispatcher digest: the
+                    // completed batch's preview, refreshed without any extra
+                    // model call.
+                    thread.summary = buildBatchPreview(batch)
                 }
                 var session = state.codexSession
                 session.lastCompletedAt = DateCodec.iso(now())
@@ -2543,6 +2673,11 @@ public func bridgeLocalCommandName(_ text: String) -> String? {
     }
     let command = normalized.split(separator: " ").first.map(String.init)
     guard let command, command != "/codex", BridgeConstants.localCommands.contains(command) else { return nil }
+    // "/new <text>" is the Phase 3 new-thread escape hatch: it routes as an
+    // ordinary prompt batch (startPromptBatch strips the prefix and forces a
+    // fresh thread, bypassing the dispatcher). Bare "/new" keeps its legacy
+    // reset behavior.
+    if command == "/new", normalized != "/new" { return nil }
     return command
 }
 
