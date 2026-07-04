@@ -167,6 +167,10 @@ public func validateConfig(_ config: BridgeConfig) throws {
     if let rpcTimeout = config.codex.rpcTimeoutMs, rpcTimeout <= 0 {
         throw StoreError.validation("Config.codex.rpcTimeoutMs must be positive.")
     }
+    if let dispatchModel = config.codex.dispatchModel,
+       dispatchModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        throw StoreError.validation("Config.codex.dispatchModel must be non-empty when present (or omitted to disable the dispatcher).")
+    }
     if let idleMax = config.pollIdleMaxIntervalMs, idleMax < config.pollIntervalMs {
         throw StoreError.validation("Config field pollIdleMaxIntervalMs must be greater than or equal to pollIntervalMs.")
     }
@@ -205,6 +209,16 @@ public extension CodexConfig {
     var effectiveMaxConcurrentThreads: Int { maxConcurrentThreads ?? BridgeConstants.defaultMaxConcurrentThreads }
     var effectiveMaxThreads: Int { maxThreads ?? BridgeConstants.defaultMaxThreads }
     func effectiveThreadTtlMs(sessionTtlMs: Int) -> Int { threadTtlMs ?? sessionTtlMs }
+    /// The Phase 3 dispatcher is opt-in: nil (the shipped default) disables
+    /// model-based routing entirely, so Phase 1 behavior holds until the
+    /// user configures a model. Blank values read as disabled here and are
+    /// rejected by validateConfig.
+    var effectiveDispatchModel: String? {
+        guard let trimmed = dispatchModel?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
+    }
 }
 
 

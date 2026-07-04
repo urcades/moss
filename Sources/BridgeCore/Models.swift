@@ -59,6 +59,7 @@ public struct CodexConfig: Codable, Equatable, Sendable {
     public var maxConcurrentThreads: Int?
     public var maxThreads: Int?
     public var threadTtlMs: Int?
+    public var dispatchModel: String?
 }
 
 public struct BridgeConfig: Codable, Equatable, Sendable {
