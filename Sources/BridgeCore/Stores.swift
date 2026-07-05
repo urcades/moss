@@ -366,6 +366,10 @@ private func mergeBridgeStateForConcurrentSave(incoming: BridgeState, existing: 
         incoming: incoming.activeJob,
         existing: existing.activeJob
     )
+    merged.codexSurfaceCheck = mergeCodexSurfaceCheck(
+        incoming: incoming.codexSurfaceCheck,
+        existing: existing.codexSurfaceCheck
+    )
     // Once a registry exists it is authoritative: re-derive the legacy
     // activeJob/codexSession mirrors from the merged registry so they cannot
     // diverge from it (they were merged independently above). Guarded on nil
@@ -549,6 +553,32 @@ private func mergeActiveJob(incoming: ActiveJob?, existing: ActiveJob?) -> Activ
     incoming.lastPermissionEventId = incoming.lastPermissionEventId ?? existing.lastPermissionEventId
     incoming.recoverableBatch = incoming.recoverableBatch ?? existing.recoverableBatch
     return incoming
+}
+
+/// Forward-biased: the side with the newest lastCheckedAt wins wholesale,
+/// but lastVerifiedAt never regresses and a warn signature is never lost to
+/// a stale writer (so the drift alarm cannot double-warn after a merge).
+private func mergeCodexSurfaceCheck(incoming: CodexSurfaceCheckState?, existing: CodexSurfaceCheckState?) -> CodexSurfaceCheckState? {
+    switch (incoming, existing) {
+    case (nil, nil):
+        return nil
+    case let (incoming?, nil):
+        return incoming
+    case let (nil, existing?):
+        return existing
+    case let (incoming?, existing?):
+        var merged = incoming.lastCheckedAt >= existing.lastCheckedAt ? incoming : existing
+        let older = incoming.lastCheckedAt >= existing.lastCheckedAt ? existing : incoming
+        merged.lastVerifiedAt = latestNonNilTimestamp(merged.lastVerifiedAt, older.lastVerifiedAt)
+        // A verified result (no missing methods, no failure) intentionally
+        // clears the signature so a future regression re-warns; only
+        // backfill from the stale side while the episode is still open.
+        let verified = merged.missingMethods == nil && merged.lastFailureDetail == nil && merged.lastVerifiedAt == merged.lastCheckedAt
+        if !verified {
+            merged.lastWarnedSignature = merged.lastWarnedSignature ?? older.lastWarnedSignature
+        }
+        return merged
+    }
 }
 
 private func mergeThreads(incoming: [BridgeThread], existing: [BridgeThread]) -> [BridgeThread] {

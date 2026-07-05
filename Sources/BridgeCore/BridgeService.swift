@@ -18,6 +18,8 @@ public final class BridgeService: @unchecked Sendable {
     private let jobQueue = BridgeJobQueue()
     private let activeCodexTasksLock = NSLock()
     private var activeCodexTasks: [String: Task<Void, Never>] = [:]
+    private let codexSurfaceCheckLock = NSLock()
+    private var codexSurfaceCheckInFlight = false
     var state: BridgeState {
         get { stateBox.snapshot() }
         set { stateBox.replace(newValue) }
@@ -76,6 +78,7 @@ public final class BridgeService: @unchecked Sendable {
         recoverActiveJobOnStartup()
         try validateConfig(config)
         backfillExistingAutomationRoutes(config: config)
+        maybeStartCodexSurfaceCheck(config: config)
         var cursorState = state
         try await makeSource(config).initializeCursor(state: &cursorState)
         state = cursorState
@@ -143,6 +146,7 @@ public final class BridgeService: @unchecked Sendable {
         syncPendingBatch()
         let ranQueuedJobs = try await drainQueue()
         await forwardAutomationCompletions(config: config)
+        maybeStartCodexSurfaceCheck(config: config)
         try pruneExpiredStreamPublishLedger()
         try saveStateSnapshot()
         return fetchedMessages || ranQueuedJobs || hasPendingTickWork(stateBox.snapshot())
@@ -230,6 +234,50 @@ public final class BridgeService: @unchecked Sendable {
                 )
             }
         )
+    }
+
+    /// Phase 5 protocol drift alarm: at most once per 24h, run the codex
+    /// schema-surface probe fully detached from message flow (like automation
+    /// forwarding, but fire-and-forget with a bounded subprocess timeout).
+    /// Outcomes fold into `state.codexSurfaceCheck` through the state box;
+    /// warning texts stamp their episode signature BEFORE the send so a
+    /// crash-after-stamp loses the warning rather than repeating it.
+    private func maybeStartCodexSurfaceCheck(config: BridgeConfig) {
+        guard codexSurfaceCheckIsDue(state: state.codexSurfaceCheck, now: now()) else { return }
+        codexSurfaceCheckLock.lock()
+        let alreadyRunning = codexSurfaceCheckInFlight
+        if !alreadyRunning { codexSurfaceCheckInFlight = true }
+        codexSurfaceCheckLock.unlock()
+        guard !alreadyRunning else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            defer { self.clearCodexSurfaceCheckInFlight() }
+            let outcome = await runCodexSurfaceCheck(codexCommand: config.codex.command, tmpDir: self.paths.tmpDir)
+            let decision = codexSurfaceCheckDecision(previous: self.state.codexSurfaceCheck, outcome: outcome, now: self.now())
+            _ = try? self.mutateStateAndSave { state in
+                state.codexSurfaceCheck = decision.state
+            }
+            switch outcome {
+            case .verified(let version):
+                self.logBridgeServiceInfo("Codex surface verified: \(CodexConsumedSurface.requiredMethodCount) required methods present (codex \(version ?? "unknown")).")
+            case .missing, .generationFailed:
+                self.logBridgeServiceWarning("Codex surface drift: \(decision.state.missingMethods?.joined(separator: ", ") ?? decision.state.lastFailureDetail ?? "unknown")")
+            case .generatorUnavailable(let detail, _):
+                self.logBridgeServiceInfo("Codex surface check inactive: \(detail)")
+            case .transientFailure(let detail):
+                self.logBridgeServiceInfo("Codex surface check transient failure: \(detail)")
+            }
+            guard let warningText = decision.warningText,
+                  let recipient = config.effectiveTrustedSenders.first, !recipient.isEmpty else { return }
+            let sink = self.makeReplySink(config)
+            _ = try? await self.sendReplyRecording(sink, recipient: recipient, service: "iMessage", text: warningText)
+        }
+    }
+
+    private func clearCodexSurfaceCheckInFlight() {
+        codexSurfaceCheckLock.lock()
+        codexSurfaceCheckInFlight = false
+        codexSurfaceCheckLock.unlock()
     }
 
     /// BridgeStateMutationApplier for automation forwarding: applies the

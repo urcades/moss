@@ -80,6 +80,7 @@ public final class Doctor: @unchecked Sendable {
         checks.append(await checkTrustedGateEvidence(config))
         checks.append(await checkRecentFailedOutboundEvidence(config))
         checks.append(checkCodexAppServerProcessSnapshot())
+        checks.append(contentsOf: codexSurfaceDoctorChecks(state?.codexSurfaceCheck))
         checks.append(await checkMessagesAutomation(config))
         checks.append(await checkHelperLaunchAgent())
         checks.append(checkLaunchAgentProvenance(
