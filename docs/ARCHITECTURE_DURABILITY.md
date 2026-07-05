@@ -24,45 +24,55 @@ underneath it.
 
 Frozen in `CodexConsumedSurface` (`Sources/BridgeCore/CodexSurfaceCheck.swift`),
 which must track `Sources/BridgeCore/CodexAppServerSupport.swift`. The
-drift alarm diffs exactly this list — 28 methods — against the generated
-schema.
+drift alarm diffs exactly this list — 28 methods, split 15 HARD / 13 SOFT
+— against the generated schema.
+
+Classification rule:
+
+- **HARD** — the bridge function breaks without it (start/resume/run
+  turns, blocking approvals, turn completion). Missing = one ⚠️ text per
+  episode + Doctor FAIL.
+- **SOFT** — consumed but tolerated; the bridge degrades gracefully
+  (optional inventory probes, cosmetic naming, streaming deltas,
+  decline-only responders). Missing = "tolerated drift" Doctor note +
+  info log; never a text, never a FAIL.
 
 Client requests the bridge sends (checked against `ClientRequest.json`):
 
-- `initialize`
-- `thread/start`
-- `thread/resume`
-- `thread/name/set`
-- `thread/read`
-- `turn/start`
-- `mcpServer/tool/call`
-- `skills/list`
-- `plugin/list`
-- `app/list`
-- `mcpServerStatus/list`
+- `initialize` — HARD
+- `thread/start` — HARD
+- `thread/resume` — HARD
+- `thread/name/set` — SOFT (cosmetic thread naming)
+- `thread/read` — HARD
+- `turn/start` — HARD
+- `mcpServer/tool/call` — HARD
+- `skills/list` — SOFT (optional inventory probe)
+- `plugin/list` — SOFT (optional inventory probe)
+- `app/list` — SOFT (optional inventory probe)
+- `mcpServerStatus/list` — SOFT (optional inventory probe)
 
 Server requests the bridge answers mid-turn (`ServerRequest.json`):
 
-- `item/commandExecution/requestApproval`
-- `item/fileChange/requestApproval`
-- `execCommandApproval`
-- `applyPatchApproval`
-- `item/tool/call`
-- `item/tool/requestUserInput`
-- `mcpServer/elicitation/request`
-- `item/permissions/requestApproval`
-- `account/chatgptAuthTokens/refresh`
-- `attestation/generate`
+- `item/commandExecution/requestApproval` — HARD
+- `item/fileChange/requestApproval` — HARD
+- `execCommandApproval` — SOFT (legacy decline-only responder)
+- `applyPatchApproval` — SOFT (legacy decline-only responder)
+- `item/tool/call` — HARD
+- `item/tool/requestUserInput` — SOFT (decline-only responder)
+- `mcpServer/elicitation/request` — SOFT (decline-only responder)
+- `item/permissions/requestApproval` — SOFT (decline-only responder)
+- `account/chatgptAuthTokens/refresh` — SOFT (decline-only responder)
+- `attestation/generate` — SOFT (decline-only responder)
 
 Server notifications the turn collector interprets (`ServerNotification.json`):
 
-- `thread/started`
-- `turn/started`
-- `item/agentMessage/delta`
-- `item/completed`
-- `error`
-- `turn/completed`
-- `thread/status/changed`
+- `thread/started` — HARD
+- `turn/started` — HARD
+- `item/agentMessage/delta` — SOFT (streaming nicety; final text arrives in `item/completed`)
+- `item/completed` — HARD
+- `error` — HARD
+- `turn/completed` — HARD
+- `thread/status/changed` — HARD
 
 The bridge-synthesized `bridge/serverRequest/resolved` /
 `bridge/serverRequest/unsupported` names are internal diagnostics, not
@@ -73,19 +83,23 @@ protocol methods, and are excluded from the check.
 - **Startup + daily:** `codex app-server generate-json-schema --out <tmp>`
   runs detached from message flow with a bounded timeout; `codex --version`
   is recorded alongside.
-- **All methods present:** info log; `state.codexSurfaceCheck.lastVerifiedAt`
+- **All hard methods present:** info log; `state.codexSurfaceCheck.lastVerifiedAt`
   advances (forward-biased merge — verification never regresses).
-- **Missing methods, or generation failing in a new way:** ONE warning text
-  to the primary recipient per (missing set, codex version) episode, plus a
-  Doctor FAIL row; a version change or a changed missing set re-arms the
-  warning.
+- **Missing HARD methods, or generation failing in a new way:** ONE warning
+  text to the primary recipient per (missing set, codex version) episode,
+  plus a Doctor FAIL row; a version change or a changed missing set re-arms
+  the warning.
+- **Missing SOFT methods (tolerated drift):** info log plus a Doctor
+  "tolerated drift: <methods>" note; the check still verifies, never texts,
+  never FAILs.
 - **Schema generation unavailable (older codex):** silent Doctor note, never
   a text.
 - **Transient failure (spawn/timeout):** log-only; the last verification
-  stands.
+  stands, the next attempt retries within ~1h instead of consuming the 24h
+  cadence, and an open generation-failed episode's detail is preserved.
 - **Doctor:** the "Codex surface" section shows codex version,
-  lastVerifiedAt, the required-method count, and any missing list — from
-  persisted state, with no subprocess work at doctor time.
+  lastVerifiedAt, the hard/soft method counts, and any missing or tolerated
+  list — from persisted state, with no subprocess work at doctor time.
 
 ## Explicitly NOT built (durability decisions, recorded)
 

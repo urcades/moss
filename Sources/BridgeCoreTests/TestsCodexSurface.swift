@@ -7,12 +7,15 @@ import Foundation
 func runCodexSurfaceTests() async throws {
     try testCodexSchemaFixtureParsesAndVerifiesFullSurface()
     try testCodexSchemaFixtureMissingMethodsAreDiffed()
+    try testCodexSchemaFixtureSoftDriftIsToleratedNotAlarmed()
     try testCodexSchemaFixtureMalformedAndMissingFilesThrow()
     try testCodexSurfaceWarnsOnceAndVersionChangeReArms()
     try testCodexSurfaceGenerationFailureWarnsOnceAndUnavailableStaysSilent()
     try testCodexSurfaceTransientFailurePreservesVerifiedStateAndDoctorStaysOK()
+    try testCodexSurfaceTransientFailurePreservesGenerationFailedDetail()
     try testCodexSurfaceStateMergeRoundTrip()
     try testCodexSurfaceCheckCadence()
+    try testCodexSurfaceCheckTransientRetryCadence()
     try testOrchestrationInstructionsReferenceOnlyDurableSurfaces()
     try testBridgeContextDigestRendersFromSeededState()
     try await testPromptAssemblyIncludesDigestExactlyOnce()
@@ -68,8 +71,11 @@ func testCodexSchemaFixtureParsesAndVerifiesFullSurface() throws {
     let surface = try parseCodexSchemaSurface(directory: dir)
     try expect(surface.clientRequestMethods.contains("initialize"), "const-shaped method variants parse")
     try expect(surface.clientRequestMethods.contains("turn/start"), "enum-shaped method variants parse")
-    try expect(missingConsumedMethods(in: surface).isEmpty, "the full surface diff reports nothing missing")
-    try expect(CodexConsumedSurface.requiredMethodCount == 28, "the frozen consumed surface stays at its audited size (update deliberately with CodexAppServerSupport)")
+    let diff = missingConsumedMethods(in: surface)
+    try expect(diff.hard.isEmpty && diff.soft.isEmpty, "the full surface diff reports nothing missing")
+    try expect(CodexConsumedSurface.hardMethodCount == 15, "the frozen HARD surface stays at its audited size (update deliberately with CodexAppServerSupport)")
+    try expect(CodexConsumedSurface.softMethodCount == 13, "the frozen SOFT surface stays at its audited size (update deliberately with CodexAppServerSupport)")
+    try expect(CodexConsumedSurface.requiredMethodCount == 28, "hard + soft still cover the full audited consumed surface")
 }
 
 /// Methods dropped from any of the three files show up in the sorted diff.
@@ -82,8 +88,40 @@ func testCodexSchemaFixtureMissingMethodsAreDiffed() throws {
         serverRequestMethods: CodexConsumedSurface.serverRequestMethods,
         notificationMethods: CodexConsumedSurface.serverNotificationMethods.filter { $0 != "turn/completed" }
     )
-    let missing = missingConsumedMethods(in: try parseCodexSchemaSurface(directory: dir))
-    try expect(missing == ["thread/resume", "turn/completed", "turn/start"], "the diff lists exactly the doctored-out methods, sorted")
+    let diff = missingConsumedMethods(in: try parseCodexSchemaSurface(directory: dir))
+    try expect(diff.hard == ["thread/resume", "turn/completed", "turn/start"], "the hard diff lists exactly the doctored-out hard methods, sorted")
+    try expect(diff.soft.isEmpty, "hard-only drift leaves the soft diff empty")
+}
+
+/// Dropping only SOFT methods (optional inventory calls, deltas) is
+/// tolerated drift: the check verifies, never texts, and Doctor stays OK
+/// with a "tolerated drift" note.
+func testCodexSchemaFixtureSoftDriftIsToleratedNotAlarmed() throws {
+    let dir = codexSurfaceFixtureDir()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    try writeCodexSchemaFixture(
+        dir: dir,
+        clientMethods: CodexConsumedSurface.clientRequestMethods.filter { $0 != "skills/list" && $0 != "thread/name/set" },
+        serverRequestMethods: CodexConsumedSurface.serverRequestMethods.filter { $0 != "execCommandApproval" },
+        notificationMethods: CodexConsumedSurface.serverNotificationMethods.filter { $0 != "item/agentMessage/delta" }
+    )
+    let diff = missingConsumedMethods(in: try parseCodexSchemaSurface(directory: dir))
+    try expect(diff.hard.isEmpty, "soft-only drift leaves the hard diff empty")
+    try expect(diff.soft == ["execCommandApproval", "item/agentMessage/delta", "skills/list", "thread/name/set"], "the soft diff lists the tolerated methods, sorted")
+
+    let now = DateCodec.parse("2026-07-05T12:00:00.000Z")!
+    let decision = codexSurfaceCheckDecision(
+        previous: nil,
+        outcome: .verified(toleratedMissing: diff.soft, version: "codex-cli 0.145.0"),
+        now: now
+    )
+    try expect(decision.warningText == nil, "tolerated drift never texts")
+    try expect(decision.state.missingMethods == nil, "tolerated drift is not a missing episode")
+    try expect(decision.state.toleratedMissingMethods == diff.soft, "tolerated drift persists for Doctor")
+    try expect(decision.state.lastVerifiedAt == DateCodec.iso(now), "soft-only drift still counts as verified")
+    let rows = codexSurfaceDoctorChecks(decision.state)
+    try expect(rows.first?.ok == true, "tolerated drift keeps the Doctor section OK")
+    try expect(rows.first?.detail.contains("tolerated drift: execCommandApproval, item/agentMessage/delta, skills/list, thread/name/set") == true, "the Doctor note lists the tolerated methods")
 }
 
 /// Missing files and malformed JSON throw distinct parse errors.
@@ -121,7 +159,7 @@ func testCodexSurfaceWarnsOnceAndVersionChangeReArms() throws {
     let now = DateCodec.parse("2026-07-05T12:00:00.000Z")!
     let first = codexSurfaceCheckDecision(
         previous: nil,
-        outcome: .missing(methods: ["turn/start"], version: "codex-cli 0.143.0"),
+        outcome: .missing(methods: ["turn/start"], toleratedMissing: [], version: "codex-cli 0.143.0"),
         now: now
     )
     try expect(
@@ -132,28 +170,28 @@ func testCodexSurfaceWarnsOnceAndVersionChangeReArms() throws {
 
     let repeat1 = codexSurfaceCheckDecision(
         previous: first.state,
-        outcome: .missing(methods: ["turn/start"], version: "codex-cli 0.143.0"),
+        outcome: .missing(methods: ["turn/start"], toleratedMissing: [], version: "codex-cli 0.143.0"),
         now: now.addingTimeInterval(86_400)
     )
     try expect(repeat1.warningText == nil, "the same missing set and version does not re-warn")
 
     let versionBump = codexSurfaceCheckDecision(
         previous: repeat1.state,
-        outcome: .missing(methods: ["turn/start"], version: "codex-cli 0.144.0"),
+        outcome: .missing(methods: ["turn/start"], toleratedMissing: [], version: "codex-cli 0.144.0"),
         now: now.addingTimeInterval(2 * 86_400)
     )
     try expect(versionBump.warningText != nil, "a codex version change re-arms the warning")
 
     let changedSet = codexSurfaceCheckDecision(
         previous: versionBump.state,
-        outcome: .missing(methods: ["thread/resume", "turn/start"], version: "codex-cli 0.144.0"),
+        outcome: .missing(methods: ["thread/resume", "turn/start"], toleratedMissing: [], version: "codex-cli 0.144.0"),
         now: now.addingTimeInterval(3 * 86_400)
     )
     try expect(changedSet.warningText?.contains("thread/resume, turn/start") == true, "a changed missing set re-warns with the new list")
 
     let recovered = codexSurfaceCheckDecision(
         previous: changedSet.state,
-        outcome: .verified(version: "codex-cli 0.144.1"),
+        outcome: .verified(toleratedMissing: [], version: "codex-cli 0.144.1"),
         now: now.addingTimeInterval(4 * 86_400)
     )
     try expect(recovered.warningText == nil && recovered.state.missingMethods == nil, "a verified pass is silent and clears the missing set")
@@ -162,7 +200,7 @@ func testCodexSurfaceWarnsOnceAndVersionChangeReArms() throws {
 
     let regressed = codexSurfaceCheckDecision(
         previous: recovered.state,
-        outcome: .missing(methods: ["turn/start"], version: "codex-cli 0.144.0"),
+        outcome: .missing(methods: ["turn/start"], toleratedMissing: [], version: "codex-cli 0.144.0"),
         now: now.addingTimeInterval(5 * 86_400)
     )
     try expect(regressed.warningText != nil, "a regression after a verified pass warns again")
@@ -204,7 +242,7 @@ func testCodexSurfaceGenerationFailureWarnsOnceAndUnavailableStaysSilent() throw
 /// never warn, and leave the Doctor row OK.
 func testCodexSurfaceTransientFailurePreservesVerifiedStateAndDoctorStaysOK() throws {
     let now = DateCodec.parse("2026-07-05T12:00:00.000Z")!
-    let verified = codexSurfaceCheckDecision(previous: nil, outcome: .verified(version: "codex-cli 0.142.5"), now: now)
+    let verified = codexSurfaceCheckDecision(previous: nil, outcome: .verified(toleratedMissing: [], version: "codex-cli 0.142.5"), now: now)
     let transient = codexSurfaceCheckDecision(
         previous: verified.state,
         outcome: .transientFailure(detail: "codex timed out after 30000ms"),
@@ -216,6 +254,37 @@ func testCodexSurfaceTransientFailurePreservesVerifiedStateAndDoctorStaysOK() th
     let rows = codexSurfaceDoctorChecks(transient.state)
     try expect(rows.first?.ok == true, "a transient failure keeps the Doctor row OK")
     try expect(rows.first?.detail.contains("required methods \(CodexConsumedSurface.requiredMethodCount)") == true, "the Doctor row reports the required-method count")
+}
+
+/// A transient failure landing on an open generation-failed episode must
+/// not relabel it: the Doctor FAIL row keys off the stored
+/// generation-failed signature, so its detail is preserved.
+func testCodexSurfaceTransientFailurePreservesGenerationFailedDetail() throws {
+    let now = DateCodec.parse("2026-07-05T12:00:00.000Z")!
+    let failed = codexSurfaceCheckDecision(
+        previous: nil,
+        outcome: .generationFailed(detail: "schema emitter crashed", version: "codex-cli 0.150.0"),
+        now: now
+    )
+    let transient = codexSurfaceCheckDecision(
+        previous: failed.state,
+        outcome: .transientFailure(detail: "codex timed out after 30000ms"),
+        now: now.addingTimeInterval(3_600)
+    )
+    try expect(transient.state.lastFailureDetail == "schema emitter crashed", "the generation-failed episode's detail survives a transient blip")
+    try expect(transient.state.lastWarnedSignature == failed.state.lastWarnedSignature, "the episode signature is untouched")
+    let rows = codexSurfaceDoctorChecks(transient.state)
+    try expect(rows.first?.ok == false, "the FAIL row persists across the transient blip")
+    try expect(rows.first?.detail.contains("schema emitter crashed") == true, "the FAIL row still shows the episode's own detail")
+
+    // Without an open generation-failed episode, the transient detail is
+    // recorded as usual.
+    let plainTransient = codexSurfaceCheckDecision(
+        previous: nil,
+        outcome: .transientFailure(detail: "spawn failed"),
+        now: now
+    )
+    try expect(plainTransient.state.lastFailureDetail == "spawn failed", "a plain transient failure records its own detail")
 }
 
 // MARK: - State merge round-trip
@@ -395,4 +464,29 @@ func testCodexSurfaceCheckCadence() throws {
     try expect(codexSurfaceCheckIsDue(state: stale, now: now), "a check older than 24h is due again")
     let unparseable = CodexSurfaceCheckState(lastCheckedAt: "not-a-date")
     try expect(codexSurfaceCheckIsDue(state: unparseable, now: now), "an unparseable stamp fails open to re-checking")
+}
+
+/// A transient failure does not consume the 24h cadence: the next tick
+/// within the ~1h retry window re-attempts, while a verified check still
+/// waits the full day.
+func testCodexSurfaceCheckTransientRetryCadence() throws {
+    let now = DateCodec.parse("2026-07-05T12:00:00.000Z")!
+    let transient = codexSurfaceCheckDecision(
+        previous: nil,
+        outcome: .transientFailure(detail: "codex timed out after 30000ms"),
+        now: now.addingTimeInterval(-2 * 3_600)
+    )
+    try expect(codexSurfaceCheckIsDue(state: transient.state, now: now), "a transient failure two hours ago is due again (short retry window)")
+    let freshTransient = codexSurfaceCheckDecision(
+        previous: nil,
+        outcome: .transientFailure(detail: "spawn failed"),
+        now: now.addingTimeInterval(-1_800)
+    )
+    try expect(!codexSurfaceCheckIsDue(state: freshTransient.state, now: now), "a transient failure 30 minutes ago waits out the retry window")
+    let verified = codexSurfaceCheckDecision(
+        previous: nil,
+        outcome: .verified(toleratedMissing: [], version: "codex-cli 0.142.5"),
+        now: now.addingTimeInterval(-2 * 3_600)
+    )
+    try expect(!codexSurfaceCheckIsDue(state: verified.state, now: now), "a verified check two hours ago still waits the full 24h")
 }

@@ -299,8 +299,13 @@ public final class BridgeService: @unchecked Sendable {
                 state.codexSurfaceCheck = decision.state
             }
             switch outcome {
-            case .verified(let version):
-                self.logBridgeServiceInfo("Codex surface verified: \(CodexConsumedSurface.requiredMethodCount) required methods present (codex \(version ?? "unknown")).")
+            case .verified(let tolerated, let version):
+                if tolerated.isEmpty {
+                    self.logBridgeServiceInfo("Codex surface verified: \(CodexConsumedSurface.requiredMethodCount) required methods present (codex \(version ?? "unknown")).")
+                } else {
+                    // Soft drift is tolerated: info log + Doctor note only.
+                    self.logBridgeServiceInfo("Codex surface verified with tolerated drift: \(tolerated.joined(separator: ", ")) (codex \(version ?? "unknown")).")
+                }
             case .missing, .generationFailed:
                 self.logBridgeServiceWarning("Codex surface drift: \(decision.state.missingMethods?.joined(separator: ", ") ?? decision.state.lastFailureDetail ?? "unknown")")
             case .generatorUnavailable(let detail, _):
@@ -2940,9 +2945,12 @@ public func configForPrompt(_ config: BridgeConfig, request: PromptRequest) -> B
 /// state with no extra model calls. This is what lets "update my TODO
 /// thread" resolve in prose: the agent sees the name and can act.
 ///
-/// Bounds: at most 6 lines total; the primary line, at most 4 other
+/// Bounds: at most 5 lines total; the primary line, at most 4 other
 /// threads, at most 5 routes (with a "+N more" tail); summaries truncated
 /// to 80 chars. Empty sections are omitted; nil when there is nothing.
+// TODO: Scope this digest to the sender for multi-sender setups, following
+// the dispatcher's precedent (its registry digest filters threads by
+// batch.handleId/service before prompting).
 public func bridgeContextDigest(state: BridgeState, staleAfterMs: Int, now: Date) -> String? {
     func describe(_ thread: BridgeThread) -> String {
         let summary = thread.summary?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""

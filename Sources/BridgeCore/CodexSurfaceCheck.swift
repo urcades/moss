@@ -18,27 +18,57 @@ import Foundation
 /// Grounded against `codex app-server generate-json-schema` output from
 /// codex-cli 0.142.5 (2026-07-05): every method below is present in that
 /// version's ClientRequest/ServerRequest/ServerNotification schemas.
+///
+/// Classification rule (hard vs soft):
+/// - HARD: the bridge function breaks without it — the message loop cannot
+///   start/resume/run turns, answer blocking approvals, or observe turn
+///   completion. A hard method going missing is a drift alarm: one ⚠️ text
+///   per episode plus a Doctor FAIL row.
+/// - SOFT: consumed but tolerated — the bridge degrades gracefully without
+///   it (optional inventory probes, cosmetic naming, streaming deltas the
+///   collector can live without, decline-only responders). A soft method
+///   going missing is "tolerated drift": a Doctor note line and an info
+///   log, never a text, never a FAIL.
 public enum CodexConsumedSurface {
-    public static let clientRequestMethods: [String] = [
+    // MARK: Hard surface (missing = ⚠️ text + Doctor FAIL)
+
+    public static let hardClientRequestMethods: [String] = [
         "initialize",
         "thread/start",
         "thread/resume",
-        "thread/name/set",
         "thread/read",
         "turn/start",
-        "mcpServer/tool/call",
+        "mcpServer/tool/call"
+    ]
+
+    public static let hardServerRequestMethods: [String] = [
+        "item/commandExecution/requestApproval",
+        "item/fileChange/requestApproval",
+        "item/tool/call"
+    ]
+
+    public static let hardServerNotificationMethods: [String] = [
+        "thread/started",
+        "turn/started",
+        "turn/completed",
+        "item/completed",
+        "error",
+        "thread/status/changed"
+    ]
+
+    // MARK: Soft surface (missing = Doctor note + info log only)
+
+    public static let softClientRequestMethods: [String] = [
+        "thread/name/set",
         "skills/list",
         "plugin/list",
         "app/list",
         "mcpServerStatus/list"
     ]
 
-    public static let serverRequestMethods: [String] = [
-        "item/commandExecution/requestApproval",
-        "item/fileChange/requestApproval",
+    public static let softServerRequestMethods: [String] = [
         "execCommandApproval",
         "applyPatchApproval",
-        "item/tool/call",
         "item/tool/requestUserInput",
         "mcpServer/elicitation/request",
         "item/permissions/requestApproval",
@@ -46,18 +76,34 @@ public enum CodexConsumedSurface {
         "attestation/generate"
     ]
 
-    public static let serverNotificationMethods: [String] = [
-        "thread/started",
-        "turn/started",
-        "item/agentMessage/delta",
-        "item/completed",
-        "error",
-        "turn/completed",
-        "thread/status/changed"
+    public static let softServerNotificationMethods: [String] = [
+        "item/agentMessage/delta"
     ]
 
+    // MARK: Combined views
+
+    public static var clientRequestMethods: [String] {
+        hardClientRequestMethods + softClientRequestMethods
+    }
+
+    public static var serverRequestMethods: [String] {
+        hardServerRequestMethods + softServerRequestMethods
+    }
+
+    public static var serverNotificationMethods: [String] {
+        hardServerNotificationMethods + softServerNotificationMethods
+    }
+
+    public static var hardMethodCount: Int {
+        hardClientRequestMethods.count + hardServerRequestMethods.count + hardServerNotificationMethods.count
+    }
+
+    public static var softMethodCount: Int {
+        softClientRequestMethods.count + softServerRequestMethods.count + softServerNotificationMethods.count
+    }
+
     public static var requiredMethodCount: Int {
-        clientRequestMethods.count + serverRequestMethods.count + serverNotificationMethods.count
+        hardMethodCount + softMethodCount
     }
 }
 
@@ -138,23 +184,41 @@ public func parseCodexSchemaSurface(directory: URL) throws -> CodexSchemaSurface
     )
 }
 
+/// Missing consumed methods split by classification: `hard` alarms, `soft`
+/// is tolerated drift (Doctor note + info log only).
+public struct CodexConsumedSurfaceDiff: Equatable, Sendable {
+    public var hard: [String]
+    public var soft: [String]
+
+    public init(hard: [String], soft: [String]) {
+        self.hard = hard
+        self.soft = soft
+    }
+}
+
 /// Diffs the frozen consumed surface against an advertised schema surface.
-/// Returns the sorted list of consumed methods the schema no longer exposes.
-public func missingConsumedMethods(in surface: CodexSchemaSurface) -> [String] {
-    var missing: [String] = []
-    missing += CodexConsumedSurface.clientRequestMethods.filter { !surface.clientRequestMethods.contains($0) }
-    missing += CodexConsumedSurface.serverRequestMethods.filter { !surface.serverRequestMethods.contains($0) }
-    missing += CodexConsumedSurface.serverNotificationMethods.filter { !surface.serverNotificationMethods.contains($0) }
-    return missing.sorted()
+/// Returns the sorted hard and soft missing sets separately so the alarm
+/// path (⚠️ text + Doctor FAIL) fires only on breakage-level drift.
+public func missingConsumedMethods(in surface: CodexSchemaSurface) -> CodexConsumedSurfaceDiff {
+    var hard: [String] = []
+    hard += CodexConsumedSurface.hardClientRequestMethods.filter { !surface.clientRequestMethods.contains($0) }
+    hard += CodexConsumedSurface.hardServerRequestMethods.filter { !surface.serverRequestMethods.contains($0) }
+    hard += CodexConsumedSurface.hardServerNotificationMethods.filter { !surface.serverNotificationMethods.contains($0) }
+    var soft: [String] = []
+    soft += CodexConsumedSurface.softClientRequestMethods.filter { !surface.clientRequestMethods.contains($0) }
+    soft += CodexConsumedSurface.softServerRequestMethods.filter { !surface.serverRequestMethods.contains($0) }
+    soft += CodexConsumedSurface.softServerNotificationMethods.filter { !surface.serverNotificationMethods.contains($0) }
+    return CodexConsumedSurfaceDiff(hard: hard.sorted(), soft: soft.sorted())
 }
 
 // MARK: - Check outcome and persisted state
 
 public enum CodexSurfaceOutcome: Equatable, Sendable {
-    /// Every consumed method is still advertised.
-    case verified(version: String?)
-    /// The schema generated, but consumed methods are gone — the loud case.
-    case missing(methods: [String], version: String?)
+    /// Every HARD method is still advertised. `toleratedMissing` carries any
+    /// soft methods gone from the schema — noted in Doctor, never alarmed.
+    case verified(toleratedMissing: [String], version: String?)
+    /// The schema generated, but HARD methods are gone — the loud case.
+    case missing(methods: [String], toleratedMissing: [String], version: String?)
     /// Schema generation produced unusable output (a NEW failure mode) —
     /// also loud, once per version.
     case generationFailed(detail: String, version: String?)
@@ -172,29 +236,41 @@ public struct CodexSurfaceCheckState: Codable, Equatable, Sendable {
     public var lastCheckedAt: String
     public var lastVerifiedAt: String?
     public var codexVersion: String?
+    /// HARD methods gone from the schema (the alarm set).
     public var missingMethods: [String]?
+    /// SOFT methods gone from the schema (tolerated drift: Doctor note +
+    /// info log, never a text, never a FAIL).
+    public var toleratedMissingMethods: [String]?
     public var generatorUnavailable: Bool?
     public var lastFailureDetail: String?
     /// Signature of the last warning actually announced; re-warn only when
     /// the (missing set, version) signature changes.
     public var lastWarnedSignature: String?
+    /// Kind of the last check outcome ("verified" | "missing" |
+    /// "generation-failed" | "generator-unavailable" | "transient"); lets
+    /// the cadence retry transient failures on the short interval.
+    public var lastOutcomeKind: String?
 
     public init(
         lastCheckedAt: String,
         lastVerifiedAt: String? = nil,
         codexVersion: String? = nil,
         missingMethods: [String]? = nil,
+        toleratedMissingMethods: [String]? = nil,
         generatorUnavailable: Bool? = nil,
         lastFailureDetail: String? = nil,
-        lastWarnedSignature: String? = nil
+        lastWarnedSignature: String? = nil,
+        lastOutcomeKind: String? = nil
     ) {
         self.lastCheckedAt = lastCheckedAt
         self.lastVerifiedAt = lastVerifiedAt
         self.codexVersion = codexVersion
         self.missingMethods = missingMethods
+        self.toleratedMissingMethods = toleratedMissingMethods
         self.generatorUnavailable = generatorUnavailable
         self.lastFailureDetail = lastFailureDetail
         self.lastWarnedSignature = lastWarnedSignature
+        self.lastOutcomeKind = lastOutcomeKind
     }
 }
 
@@ -234,17 +310,19 @@ public func codexSurfaceCheckDecision(
 ) -> CodexSurfaceCheckDecision {
     let stamp = DateCodec.iso(now)
     switch outcome {
-    case .verified(let version):
+    case .verified(let tolerated, let version):
         return CodexSurfaceCheckDecision(state: CodexSurfaceCheckState(
             lastCheckedAt: stamp,
             lastVerifiedAt: stamp,
             codexVersion: version ?? previous?.codexVersion,
             missingMethods: nil,
+            toleratedMissingMethods: tolerated.isEmpty ? nil : tolerated,
             generatorUnavailable: nil,
             lastFailureDetail: nil,
-            lastWarnedSignature: nil
+            lastWarnedSignature: nil,
+            lastOutcomeKind: "verified"
         ))
-    case .missing(let methods, let version):
+    case .missing(let methods, let tolerated, let version):
         let signature = codexSurfaceWarnSignature(kind: "missing", methods: methods, version: version)
         let shouldWarn = previous?.lastWarnedSignature != signature
         return CodexSurfaceCheckDecision(
@@ -253,9 +331,11 @@ public func codexSurfaceCheckDecision(
                 lastVerifiedAt: previous?.lastVerifiedAt,
                 codexVersion: version ?? previous?.codexVersion,
                 missingMethods: methods,
+                toleratedMissingMethods: tolerated.isEmpty ? nil : tolerated,
                 generatorUnavailable: nil,
                 lastFailureDetail: nil,
-                lastWarnedSignature: signature
+                lastWarnedSignature: signature,
+                lastOutcomeKind: "missing"
             ),
             warningText: shouldWarn ? codexSurfaceWarningText(missingMethods: methods, version: version) : nil
         )
@@ -268,9 +348,11 @@ public func codexSurfaceCheckDecision(
                 lastVerifiedAt: previous?.lastVerifiedAt,
                 codexVersion: version ?? previous?.codexVersion,
                 missingMethods: previous?.missingMethods,
+                toleratedMissingMethods: previous?.toleratedMissingMethods,
                 generatorUnavailable: nil,
                 lastFailureDetail: detail,
-                lastWarnedSignature: signature
+                lastWarnedSignature: signature,
+                lastOutcomeKind: "generation-failed"
             ),
             warningText: shouldWarn ? codexSurfaceGenerationFailureWarningText(detail: detail, version: version) : nil
         )
@@ -280,19 +362,27 @@ public func codexSurfaceCheckDecision(
             lastVerifiedAt: previous?.lastVerifiedAt,
             codexVersion: version ?? previous?.codexVersion,
             missingMethods: nil,
+            toleratedMissingMethods: previous?.toleratedMissingMethods,
             generatorUnavailable: true,
             lastFailureDetail: detail,
-            lastWarnedSignature: previous?.lastWarnedSignature
+            lastWarnedSignature: previous?.lastWarnedSignature,
+            lastOutcomeKind: "generator-unavailable"
         ))
     case .transientFailure(let detail):
+        // While the Doctor FAIL row keys off a stored generation-failed
+        // signature, keep that episode's detail: a spawn/timeout blip must
+        // not relabel the FAIL row with an unrelated transient message.
+        let keepEpisodeDetail = previous?.lastWarnedSignature?.hasPrefix("generation-failed|") == true
         return CodexSurfaceCheckDecision(state: CodexSurfaceCheckState(
             lastCheckedAt: stamp,
             lastVerifiedAt: previous?.lastVerifiedAt,
             codexVersion: previous?.codexVersion,
             missingMethods: previous?.missingMethods,
+            toleratedMissingMethods: previous?.toleratedMissingMethods,
             generatorUnavailable: previous?.generatorUnavailable,
-            lastFailureDetail: detail,
-            lastWarnedSignature: previous?.lastWarnedSignature
+            lastFailureDetail: keepEpisodeDetail ? previous?.lastFailureDetail : detail,
+            lastWarnedSignature: previous?.lastWarnedSignature,
+            lastOutcomeKind: "transient"
         ))
     }
 }
@@ -300,9 +390,19 @@ public func codexSurfaceCheckDecision(
 /// Cadence: run on startup, then at most once per 24h.
 public let codexSurfaceCheckIntervalMs = 24 * 60 * 60 * 1_000
 
+/// Retry cadence after a transient failure (spawn/timeout): the check
+/// re-attempts within ~1h instead of consuming the full 24h window, so one
+/// flaky spawn cannot blind the drift alarm for a day. lastCheckedAt still
+/// advances on transient outcomes (simpler than a sentinel stamp); the
+/// short interval below is what keeps the retry prompt.
+public let codexSurfaceCheckTransientRetryIntervalMs = 60 * 60 * 1_000
+
 public func codexSurfaceCheckIsDue(state: CodexSurfaceCheckState?, now: Date) -> Bool {
     guard let checkedAt = DateCodec.parse(state?.lastCheckedAt) else { return true }
-    return now.timeIntervalSince(checkedAt) * 1_000 >= Double(codexSurfaceCheckIntervalMs)
+    let intervalMs = state?.lastOutcomeKind == "transient"
+        ? codexSurfaceCheckTransientRetryIntervalMs
+        : codexSurfaceCheckIntervalMs
+    return now.timeIntervalSince(checkedAt) * 1_000 >= Double(intervalMs)
 }
 
 // MARK: - Live check runner
@@ -343,8 +443,10 @@ public func runCodexSurfaceCheck(
     }
     do {
         let surface = try parseCodexSchemaSurface(directory: outDir)
-        let missing = missingConsumedMethods(in: surface)
-        return missing.isEmpty ? .verified(version: version) : .missing(methods: missing, version: version)
+        let diff = missingConsumedMethods(in: surface)
+        return diff.hard.isEmpty
+            ? .verified(toleratedMissing: diff.soft, version: version)
+            : .missing(methods: diff.hard, toleratedMissing: diff.soft, version: version)
     } catch CodexSchemaParseError.missingFile(let name) {
         // Exit 0 without the expected files reads as a generator that does
         // not actually implement schema emission — silent, like older codex.
@@ -374,10 +476,15 @@ public func codexSurfaceDoctorChecks(_ state: CodexSurfaceCheckState?) -> [Docto
     }
     var parts = [
         "codex \(state.codexVersion ?? "unknown")",
-        "required methods \(CodexConsumedSurface.requiredMethodCount)",
+        "required methods \(CodexConsumedSurface.requiredMethodCount) (\(CodexConsumedSurface.hardMethodCount) hard, \(CodexConsumedSurface.softMethodCount) soft)",
         "last verified \(state.lastVerifiedAt ?? "never")",
         "last checked \(state.lastCheckedAt)"
     ]
+    if let tolerated = state.toleratedMissingMethods, !tolerated.isEmpty {
+        // Soft drift: consumed-but-tolerated methods gone from the schema.
+        // Note-only — never flips the section to FAIL.
+        parts.append("tolerated drift: \(tolerated.joined(separator: ", "))")
+    }
     if state.generatorUnavailable == true {
         parts.append("schema generation unavailable on this codex (\(state.lastFailureDetail ?? "no detail")); drift check inactive")
         return [DoctorCheck(name: "Codex surface", ok: true, detail: parts.joined(separator: "; "))]
