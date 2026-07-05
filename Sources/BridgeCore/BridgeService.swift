@@ -1770,7 +1770,7 @@ public final class BridgeService: @unchecked Sendable {
             recoverableBatch: recoverableBatch,
             threadKey: threadKey
         )
-        let request = try mutateStateAndSave { state -> PromptRequest in
+        var request = try mutateStateAndSave { state -> PromptRequest in
             let request = buildPromptRequest(from: batch, recentMediaRefs: state.recentMediaRefs ?? [])
             _ = state.updateThread(key: threadKey, now: jobStartedAt) { thread in
                 thread.activeJob = activeJob
@@ -1783,9 +1783,18 @@ public final class BridgeService: @unchecked Sendable {
             state.codexSession = session
             return request
         }
+        // Long-task detection and timeout shaping key off the user's own
+        // words, so both run before the bridge-context digest is prepended.
         let longTask = usesLongTaskTimeout(request.promptText)
 
         let effectiveConfig = configForPrompt(config, request: request)
+        // Bridge-context digest: prepended exactly once per prompt, after
+        // the thread registry mutation above so the digest sees this batch's
+        // own (primary) thread too.
+        request.promptText = promptTextWithBridgeContext(
+            digest: bridgeContextDigest(state: state, staleAfterMs: config.effectiveAutomationStaleAfterMs, now: jobStartedAt),
+            promptText: request.promptText
+        )
 
         if longTask, effectiveConfig.effectiveActiveJobAckEnabled {
             try? await sendReplyRecording(
@@ -2884,6 +2893,52 @@ public func configForPrompt(_ config: BridgeConfig, request: PromptRequest) -> B
     var adjusted = config
     adjusted.timeoutMs = max(config.timeoutMs, config.sessionTtlMs)
     return adjusted
+}
+
+/// Phase 5 bridge-context digest: a compact, bounded block prepended once
+/// per prompt (inside the instruction area, never per-message noise) that
+/// tells the session what the bridge already knows — the primary thread,
+/// other live threads, and automation routes — built purely from existing
+/// state with no extra model calls. This is what lets "update my TODO
+/// thread" resolve in prose: the agent sees the name and can act.
+///
+/// Bounds: at most 6 lines total; the primary line, at most 4 other
+/// threads, at most 5 routes (with a "+N more" tail); summaries truncated
+/// to 80 chars. Empty sections are omitted; nil when there is nothing.
+public func bridgeContextDigest(state: BridgeState, staleAfterMs: Int, now: Date) -> String? {
+    func describe(_ thread: BridgeThread) -> String {
+        let summary = thread.summary?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        guard !summary.isEmpty else { return thread.displayName }
+        return "\(thread.displayName) (\(truncateForMessages(summary, limit: 80)))"
+    }
+    let live = state.liveThreads(now: now).sorted { $0.lastActivityAt > $1.lastActivityAt }
+    let primary = live.first { $0.pinned != true }
+    var lines: [String] = []
+    if let primary {
+        lines.append("primary thread \(describe(primary)).")
+    }
+    let others = live.filter { $0.key != primary?.key }.prefix(4)
+    if !others.isEmpty {
+        lines.append("Other live threads: \(others.map(describe).joined(separator: "; ")).")
+    }
+    let routes = state.automationRoutes ?? []
+    if !routes.isEmpty {
+        let shown = routes.prefix(5).map { route in
+            "\(route.name) (\(codexAutomationRouteIsStale(route, staleAfterMs: staleAfterMs, now: now) ? "stale" : "healthy"))"
+        }
+        let tail = routes.count > 5 ? "; +\(routes.count - 5) more" : ""
+        lines.append("Automation routes: \(shown.joined(separator: ", "))\(tail).")
+    }
+    guard !lines.isEmpty else { return nil }
+    lines = Array(lines.prefix(5))
+    lines[0] = "Bridge context: \(lines[0])"
+    return lines.joined(separator: "\n")
+}
+
+/// Prepends the digest exactly once, separated from the user prompt.
+public func promptTextWithBridgeContext(digest: String?, promptText: String) -> String {
+    guard let digest, !digest.isEmpty else { return promptText }
+    return "\(digest)\n\n\(promptText)"
 }
 
 public func usesLongTaskTimeout(_ promptText: String) -> Bool {

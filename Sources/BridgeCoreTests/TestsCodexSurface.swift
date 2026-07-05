@@ -13,6 +13,9 @@ func runCodexSurfaceTests() async throws {
     try testCodexSurfaceTransientFailurePreservesVerifiedStateAndDoctorStaysOK()
     try testCodexSurfaceStateMergeRoundTrip()
     try testCodexSurfaceCheckCadence()
+    try testOrchestrationInstructionsReferenceOnlyDurableSurfaces()
+    try testBridgeContextDigestRendersFromSeededState()
+    try await testPromptAssemblyIncludesDigestExactlyOnce()
 }
 
 // MARK: - Fixtures
@@ -258,6 +261,128 @@ func testCodexSurfaceStateMergeRoundTrip() throws {
     try expect(afterNewer?.missingMethods == nil, "a newer verified check clears the missing set")
     try expect(afterNewer?.lastVerifiedAt == "2026-07-06T12:00:00.000Z", "lastVerifiedAt moves forward with the newer check")
     try expect(afterNewer?.lastWarnedSignature == nil, "a verified merge result leaves the alarm re-armed")
+}
+
+// MARK: - Task 2: orchestration instructions + bridge-context digest
+
+/// The orchestration section teaches only durable surfaces: shell + the
+/// codex CLI and file-based automations — never the desktop-only
+/// codex_app.* agent tools.
+func testOrchestrationInstructionsReferenceOnlyDurableSurfaces() throws {
+    let instructions = BridgeConstants.baseBridgeInstructions
+    try expect(instructions.contains("codex exec"), "instructions teach codex exec for separate-session work")
+    try expect(instructions.contains("~/.codex/automations/<id>/automation.toml"), "instructions teach file-based automation creation")
+    try expect(instructions.contains("relays completed automation runs back to this chat"), "instructions promise the bridge relay loop")
+    try expect(instructions.contains("Never assume `codex_app.*` tools exist here"), "instructions warn off the desktop-only agent tools")
+    try expect(instructions.contains("prefer one scheduled automation over busy-waiting"), "instructions steer long multitask work to automations")
+}
+
+/// The digest renders from seeded state: nil when empty, the primary line
+/// for a single thread, and capped sections when many threads/routes exist.
+func testBridgeContextDigestRendersFromSeededState() throws {
+    let now = DateCodec.parse("2026-07-05T12:00:00.000Z")!
+    let staleAfterMs = 36 * 60 * 60 * 1_000
+    var state = automationDeliveryState(routes: [])
+    try expect(bridgeContextDigest(state: state, staleAfterMs: staleAfterMs, now: now) == nil, "an empty state renders no digest")
+
+    state.threads = [BridgeThread(
+        key: "todo-list",
+        displayName: "todo-list",
+        recipient: "+1",
+        service: "iMessage",
+        status: ThreadStatus.idle.rawValue,
+        summary: "Keep my TODO list updated",
+        createdAt: "2026-07-05T09:00:00.000Z",
+        lastActivityAt: "2026-07-05T11:00:00.000Z"
+    )]
+    let single = bridgeContextDigest(state: state, staleAfterMs: staleAfterMs, now: now)
+    try expect(single == "Bridge context: primary thread todo-list (Keep my TODO list updated).", "a single live thread renders the primary line")
+
+    // Many threads (one pinned automation thread excluded from primary),
+    // plus routes: sections cap and the whole digest stays within 6 lines.
+    for index in 1...6 {
+        state.upsertThread(BridgeThread(
+            key: "task-\(index)",
+            displayName: "task-\(index)",
+            recipient: "+1",
+            service: "iMessage",
+            summary: String(repeating: "long summary \(index) ", count: 20),
+            createdAt: "2026-07-05T0\(index):00:00.000Z",
+            lastActivityAt: "2026-07-05T10:0\(index):00.000Z"
+        ))
+    }
+    state.upsertThread(BridgeThread(
+        key: "morning-digest",
+        displayName: "morning-digest",
+        recipient: "+1",
+        service: "iMessage",
+        createdAt: "2026-07-01T00:00:00.000Z",
+        lastActivityAt: "2026-07-05T11:59:00.000Z",
+        pinned: true
+    ))
+    var healthy = automationChannelRoute(automationId: "morning-digest", name: "Morning Digest")
+    healthy.lastDeliveredAt = "2026-07-05T11:00:00.000Z"
+    var stale = automationChannelRoute(automationId: "old-report", name: "Old Report")
+    stale.lastDeliveredAt = "2026-07-01T00:00:00.000Z"
+    state.automationRoutes = [healthy, stale] + (1...5).map { automationChannelRoute(automationId: "extra-\($0)", name: "Extra \($0)") }
+    let many = bridgeContextDigest(state: state, staleAfterMs: staleAfterMs, now: now)!
+    let lines = many.components(separatedBy: "\n")
+    try expect(lines.count <= 6, "the digest is capped at 6 lines (got \(lines.count))")
+    try expect(lines[0] == "Bridge context: primary thread todo-list (Keep my TODO list updated).", "the pinned automation thread is never the primary")
+    try expect(lines[1].hasPrefix("Other live threads: "), "other live threads render on one line")
+    try expect(!lines[1].contains("morning-digest") || lines[1].contains("task-"), "other threads are listed by recency")
+    try expect(lines[1].components(separatedBy: ";").count <= 4, "other threads cap at 4")
+    let routesLine = lines.first { $0.hasPrefix("Automation routes: ") }
+    try expect(routesLine?.contains("Morning Digest (healthy)") == true, "a fresh route reads healthy")
+    try expect(routesLine?.contains("Old Report (stale)") == true, "a stale route reads stale")
+    try expect(routesLine?.contains("+2 more") == true, "routes past the cap collapse into a +N tail")
+    for line in lines where line.contains("(") && line.hasPrefix("Other live threads") {
+        try expect(line.count < 4 * 120, "summaries are truncated, keeping the digest bounded")
+    }
+}
+
+/// Through the bridge, a prompt reaches the backend with the digest
+/// prepended exactly once, above the user's text.
+func testPromptAssemblyIncludesDigestExactlyOnce() async throws {
+    let paths = automationDeliveryTestPaths()
+    try ensureRuntimeDirectories(paths)
+    let stores = RuntimeStores(paths: paths)
+    var config = defaultBridgeConfig(paths: paths, codexCommand: "/bin/echo")
+    config.allowedSender = "+15206099095"
+    config.batchWindowMs = 1
+    try stores.config.save(config)
+    var seeded = automationDeliveryState(routes: [automationChannelRoute(automationId: "morning-digest", name: "Morning Digest", recipient: "+15206099095")])
+    seeded.automationRoutes?[0].lastDeliveredAt = "2026-07-05T11:00:00.000Z"
+    seeded.threads = []
+    try stores.state.save(seeded)
+    let message = MessageItem(
+        rowId: 1, guid: "digest-once-1", text: "update my TODO thread with milk",
+        handleId: "+15206099095", service: "iMessage",
+        receivedAt: "2026-07-05T11:59:00.000Z", attachments: []
+    )
+    let backend = AutomationChannelRecordingBackend(response: "Done.", sessionIdToReturn: "sess-digest-once")
+    let fixedNow = DateCodec.parse("2026-07-05T12:00:00.000Z")!
+    let service = BridgeService(
+        paths: paths,
+        stores: stores,
+        makeSource: { _ in AutomationChannelStagedSource(stages: [[message]]) },
+        makeReplySink: { _ in AutomationChannelSequencedSink(guidPrefix: "digest-once-sent") },
+        makeCodex: { _ in backend },
+        now: { fixedNow }
+    )
+    try await service.initialize()
+    _ = try await service.tick()
+    _ = try await waitForAutomationChannelState(stores) { state in
+        state.threads?.contains { $0.codexThreadId == "sess-digest-once" } == true
+    }
+    let invocations = backend.invocationsSnapshot()
+    try expect(invocations.count == 1, "one codex job runs")
+    let prompt = invocations[0].promptText
+    try expect(prompt.hasPrefix("Bridge context: primary thread "), "the digest leads the prompt")
+    try expect(prompt.components(separatedBy: "Bridge context:").count == 2, "the digest appears exactly once")
+    try expect(prompt.contains("Automation routes: Morning Digest (healthy)."), "the digest includes automation route health")
+    try expect(prompt.contains("update my TODO thread with milk"), "the user's text follows the digest")
+    try expect(prompt.range(of: "Bridge context:")!.lowerBound < prompt.range(of: "update my TODO thread")!.lowerBound, "the digest precedes the user text")
 }
 
 /// The check runs on startup (nil state) and then at most once per 24h.

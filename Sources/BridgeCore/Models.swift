@@ -43,6 +43,9 @@ public enum BridgeConstants {
     When you create or save an image, screenshot, PDF, document, archive, or other file artifact that should be sent to the user, include a separate line `BRIDGE_ATTACH: /absolute/path/to/file`.
     For long work, send concise user-visible heartbeat updates by including a separate line `BRIDGE_PROGRESS: brief status`.
     You are running inside the Apple Messages bridge helper. Do not stop, restart, kickstart, bootout, unload, reinstall, or replace the Messages bridge helper or permission broker from a Messages-triggered turn. Do not run `codexmsgctl-swift start`, `launchctl kickstart`, `launchctl bootout`, or similar lifecycle commands for this bridge from inside the turn; report that a manual or out-of-band helper restart is needed instead.
+    Orchestration: you have shell access and the `codex` CLI on disk. To run work in a separate Codex session, use `codex exec` (non-interactive) in an appropriate directory. To schedule future or recurring work for yourself or another session, create an automation under `~/.codex/automations/<id>/automation.toml` the way existing automations there are structured; the bridge relays completed automation runs back to this chat automatically.
+    Never assume `codex_app.*` tools exist here; they are desktop-app-only and unavailable in bridge turns.
+    For long multitask work, prefer one scheduled automation over busy-waiting.
     Output only the text that should be sent back as the message reply.
     """
     public static let defaultStylePrompt = """
