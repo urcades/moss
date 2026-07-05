@@ -284,6 +284,22 @@ Success means automation runs arrive as first-class thread messages — each rou
   - The standalone `codexmsgctl-swift automation-forward once` sidecar still forwards with plain un-indexed sends by design.
   - Live trusted-number evidence (tagged digest arrival, reply-continues-heartbeat-thread, healthy `/codex automations`, short-threshold staleness warning) is still pending the next real digest run (pre-merge gate).
 
+## Goal 11: Durable, Codex-Led Architecture (Phase 5)
+
+Success means the bridge cannot break silently when Codex updates — the exact consumed protocol surface is drift-verified with a loud early warning — and multitasking is agent-led over durable surfaces (CLI + automation files) instead of new bridge machinery, with out-of-band automations adopted into the chat without a helper restart.
+
+- Deterministic gates:
+  - `swift run BridgeCoreTests` includes the codex-surface suite: the drift alarm fires against a doctored schema fixture (missing methods are diffed and produce the exact ⚠️ warning text once per (missing set, version) episode; a version change re-arms; a verified pass clears the episode; malformed vs missing schema files classify distinctly; generator-unavailable stays silent; transient failures preserve the last verification and keep Doctor OK; the `codexSurfaceCheck` state merge round-trips forward-biased; the 24h cadence fails open on unparseable stamps).
+  - The frozen consumed surface (28 methods in `CodexConsumedSurface`) is pinned by test so it can only change deliberately, in step with `CodexAppServerSupport.swift`.
+  - Orchestration instructions reference only durable surfaces (`codex exec`, `~/.codex/automations`, never `codex_app.*`); the bridge-context digest renders bounded from seeded state and prompt assembly includes it exactly once.
+  - The automation channel suite covers out-of-band adoption: an agent-created automation.toml with no route is adopted, announced once, and its completed run forwarded on the SAME tick (state-box write honored); inactive/paused/smoke automations are never adopted.
+- Live gates:
+  - `swift run codexmsgctl-swift doctor` shows the "Codex surface" section healthy (codex version, lastVerifiedAt, required-method count 28, missing: none).
+  - A prose request from Messages ("schedule a check on X in an hour, in a separate thread") results in the agent creating an automation via files/CLI, the bridge adopting it (one "Watching new automation 【…】" text), and the run's result relayed back to the chat — no commands used.
+- Current status:
+  - Phase 5 landed on `feature/phase5-durability`: the protocol drift alarm (`CodexSurfaceCheck.swift`; startup + daily detached check; Doctor "Codex surface" section), orchestration instructions + bounded bridge-context digest, out-of-band automation adoption with same-pass forwarding, and `docs/ARCHITECTURE_DURABILITY.md` codifying the four-layer policy (v0.8.0).
+  - Live trusted-number evidence (healthy Doctor surface section; prose-request → adopted automation → relayed result) is still pending (pre-merge gate).
+
 ## Required Green Gate Set
 
 Before this workstream is complete, the installed helper must satisfy:

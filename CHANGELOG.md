@@ -1,5 +1,37 @@
 # Changelog
 
+## v0.8.0
+
+- Phase 5 durability: the bridge is now explicitly Codex-led infrastructure
+  that cannot break silently when Codex updates (governing principle
+  codified in the new `docs/ARCHITECTURE_DURABILITY.md` four-layer policy:
+  CLI = preferred agent surface; protocol = consume minimally +
+  drift-verified; `~/.codex` files = defensive scan + loud drift
+  diagnostics; `codex_app.*` = never).
+- Protocol surface drift alarm: the exact 28-method app-server surface the
+  bridge consumes is frozen in `CodexConsumedSurface` and re-verified
+  against `codex app-server generate-json-schema` on helper startup and
+  daily (detached, bounded timeout, all failures degrade to logging).
+  Missing methods — or schema generation failing in a new way — send ONE
+  ⚠️ warning text per (missing set, codex version) episode and a Doctor
+  FAIL row; older codex without the generator is a silent Doctor note.
+  Doctor gains a "Codex surface" section (version, lastVerifiedAt,
+  required-method count, missing list) rendered from the new
+  forward-merged `state.codexSurfaceCheck`.
+- Agent orchestration over durable surfaces: bridge instructions now teach
+  `codex exec` for separate-session work and file-based
+  `~/.codex/automations` scheduling (never the desktop-only `codex_app.*`
+  tools), and every prompt carries a bounded bridge-context digest
+  (primary thread, other live threads, automation routes with
+  healthy/stale) so multitasking resolves in prose — `/new <text>` and the
+  opt-in dispatcher are demoted to escape hatches.
+- Out-of-band automation adoption (Phase 4 carry-over fix): ACTIVE
+  automations on disk without a route are adopted into routes before each
+  automation scan pass (rate-bounded, through the in-memory state box so
+  the same pass forwards their completed runs), announced with one
+  "Watching new automation 【name】" text; the startup morning-digest
+  backfill is generalized into a silent adoption pass.
+
 ## v0.7.1
 
 - Sticky continuity is now the default routing model: an unanchored text

@@ -12,6 +12,21 @@
   older thread's message). Pinned automation threads are never sticky
   targets — replying to a digest is the only way ordinary chat reaches an
   automation's own session.
+- Prose orchestration is the intended multitasking path (Phase 5, see
+  `docs/ARCHITECTURE_DURABILITY.md`): the session itself runs separate work
+  via `codex exec` and schedules future/recurring work by writing
+  `~/.codex/automations` files, which the bridge adopts into routes within
+  minutes and relays back to this chat. Each prompt carries a bounded
+  bridge-context digest (primary thread, other live threads, automation
+  routes with health) so requests like "update my TODO thread" resolve in
+  prose, without commands.
+- The `codex_app.*` agent tools (create_thread, automation_update,
+  read_thread, send_message_to_thread) are desktop-app-only and never
+  available in bridge turns; the bridge and its instructions deliberately
+  never depend on them.
+- `/new <text>` and the model-based dispatcher are escape hatches, not the
+  primary multitasking path — explicit forking kept for when prose
+  orchestration or sticky continuity picks wrong.
 - The Phase 3 model-based dispatcher is OFF by default: it runs only when
   `codex.dispatchModel` is set (nil default). `mossctl configure` has no
   per-key setter for it yet, so enable it by editing the `codex.dispatchModel`
