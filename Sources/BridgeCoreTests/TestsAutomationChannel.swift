@@ -16,6 +16,8 @@ func runAutomationChannelTests() async throws {
     try await testTickSendsStaleWarningThroughRecordingPath()
     try await testStatusAndAutomationsSurfaceStaleRoutes()
     try testAutomationStaleAfterMsConfigValidation()
+    try await testOutOfBandAutomationAdoptedAnnouncedAndForwardedSamePass()
+    try await testInactivePausedAndSmokeAutomationsAreNotAdopted()
 }
 
 /// First delivery slugs the route name into a stable pinned thread; later
@@ -300,6 +302,108 @@ func testAutomationRouteThreadKeyMergeRoundTrip() throws {
     try stores.state.save(automationDeliveryState(routes: [renamed]))
     let afterRename = try stores.state.load()
     try expect(afterRename.automationRoutes?.first?.threadKey == "alpha-renamed", "an incoming save with a thread key wins the merge")
+}
+
+// MARK: - Out-of-band adoption (Phase 5 Task 3)
+
+/// An agent-created automation.toml with no route gets adopted mid-flight
+/// (no helper restart): the same tick announces the new route once and
+/// forwards its already-completed run — the reconcile writes through the
+/// state box so the same-pass scan sees the route.
+func testOutOfBandAutomationAdoptedAnnouncedAndForwardedSamePass() async throws {
+    let paths = automationDeliveryTestPaths()
+    try ensureRuntimeDirectories(paths)
+    let stores = RuntimeStores(paths: paths)
+    var config = defaultBridgeConfig(paths: paths, codexCommand: "/bin/echo")
+    config.allowedSender = "+15206099095"
+    try stores.config.save(config)
+    var seeded = automationDeliveryState(routes: [])
+    seeded.threads = []
+    try stores.state.save(seeded)
+    let sink = AutomationChannelSequencedSink(guidPrefix: "adopted-sent")
+    let fixedNow = DateCodec.parse("2026-07-05T12:00:00.000Z")!
+    let service = BridgeService(
+        paths: paths,
+        stores: stores,
+        makeSource: { _ in AutomationChannelStagedSource(stages: []) },
+        makeReplySink: { _ in sink },
+        makeCodex: { _ in AutomationChannelRecordingBackend(response: "unused", sessionIdToReturn: "sess-unused") },
+        now: { fixedNow }
+    )
+    try await service.initialize()
+    let routesAfterInit = try stores.state.load().automationRoutes
+    try expect(routesAfterInit?.isEmpty != false, "no routes exist before the out-of-band automation appears")
+
+    // The agent creates the automation out-of-band AFTER the helper started.
+    let automationId = "evening-stock-check"
+    let heartbeatThreadId = "019e93e4-8d75-7ad3-aef7-0d7610c25aaa"
+    try writeAutomationChannelToml(paths: paths, automationId: automationId, name: "Evening Stock Check", targetThreadId: heartbeatThreadId)
+    try writeAutomationHeartbeatThreadFixture(
+        paths: paths,
+        automationId: automationId,
+        sessionId: heartbeatThreadId,
+        turns: [(turnId: "turn-run-1", completedAt: "2026-07-05T11:30:00.000Z", message: "Stocks closed up.")]
+    )
+
+    _ = try await service.tick()
+    let replies = sink.snapshot()
+    try expect(
+        replies.map(\.text) == [
+            "Watching new automation 【Evening Stock Check】 — results will arrive here.",
+            "Stocks closed up."
+        ],
+        "the same tick announces the adopted route once and forwards its completed run (got \(replies.map(\.text)))"
+    )
+    try expect(replies.allSatisfy { $0.recipient == "+15206099095" }, "adoption routes to the primary trusted sender")
+    let route = try expectAutomationRoute(stores, automationId: automationId)
+    try expect(route.name == "Evening Stock Check", "the adopted route carries the automation's name")
+    try expect(route.lastDeliveredSessionId == "\(heartbeatThreadId)#turn-run-1", "the same-pass forward advanced the delivery watermark")
+
+    _ = try await service.tick()
+    try expect(sink.snapshot().count == 2, "later ticks neither re-announce nor re-forward")
+}
+
+/// INACTIVE/PAUSED automations and bridge-smoke artifacts are never adopted.
+func testInactivePausedAndSmokeAutomationsAreNotAdopted() async throws {
+    let paths = automationDeliveryTestPaths()
+    try ensureRuntimeDirectories(paths)
+    let stores = RuntimeStores(paths: paths)
+    try FileManager.default.createDirectory(at: paths.codexAutomationsDir, withIntermediateDirectories: true)
+    func writeToml(id: String, name: String, status: String) throws {
+        let dir = paths.codexAutomationsDir.appendingPathComponent(id)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let toml = """
+        version = 1
+        id = "\(id)"
+        name = "\(name)"
+        status = "\(status)"
+        """
+        try Data((toml + "\n").utf8).write(to: dir.appendingPathComponent("automation.toml"), options: .atomic)
+    }
+    try writeToml(id: "paused-report", name: "Paused Report", status: "PAUSED")
+    try writeToml(id: "inactive-report", name: "Inactive Report", status: "INACTIVE")
+    try writeToml(id: "bridge-smoke-test-123", name: "Bridge Smoke Test", status: "ACTIVE")
+    try writeToml(id: "live-report", name: "Live Report", status: "ACTIVE")
+    try stores.state.save(automationDeliveryState(routes: []))
+
+    let adopted = try adoptOutOfBandAutomationRoutes(
+        automationsDir: paths.codexAutomationsDir,
+        stores: stores,
+        recipient: "+15550100",
+        now: DateCodec.parse("2026-07-05T12:00:00.000Z")!
+    )
+    try expect(adopted.map(\.automationId) == ["live-report"], "only the ACTIVE non-smoke automation is adopted (got \(adopted.map(\.automationId)))")
+    let routes = try stores.state.load().automationRoutes ?? []
+    try expect(routes.map(\.automationId) == ["live-report"], "no route is persisted for paused/inactive/smoke automations")
+
+    // A second reconcile adopts nothing new.
+    let again = try adoptOutOfBandAutomationRoutes(
+        automationsDir: paths.codexAutomationsDir,
+        stores: stores,
+        recipient: "+15550100",
+        now: DateCodec.parse("2026-07-05T12:05:00.000Z")!
+    )
+    try expect(again.isEmpty, "an already-routed automation is not re-adopted")
 }
 
 // MARK: - Fixtures and fakes

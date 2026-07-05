@@ -310,6 +310,60 @@ private func rollBackAutomationDeliveryWatermark(
     }
 }
 
+// MARK: - Out-of-band adoption (Phase 5 Task 3)
+
+/// How often the bridge re-scans `~/.codex/automations` for out-of-band
+/// automations (agent-created via CLI/files, or made in the Codex app)
+/// that have no route yet — once per few minutes, not per tick.
+public let codexAutomationAdoptionScanIntervalMs = 5 * 60 * 1_000
+
+public func adoptedAutomationAnnouncementText(_ route: CodexAutomationRoute) -> String {
+    "Watching new automation 【\(route.name)】 — results will arrive here."
+}
+
+/// Adopts ACTIVE on-disk automations that have no route in state, creating
+/// routes to the primary/trusted recipient exactly like bridge-created
+/// ones. Inactive/paused automations and bridge-smoke test artifacts are
+/// ignored. Mutations go through `applyStateMutation` — the bridge helper
+/// passes its state-box-aware applier (mutateStateAndSave) so the very
+/// same automation-forwarding pass sees the new routes; a route is only
+/// reported adopted when it is visible in the persisted state.
+public func adoptOutOfBandAutomationRoutes(
+    automationsDir: URL,
+    stores: RuntimeStores,
+    recipient: String,
+    service: String = "iMessage",
+    now: Date = Date(),
+    applyStateMutation: BridgeStateMutationApplier? = nil
+) throws -> [CodexAutomationRoute] {
+    let applyMutation: BridgeStateMutationApplier = applyStateMutation ?? { mutation in
+        try stores.state.update { state in mutation(&state) }
+    }
+    let existingIds = Set((try stores.state.load().automationRoutes ?? []).map(\.automationId))
+    var adopted: [CodexAutomationRoute] = []
+    let candidates = automationFileSummaries(in: automationsDir)
+        .filter { $0.status == "ACTIVE" && !existingIds.contains($0.id) && !isBridgeSmokeAutomation($0) }
+        .sorted { $0.id < $1.id }
+    for summary in candidates {
+        let metadata = automationMetadata(at: URL(fileURLWithPath: summary.path))
+        let route = CodexAutomationRoute(
+            automationId: summary.id,
+            name: summary.name,
+            recipient: recipient,
+            service: service,
+            createdFromGuid: nil,
+            createdFromRowId: nil,
+            createdAt: metadata?.createdAt ?? DateCodec.iso(now)
+        )
+        let persisted = try applyMutation { state in
+            state.upsertAutomationRoute(route)
+        }
+        guard persisted.automationRoutes?.contains(where: { $0.automationId == route.automationId }) == true else { continue }
+        adopted.append(route)
+    }
+    return adopted
+}
+
 public func completedCodexAutomationRunScan(in sessionsDir: URL, routes: [CodexAutomationRoute], options: CodexAutomationScanOptions? = nil) -> CodexAutomationScanResult {
     let routeIds = Set(routes.map(\.automationId))
     guard !routeIds.isEmpty else {

@@ -20,6 +20,9 @@ public final class BridgeService: @unchecked Sendable {
     private var activeCodexTasks: [String: Task<Void, Never>] = [:]
     private let codexSurfaceCheckLock = NSLock()
     private var codexSurfaceCheckInFlight = false
+    /// In-memory rate bound for the out-of-band automation adoption scan
+    /// (tick-side; the startup backfill runs unconditionally once).
+    private var lastAutomationAdoptionScanAt: Date?
     var state: BridgeState {
         get { stateBox.snapshot() }
         set { stateBox.replace(newValue) }
@@ -195,6 +198,10 @@ public final class BridgeService: @unchecked Sendable {
 
     private func forwardAutomationCompletions(config: BridgeConfig) async {
         let sink = makeReplySink(config)
+        // Reconcile first: adopting out-of-band automations through the
+        // state box before the scan means the SAME pass below can already
+        // forward their completed runs — no helper restart needed.
+        await adoptOutOfBandAutomationsIfDue(config: config, sink: sink)
         _ = try? await forwardCompletedAutomationRunsOnce(
             paths: paths,
             stores: stores,
@@ -234,6 +241,40 @@ public final class BridgeService: @unchecked Sendable {
                 )
             }
         )
+    }
+
+    /// Phase 5 out-of-band adoption: every few minutes (not per tick), scan
+    /// `~/.codex/automations` for ACTIVE automations without routes — the
+    /// agent creates these via CLI/files during prose orchestration — and
+    /// route them to the primary recipient. Silent except an info log plus
+    /// ONE announcement text per newly adopted route; the route persists
+    /// (through the state box) before the announcement is sent, so a crash
+    /// loses the one-liner rather than repeating it.
+    private func adoptOutOfBandAutomationsIfDue(config: BridgeConfig, sink: ReplySink) async {
+        let nowDate = now()
+        if let last = lastAutomationAdoptionScanAt,
+           nowDate.timeIntervalSince(last) * 1_000 < Double(codexAutomationAdoptionScanIntervalMs) {
+            return
+        }
+        lastAutomationAdoptionScanAt = nowDate
+        guard let recipient = config.effectiveTrustedSenders.first, !recipient.isEmpty else { return }
+        let adopted = (try? adoptOutOfBandAutomationRoutes(
+            automationsDir: paths.codexAutomationsDir,
+            stores: stores,
+            recipient: recipient,
+            now: nowDate,
+            applyStateMutation: applyAutomationStateMutation
+        )) ?? []
+        for route in adopted {
+            logBridgeServiceInfo("Adopted out-of-band automation \(route.automationId) into routes; results will forward to \(route.recipient).")
+            _ = try? await sendReplyRecording(
+                sink,
+                recipient: route.recipient,
+                service: route.service,
+                text: adoptedAutomationAnnouncementText(route),
+                kind: .automation
+            )
+        }
     }
 
     /// Phase 5 protocol drift alarm: at most once per 24h, run the codex
@@ -2064,23 +2105,20 @@ public final class BridgeService: @unchecked Sendable {
         }
     }
 
+    /// Startup successor to the single morning-digest backfill (Phase 5):
+    /// silently adopt every ACTIVE on-disk automation that has no route yet,
+    /// so pre-existing automations are routed without any announcement noise.
     private func backfillExistingAutomationRoutes(config: BridgeConfig) {
-        let targetAutomationId = "morning-news-and-weather-digest"
-        guard !(state.automationRoutes ?? []).contains(where: { $0.automationId == targetAutomationId }) else { return }
         guard let recipient = config.effectiveTrustedSenders.first, !recipient.isEmpty else { return }
-        let automationPath = paths.codexAutomationsDir.appendingPathComponent("\(targetAutomationId)/automation.toml")
-        guard let metadata = automationMetadata(at: automationPath) else { return }
-        let route = CodexAutomationRoute(
-            automationId: metadata.id,
-            name: metadata.name,
+        let adopted = (try? adoptOutOfBandAutomationRoutes(
+            automationsDir: paths.codexAutomationsDir,
+            stores: stores,
             recipient: recipient,
-            service: "iMessage",
-            createdFromGuid: nil,
-            createdFromRowId: nil,
-            createdAt: metadata.createdAt ?? DateCodec.iso(now())
-        )
-        try? mutateStateAndSave { state in
-            state.upsertAutomationRoute(route)
+            now: now(),
+            applyStateMutation: applyAutomationStateMutation
+        )) ?? []
+        for route in adopted {
+            logBridgeServiceInfo("Adopted existing automation \(route.automationId) into routes at startup.")
         }
     }
 
