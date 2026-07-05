@@ -14,6 +14,10 @@ public enum BridgeConstants {
     public static let defaultAckDelayMs = 0
     public static let defaultTimeoutMs = 15 * 60 * 1_000
     public static let defaultSessionTtlMs = 4 * 60 * 60 * 1_000
+    /// 12 hours: the primary thread's idle lifetime under sticky continuity —
+    /// unanchored messages keep continuing it all day; a fresh thread starts
+    /// only after this long a quiet gap (or via /new).
+    public static let defaultThreadTtlMs = 12 * 60 * 60 * 1_000
     public static let defaultLongTaskProgressIntervalMs = 30_000
     public static let defaultLongTaskMilestoneMinIntervalMs = 30_000
     public static let defaultPermissionBrokerScanIntervalMs = 500

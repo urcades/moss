@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.7.1
+
+- Sticky continuity is now the default routing model: an unanchored text
+  continues the sender's most-recently-active live thread instead of
+  forking a new one, restoring the single-line-of-conversation feel while
+  keeping the whole aggregator (anchors, tapbacks, `/new <text>`, the
+  opt-in dispatcher) available for explicit forking. New threads open only
+  when nothing is live. With one live thread, replies stay untagged.
+- Dispatcher failures now fall back to sticky continuity rather than a new
+  thread; the sticky decision also excludes pinned automation threads, so
+  ordinary chat can never resume an automation's own session unanchored.
+- The primary thread's idle lifetime is now 12 hours (new
+  `BridgeConstants.defaultThreadTtlMs`; `codex.threadTtlMs` still overrides).
+  Previously threads inherited the 4-hour legacy session TTL.
+
 ## v0.7.0
 
 - Automation routes are now first-class proactive threads: forwarding a

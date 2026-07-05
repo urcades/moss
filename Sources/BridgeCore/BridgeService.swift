@@ -1651,17 +1651,19 @@ public final class BridgeService: @unchecked Sendable {
             )
             return
         }
-        // Phase 3 routing for unrouted batches: the "/new " escape hatch
-        // forces a fresh thread (dispatcher skipped, prefix stripped so the
-        // remainder is the prompt and preview); otherwise the opt-in
-        // dispatcher may re-target the batch at an existing live thread or
-        // propose the new thread's name. Any dispatcher failure falls
-        // through to Phase 1 behavior — a new slug-named thread.
+        // Routing for unrouted batches: the "/new " escape hatch forces a
+        // fresh thread (dispatcher skipped, prefix stripped so the remainder
+        // is the prompt and preview); otherwise the opt-in dispatcher may
+        // re-target the batch, and when it is disabled or undecided the
+        // sticky-continuity default continues the sender's most recent live
+        // thread — continuity is the resting behavior; forking is explicit
+        // (/new) or dispatcher-decided. Only when nothing is live does the
+        // batch open a new slug-named thread.
         var proposedThreadName: String?
         if batch.threadKey == nil {
             if let stripped = strippingNewThreadEscapeHatch(batch) {
                 batch = stripped
-            } else if let decision = await dispatchRouteIfEnabled(for: batch, config: config) {
+            } else if let decision = await dispatchRouteIfEnabled(for: batch, config: config) ?? stickyContinuityDecision(for: batch) {
                 switch decision.action {
                 case .continueThread(let key):
                     batch.threadKey = key
@@ -1770,7 +1772,7 @@ public final class BridgeService: @unchecked Sendable {
         let trimmedProposedName = proposedName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let slugSource = trimmedProposedName.isEmpty ? buildBatchPreview(batch) : trimmedProposedName
         let key = threadKeySlug(from: slugSource, existingKeys: existingKeys)
-        let ttlMs = config.codex.effectiveThreadTtlMs(sessionTtlMs: config.sessionTtlMs)
+        let ttlMs = config.codex.effectiveThreadTtlMs
         let thread = BridgeThread(
             key: key,
             displayName: key,
@@ -1787,6 +1789,21 @@ public final class BridgeService: @unchecked Sendable {
         // pinned or running, it would otherwise be the only evictable candidate.
         state.enforceThreadCap(maxThreads: config.codex.effectiveMaxThreads, now: nowDate, protecting: [key])
         return key
+    }
+
+    /// Sticky continuity: an unanchored batch (dispatcher disabled or
+    /// undecided) continues the sender's most-recently-active live thread
+    /// instead of forking a new one — the pre-aggregator single-session feel,
+    /// with the thread's idle TTL bounding how long continuity lasts.
+    /// Pinned automation threads are excluded so ordinary chat can never
+    /// resume an automation's own Codex session unanchored.
+    private func stickyContinuityDecision(for batch: PendingBatch) -> ThreadDispatchDecision? {
+        let target = state.liveThreads(now: now())
+            .filter { $0.pinned != true && $0.recipient == batch.handleId && $0.service == batch.service }
+            .max { $0.lastActivityAt < $1.lastActivityAt }
+        guard let target else { return nil }
+        logBridgeServiceInfo("Sticky continuity routes an unanchored batch to 【\(target.displayName)】.")
+        return ThreadDispatchDecision(action: .continueThread(key: target.key))
     }
 
     /// "/new <text>" on the first item of an unrouted batch forces a fresh
@@ -2118,7 +2135,7 @@ public final class BridgeService: @unchecked Sendable {
             guard let self else { return }
             self.handleCodexStreamEvent(event, jobId: jobId, threadKey: threadKey, config: config, replySink: replySink, recipient: recipient, service: service)
         }
-        let ttlMs = config.codex.effectiveThreadTtlMs(sessionTtlMs: config.sessionTtlMs)
+        let ttlMs = config.codex.effectiveThreadTtlMs
         _ = try? mutateStateAndSave { state in
             state.updateThread(key: threadKey, now: now()) { thread in
                 thread.codexThreadId = result.sessionId ?? thread.codexThreadId

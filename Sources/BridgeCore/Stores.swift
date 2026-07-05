@@ -151,7 +151,7 @@ public func validateConfig(_ config: BridgeConfig) throws {
         ("permissionBroker.maxRecoveryAttempts", config.effectivePermissionBroker.maxRecoveryAttempts),
         ("codex.maxConcurrentThreads", config.codex.maxConcurrentThreads ?? BridgeConstants.defaultMaxConcurrentThreads),
         ("codex.maxThreads", config.codex.maxThreads ?? BridgeConstants.defaultMaxThreads),
-        ("codex.threadTtlMs", config.codex.threadTtlMs ?? config.sessionTtlMs)
+        ("codex.threadTtlMs", config.codex.threadTtlMs ?? BridgeConstants.defaultThreadTtlMs)
     ] where value <= 0 {
         throw StoreError.validation("Config field \(name) must be positive.")
     }
@@ -210,7 +210,7 @@ public extension CodexConfig {
     var effectiveApprovalPolicy: String { approvalPolicy ?? BridgeConstants.defaultCodexApprovalPolicy }
     var effectiveMaxConcurrentThreads: Int { maxConcurrentThreads ?? BridgeConstants.defaultMaxConcurrentThreads }
     var effectiveMaxThreads: Int { maxThreads ?? BridgeConstants.defaultMaxThreads }
-    func effectiveThreadTtlMs(sessionTtlMs: Int) -> Int { threadTtlMs ?? sessionTtlMs }
+    var effectiveThreadTtlMs: Int { threadTtlMs ?? BridgeConstants.defaultThreadTtlMs }
     /// The Phase 3 dispatcher is opt-in: nil (the shipped default) disables
     /// model-based routing entirely, so Phase 1 behavior holds until the
     /// user configures a model. Blank values read as disabled here and are

@@ -71,7 +71,8 @@ func testThreadPolicyConfigDefaultsAndValidation() throws {
     var config = defaultBridgeConfig(paths: paths)
     try expect(config.codex.effectiveMaxConcurrentThreads == 3, "default maxConcurrentThreads should be 3")
     try expect(config.codex.effectiveMaxThreads == 12, "default maxThreads should be 12")
-    try expect(config.codex.effectiveThreadTtlMs(sessionTtlMs: config.sessionTtlMs) == config.sessionTtlMs, "threadTtl falls back to sessionTtlMs")
+    try expect(config.codex.effectiveThreadTtlMs == BridgeConstants.defaultThreadTtlMs, "threadTtl defaults to the 12h sticky-continuity lifetime")
+    try expect(BridgeConstants.defaultThreadTtlMs == 12 * 60 * 60 * 1_000, "primary thread lifetime is 12 hours")
 
     config.codex.maxConcurrentThreads = 0
     do {

@@ -7,10 +7,11 @@ func runDispatcherTests() async throws {
     try testParseThreadDispatchDecisionAcceptsCleanFencedAndProseJSON()
     try testParseThreadDispatchDecisionRejectsUnknownKeysActionsAndEmpty()
     try testNewThreadEscapeHatchTextIsNotALocalCommand()
-    try await testDispatcherDisabledUnroutedBatchKeepsPhase1NewThread()
+    try await testDispatcherDisabledUnroutedBatchSticksToLiveThread()
+    try await testStickyContinuityExcludesPinnedAutomationThreads()
     try await testDispatcherContinueRoutesBatchToExistingThreadSession()
     try await testDispatcherContinueAtRunningThreadQueuesAndAcksOnce()
-    try await testDispatcherFailureFallsBackToNewThread()
+    try await testDispatcherFailureFallsBackToStickyContinuity()
     try await testNewThreadEscapeHatchSkipsDispatcherAndNamesThread()
     try await testNewThreadEscapeHatchBypassesPendingCallback()
     try await testDispatcherDigestScopedToBatchSender()
@@ -116,10 +117,10 @@ func testNewThreadEscapeHatchTextIsNotALocalCommand() throws {
     try expect(bridgeLocalCommandName("/reset everything") == "/reset", "other commands keep their argument-tolerant behavior")
 }
 
-/// Pins Phase 1 behavior as the shipped default: with `codex.dispatchModel`
-/// unset, an unanchored batch never takes a dispatcher round-trip and opens
-/// a new slug-named thread even though a live thread exists to continue.
-func testDispatcherDisabledUnroutedBatchKeepsPhase1NewThread() async throws {
+/// Pins sticky continuity as the shipped default: with `codex.dispatchModel`
+/// unset, an unanchored batch never takes a dispatcher round-trip and
+/// continues the sender's live thread instead of forking a new one.
+func testDispatcherDisabledUnroutedBatchSticksToLiveThread() async throws {
     let paths = testPaths()
     try ensureRuntimeDirectories(paths)
     let stores = RuntimeStores(paths: paths)
@@ -153,15 +154,62 @@ func testDispatcherDisabledUnroutedBatchKeepsPhase1NewThread() async throws {
 
     _ = try await service.tick()
     let final = try await waitForSteeringState(stores) { state in
-        state.thread(forKey: "fix-the-sticky-header") != nil
-            && state.thread(forKey: "fix-the-sticky-header")?.activeJob == nil
+        state.thread(forKey: "blog")?.activeJob == nil
+            && state.thread(forKey: "blog")?.summary == "Fix the sticky header"
     }
-    try expect(final.threads?.count == 2, "a disabled dispatcher keeps Phase 1 behavior: a new thread beside the existing one")
+    try expect(final.threads?.count == 1, "sticky continuity continues the live thread instead of forking a new one")
+    try expect(final.thread(forKey: "fix-the-sticky-header") == nil, "no slug thread is created while a live thread exists")
     let invocations = backend.invocationsSnapshot()
     try expect(invocations.count == 1, "no dispatch round-trip happens while dispatchModel is nil")
     try expect(invocations.first?.promptText.contains(dispatchPromptMarker) == false, "the only invocation is the job itself, not a routing call")
-    let created = final.thread(forKey: "fix-the-sticky-header")
-    try expect(created?.summary == "Fix the sticky header", "a new thread's summary is seeded from the batch preview")
+}
+
+/// Sticky continuity never targets pinned automation threads: with only an
+/// automation thread live, an unanchored message opens a fresh thread
+/// instead of resuming the automation's own Codex session.
+func testStickyContinuityExcludesPinnedAutomationThreads() async throws {
+    let paths = testPaths()
+    try ensureRuntimeDirectories(paths)
+    let stores = RuntimeStores(paths: paths)
+    var config = defaultBridgeConfig(paths: paths)
+    config.allowedSender = "+15206099095"
+    config.batchWindowMs = 1
+    try stores.config.save(config)
+    var seeded = defaultBridgeState()
+    var digest = BridgeThread.forTesting(key: "morning-digest")
+    digest.pinned = true
+    digest.codexThreadId = "sess-heartbeat"
+    seeded.upsertThread(digest)
+    try stores.state.save(seeded)
+    let source = SteeringQueueMessageSource(messages: [
+        MessageItem(
+            rowId: 1, guid: "plain-1", text: "Fix the sticky header",
+            handleId: "+15206099095", service: "iMessage",
+            receivedAt: "2026-01-01T00:00:00.000Z", attachments: []
+        )
+    ])
+    let sink = SteeringCapturingReplySink()
+    let backend = DispatcherScriptedCodexBackend(steps: [
+        .init(response: "header fixed", sessionIdToReturn: "sess-new")
+    ])
+    let service = BridgeService(
+        paths: paths,
+        stores: stores,
+        makeSource: { _ in source },
+        makeReplySink: { _ in sink },
+        makeCodex: { _ in backend },
+        now: Date.init
+    )
+    try await service.initialize()
+
+    _ = try await service.tick()
+    let final = try await waitForSteeringState(stores) { state in
+        state.thread(forKey: "fix-the-sticky-header") != nil
+            && state.thread(forKey: "fix-the-sticky-header")?.activeJob == nil
+    }
+    try expect(backend.invocationsSnapshot().first?.sessionId == nil, "the new thread never resumes the automation's heartbeat session")
+    try expect(final.thread(forKey: "morning-digest")?.activeJob == nil, "the pinned automation thread never receives the batch")
+    try expect(final.threads?.count == 2, "an unanchored message beside only a pinned thread opens a fresh thread")
 }
 
 /// The dispatcher returns `continue` for an idle live thread: the batch runs
@@ -320,7 +368,7 @@ func testDispatcherContinueAtRunningThreadQueuesAndAcksOnce() async throws {
 
 /// ANY unusable dispatcher response — prose without JSON or a continue key
 /// that is not live — falls back to Phase 1: a new slug-named thread.
-func testDispatcherFailureFallsBackToNewThread() async throws {
+func testDispatcherFailureFallsBackToStickyContinuity() async throws {
     for (label, dispatchResponse) in [
         ("malformed", "I think this should go to blog probably"),
         ("unknown-key", #"{"action":"continue","threadKey":"ghost"}"#)
@@ -360,12 +408,12 @@ func testDispatcherFailureFallsBackToNewThread() async throws {
 
         _ = try await service.tick()
         let final = try await waitForSteeringState(stores) { state in
-            state.thread(forKey: "fix-the-footer") != nil
-                && state.thread(forKey: "fix-the-footer")?.activeJob == nil
+            state.thread(forKey: "blog")?.activeJob == nil
+                && state.thread(forKey: "blog")?.codexThreadId == "sess-footer"
         }
-        try expect(final.threads?.count == 2, "a \(label) dispatch response falls back to a new thread")
+        try expect(final.threads?.count == 1, "a \(label) dispatch response falls back to sticky continuity, not a fork")
+        try expect(final.thread(forKey: "fix-the-footer") == nil, "the \(label) fallback creates no new thread while one is live")
         try expect(backend.invocationsSnapshot().count == 2, "the \(label) fallback still runs the job after the dispatch call")
-        try expect(final.thread(forKey: "fix-the-footer")?.codexThreadId == "sess-footer", "the \(label) fallback job runs on the new thread")
     }
 }
 
@@ -543,8 +591,8 @@ func testDispatcherDigestScopedToBatchSender() async throws {
 
     _ = try await service.tick()
     let final = try await waitForSteeringState(stores) { state in
-        state.thread(forKey: "add-a-weekend-recap-section") != nil
-            && state.thread(forKey: "add-a-weekend-recap-section")?.activeJob == nil
+        state.thread(forKey: "blog")?.activeJob == nil
+            && state.thread(forKey: "blog")?.codexThreadId == "sess-recap"
     }
     let invocations = backend.invocationsSnapshot()
     let dispatch = invocations.first
@@ -552,11 +600,11 @@ func testDispatcherDigestScopedToBatchSender() async throws {
     try expect(dispatch?.promptText.contains("blog |") == true, "the sender's own live thread is offered in the digest")
     try expect(dispatch?.promptText.contains("family-recap") == false, "another recipient's thread never appears in the digest")
     let job = invocations.last
-    try expect(job?.sessionId == nil, "the fallback thread starts fresh instead of resuming the foreign thread's session")
+    try expect(job?.sessionId == nil, "the rejected foreign continue never resumes the foreign thread's session")
     try expect(final.thread(forKey: "family-recap")?.activeJob == nil, "the foreign thread never receives the batch")
     try expect(final.thread(forKey: "family-recap")?.summary == "Weekend recap for the family chat", "the foreign thread is untouched")
-    try expect(final.thread(forKey: "add-a-weekend-recap-section") != nil, "the rejected foreign continue falls back to a new thread")
-    try expect(final.threads?.count == 3, "blog and the foreign thread remain beside the batch's own new thread")
+    try expect(final.thread(forKey: "add-a-weekend-recap-section") == nil, "the rejected foreign continue falls back to sticky continuity, not a fork")
+    try expect(final.threads?.count == 2, "only blog and the foreign thread remain — the batch stuck to blog")
 }
 
 // MARK: - Fixtures

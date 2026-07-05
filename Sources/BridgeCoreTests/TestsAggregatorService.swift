@@ -12,7 +12,7 @@ func runAggregatorServiceTests() async throws {
     try testAppendAfterDeadlineFinalizesAndReopens()
     try testLegacyFoldParsesTimestampsForMergeDecisions()
     try await testInlineReplyRoutesToAnchoredThread()
-    try await testUnroutedPromptCreatesNewThread()
+    try await testUnanchoredPromptSticksToLiveThread()
     try await testSingleLiveThreadOmitsTag()
     try await testConcurrentThreadsRespectCap()
     try await testRecoverableReplayClearsOnlyItsDestination()
@@ -390,7 +390,7 @@ func testInlineReplyRoutesToAnchoredThread() async throws {
     try expect(replies.allSatisfy { !$0.contains("【") }, "single live thread replies stay untagged")
 }
 
-func testUnroutedPromptCreatesNewThread() async throws {
+func testUnanchoredPromptSticksToLiveThread() async throws {
     let paths = testPaths()
     try ensureRuntimeDirectories(paths)
     let stores = RuntimeStores(paths: paths)
@@ -430,18 +430,14 @@ func testUnroutedPromptCreatesNewThread() async throws {
     try await service.initialize()
     _ = try await service.tick()
     let final = try await waitForAggregatorState(stores) { state in
-        state.thread(forKey: "fix-the-sticky-header")?.activeJob == nil
-            && state.thread(forKey: "fix-the-sticky-header") != nil
+        state.thread(forKey: "blog")?.activeJob == nil
+            && state.thread(forKey: "blog")?.codexThreadId == "sess-new"
     }
-    let created = final.thread(forKey: "fix-the-sticky-header")
-    try expect(created != nil, "unrouted prompt creates a slug-keyed thread")
-    try expect(created?.displayName == "fix-the-sticky-header", "display name derives from the batch preview")
-    try expect(created?.key != "main", "new threads are not the migrated main thread")
-    try expect(created?.cwd == config.codex.cwd, "new thread inherits the global codex cwd")
-    try expect(created?.codexThreadId == "sess-new", "new thread records the codex session it started")
-    try expect(backend.invocationsSnapshot().first?.sessionId == nil, "a new thread starts with no codex session to resume")
+    try expect(final.threads?.count == 1, "sticky continuity keeps a single line of conversation instead of forking")
+    try expect(final.thread(forKey: "fix-the-sticky-header") == nil, "no slug thread is created while a live thread exists")
+    try expect(backend.invocationsSnapshot().first?.sessionId == "sess-blog", "the unanchored prompt resumes the live thread's codex session")
     let replies = try await waitForAggregatorReplies(sink, count: 1)
-    try expect(replies.first?.hasPrefix("【fix-the-sticky-header】 ") == true, "reply is tagged with the thread name while a second live thread exists")
+    try expect(replies.first == "header fixed", "the reply stays untagged while a single thread is live")
 }
 
 func testSingleLiveThreadOmitsTag() async throws {

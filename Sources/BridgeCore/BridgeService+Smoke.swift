@@ -306,7 +306,7 @@ extension BridgeService {
             return "Smoke multithread skipped: \(marker)\nCodex jobs are already running (\(runningBefore.sorted().joined(separator: ", "))). Send /codex status or /cancel first."
         }
         let startedAt = now()
-        let ttlMs = config.codex.effectiveThreadTtlMs(sessionTtlMs: config.sessionTtlMs)
+        let ttlMs = config.codex.effectiveThreadTtlMs
         let keys = try mutateStateAndSave { state -> [String] in
             var created: [String] = []
             for ordinal in ["one", "two"] {
@@ -454,7 +454,7 @@ extension BridgeService {
     /// variant in the `case "callback"` shape is deferred past Phase 1.
     private func startReplyAnchorSmoke(marker: String, message: MessageItem, config: BridgeConfig, sink: ReplySink) async throws -> String {
         let startedAt = now()
-        let ttlMs = config.codex.effectiveThreadTtlMs(sessionTtlMs: config.sessionTtlMs)
+        let ttlMs = config.codex.effectiveThreadTtlMs
         let key = try mutateStateAndSave { state -> String in
             let key = threadKeySlug(from: "reply anchor probe", existingKeys: (state.threads ?? []).map(\.key))
             state.upsertThread(BridgeThread(
@@ -550,7 +550,7 @@ extension BridgeService {
     /// single-thread reply behavior unchanged.
     private func startTapbackSmoke(marker: String, message: MessageItem, config: BridgeConfig, sink: ReplySink) async throws -> String {
         let startedAt = now()
-        let ttlMs = config.codex.effectiveThreadTtlMs(sessionTtlMs: config.sessionTtlMs)
+        let ttlMs = config.codex.effectiveThreadTtlMs
         let key = try mutateStateAndSave { state -> String in
             let key = threadKeySlug(from: "tapback probe", existingKeys: (state.threads ?? []).map(\.key))
             state.upsertThread(BridgeThread(
