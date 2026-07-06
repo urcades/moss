@@ -26,7 +26,6 @@ func runAggregatorServiceTests() async throws {
     try await testAnchoredResetClosesOnlyThatThread()
     try await testRecoverableSlotsKeyedByDestination()
     try testRecoverableSlotsMergeUnion()
-    try await testThreadsCommandListsRegistry()
     try await testStatusListsEachRunningThread()
     try await testAnchoredCancelAtIdleThreadDoesNotRedirect()
     try testRemoveRecoverablePromptBatchPreservesOtherDestinations()
@@ -834,77 +833,6 @@ func testCompletedJobStampsSessionDiagnostics() async throws {
     try expect(final.codexSession.lastPromptAt == DateCodec.iso(fixedNow), "startPromptBatch stamps codexSession.lastPromptAt for /status diagnostics")
     try expect(final.codexSession.lastCompletedAt == DateCodec.iso(fixedNow), "job success stamps codexSession.lastCompletedAt")
     try expect(final.codexSession.lastErrorAt == nil, "job success clears codexSession.lastErrorAt")
-}
-
-func testThreadsCommandListsRegistry() async throws {
-    let paths = testPaths()
-    try ensureRuntimeDirectories(paths)
-    let stores = RuntimeStores(paths: paths)
-    var config = defaultBridgeConfig(paths: paths)
-    config.allowedSender = "+15206099095"
-    try stores.config.save(config)
-    var seeded = defaultBridgeState()
-    var blog = BridgeThread.forTesting(key: "blog")
-    blog.activeJob = ActiveJob.forTesting(jobId: "job-blog", threadKey: "blog")
-    blog.status = ThreadStatus.running.rawValue
-    blog.summary = "Writing the launch post"
-    blog.lastActivityAt = "2026-07-03T11:00:00.000Z"
-    seeded.upsertThread(blog)
-    var desktop = BridgeThread.forTesting(key: "desktop")
-    desktop.pinned = true
-    desktop.cwd = "/Users/moss/Developer/Codex Misc"
-    desktop.lastActivityAt = "2026-07-03T10:00:00.000Z"
-    seeded.upsertThread(desktop)
-    try stores.state.save(seeded)
-    let source = AggregatorQueueMessageSource(messages: [
-        MessageItem(rowId: 1, guid: "threads-1", text: "/threads", handleId: "+15206099095", service: "iMessage", receivedAt: "2026-07-03T11:59:00.000Z", attachments: [])
-    ])
-    let sink = AggregatorCapturingReplySink()
-    let fixedNow = DateCodec.parse("2026-07-03T12:00:00.000Z")!
-    let service = BridgeService(
-        paths: paths,
-        stores: stores,
-        makeSource: { _ in source },
-        makeReplySink: { _ in sink },
-        makeCodex: { _ in AggregatorUnusedCodexBackend() },
-        now: { fixedNow }
-    )
-    try await service.initialize()
-    _ = try await service.tick()
-    let replies = try await waitForAggregatorReplies(sink, count: 1)
-    let text = try expectReplyText(replies.first)
-    try expect(text.contains("Threads (2):"), "the threads reply headers with the live thread count")
-    try expect(text.contains("【blog】"), "the threads reply lists the running thread's display name")
-    try expect(text.contains("【desktop】"), "the threads reply lists the idle thread's display name")
-    try expect(text.contains(ThreadStatus.running.rawValue), "the threads reply shows the running thread's status word")
-    try expect(text.contains(ThreadStatus.idle.rawValue), "the threads reply shows the idle thread's status word")
-    try expect(text.contains("Writing the launch post"), "the threads reply includes the running thread's summary")
-    try expect(text.contains("(Codex Misc)"), "the threads reply includes the idle thread's cwd basename")
-    try expect(text.contains("[pinned]"), "the threads reply flags the pinned thread")
-
-    // Empty registry: the sentinel line, not an empty list.
-    let emptyPaths = testPaths()
-    try ensureRuntimeDirectories(emptyPaths)
-    let emptyStores = RuntimeStores(paths: emptyPaths)
-    var emptyConfig = defaultBridgeConfig(paths: emptyPaths)
-    emptyConfig.allowedSender = "+15206099095"
-    try emptyStores.config.save(emptyConfig)
-    let emptySource = AggregatorQueueMessageSource(messages: [
-        MessageItem(rowId: 1, guid: "threads-empty", text: "/threads", handleId: "+15206099095", service: "iMessage", receivedAt: "2026-07-03T11:59:00.000Z", attachments: [])
-    ])
-    let emptySink = AggregatorCapturingReplySink()
-    let emptyService = BridgeService(
-        paths: emptyPaths,
-        stores: emptyStores,
-        makeSource: { _ in emptySource },
-        makeReplySink: { _ in emptySink },
-        makeCodex: { _ in AggregatorUnusedCodexBackend() },
-        now: { fixedNow }
-    )
-    try await emptyService.initialize()
-    _ = try await emptyService.tick()
-    let emptyReplies = try await waitForAggregatorReplies(emptySink, count: 1)
-    try expect(emptyReplies.first == "No threads. Send any prompt to start one.", "an empty registry returns the no-threads sentence verbatim")
 }
 
 func testStatusListsEachRunningThread() async throws {

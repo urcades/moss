@@ -699,13 +699,6 @@ public final class BridgeService: @unchecked Sendable {
         if message.attachments.isEmpty, localCommandName(message.text) != nil {
             return false
         }
-        // "/new <text>" is the Phase 3 new-thread escape hatch, deliberately
-        // NOT a local command (bare "/new" is caught above): it must reach
-        // startPromptBatch to force a fresh thread, so a pending callback
-        // never swallows it as its answer.
-        if message.text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased().hasPrefix("/new ") {
-            return false
-        }
         // Anchor-aware routing: an inline reply anchored to a DIFFERENT thread
         // than the callback's owning job routes normally instead of being
         // consumed as the callback answer. When the callback's job or its
@@ -1612,7 +1605,6 @@ public final class BridgeService: @unchecked Sendable {
             return """
             Local bridge commands:
             /status - show bridge cursor and Codex session status
-            /threads - list live threads, their status, and summaries
             /codex status - show Codex thread, active job, and capability status
             /codex open - open the active Codex thread in Codex.app
             /codex history - summarize recent app-server thread history
@@ -1646,9 +1638,6 @@ public final class BridgeService: @unchecked Sendable {
             Other slash commands and capability hints are forwarded to Codex.
             """
         }
-        if verb == "/threads" {
-            return threadsCommandText()
-        }
         if verb == "/codex", parts.dropFirst().first?.lowercased() == "automations" {
             return codexAutomationRoutesText()
         }
@@ -1675,23 +1664,6 @@ public final class BridgeService: @unchecked Sendable {
             """
         }
         return "Unsupported local command: \(verb)"
-    }
-
-    /// `/threads` lists every live thread (running, idle, waiting, failed),
-    /// newest activity first, matching the 【name】 tagging voice /cancel and
-    /// /reset use for multi-thread disambiguation.
-    private func threadsCommandText() -> String {
-        let nowDate = now()
-        let live = state.liveThreads(now: nowDate)
-        guard !live.isEmpty else { return "No threads. Send any prompt to start one." }
-        let lines = live.sorted { $0.lastActivityAt > $1.lastActivityAt }.map { thread -> String in
-            var parts = ["【\(thread.displayName)】", thread.threadStatus.rawValue]
-            if let summary = thread.summary, !summary.isEmpty { parts.append("— \(summary)") }
-            if let cwd = thread.cwd { parts.append("(\(URL(fileURLWithPath: cwd).lastPathComponent))") }
-            if thread.pinned == true { parts.append("[pinned]") }
-            return parts.joined(separator: " ")
-        }
-        return (["Threads (\(live.count)):"] + lines).joined(separator: "\n")
     }
 
     /// Extends the single-thread `Active job:` trio /status has always shown
@@ -1745,16 +1717,12 @@ public final class BridgeService: @unchecked Sendable {
             )
             return
         }
-        // Routing for unrouted batches: the "/new " escape hatch forces a
-        // fresh thread (prefix stripped so the remainder is the prompt and
-        // preview); otherwise the sticky-continuity default continues the
-        // sender's most recent live thread — continuity is the resting
-        // behavior; forking is explicit (/new). Only when nothing is live
-        // does the batch open a new slug-named thread.
+        // Routing for unrouted batches: the sticky-continuity default
+        // continues the sender's most recent live thread — continuity is the
+        // resting behavior; bare /new//reset starts fresh. Only when nothing
+        // is live does the batch open a new slug-named thread.
         if batch.threadKey == nil {
-            if let stripped = strippingNewThreadEscapeHatch(batch) {
-                batch = stripped
-            } else if let key = stickyContinuityThreadKey(for: batch) {
+            if let key = stickyContinuityThreadKey(for: batch) {
                 batch.threadKey = key
                 if state.runningThreadKeys().contains(key) {
                     // The target thread is mid-job: append the items to its
@@ -1896,22 +1864,6 @@ public final class BridgeService: @unchecked Sendable {
         guard let target else { return nil }
         logBridgeServiceInfo("Sticky continuity routes an unanchored batch to 【\(target.displayName)】.")
         return target.key
-    }
-
-    /// "/new <text>" on the first item of an unrouted batch forces a fresh
-    /// thread: returns a copy with the prefix stripped (the remainder is the
-    /// prompt text and the preview/slug source), or nil when the batch does
-    /// not use the escape hatch. Bare "/new" never reaches here — it stays a
-    /// local reset command in bridgeLocalCommandName.
-    private func strippingNewThreadEscapeHatch(_ batch: PendingBatch) -> PendingBatch? {
-        guard let first = batch.items.first else { return nil }
-        let text = first.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard text.lowercased().hasPrefix("/new ") else { return nil }
-        let remainder = String(text.dropFirst("/new ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !remainder.isEmpty else { return nil }
-        var stripped = batch
-        stripped.items[0].text = remainder
-        return stripped
     }
 
     /// Re-queues a sticky-continued batch behind its RUNNING thread by
@@ -2785,11 +2737,6 @@ public func bridgeLocalCommandName(_ text: String) -> String? {
     }
     let command = normalized.split(separator: " ").first.map(String.init)
     guard let command, command != "/codex", BridgeConstants.localCommands.contains(command) else { return nil }
-    // "/new <text>" is the Phase 3 new-thread escape hatch: it routes as an
-    // ordinary prompt batch (startPromptBatch strips the prefix and forces a
-    // fresh thread, bypassing the dispatcher). Bare "/new" keeps its legacy
-    // reset behavior.
-    if command == "/new", normalized != "/new" { return nil }
     return command
 }
 
