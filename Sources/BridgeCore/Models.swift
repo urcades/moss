@@ -712,6 +712,9 @@ public struct BridgeState: Codable, Equatable, Sendable {
     public var threads: [BridgeThread]?
     public var sentMessageIndex: [SentMessageRef]?
     public var pendingBatches: [PendingBatch]?
+    /// Retired (Phase 6): the 0.8.x keyed recoverable-batch list. Kept only
+    /// so old state.json files still decode; folded away (always nil after
+    /// any recoverable-slot mutation or save) — never read.
     public var lastRecoverablePromptBatches: [PendingBatch]?
     public var codexSurfaceCheck: CodexSurfaceCheckState?
 

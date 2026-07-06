@@ -94,10 +94,12 @@ public func runBridgeRepair(
         if options.replay {
             next.pendingBatch = replayPlan.replayBatch
             replayStaged = replayPlan.replayBatch != nil
-            if replayStaged, let consumed = staleJob?.recoverableBatch {
-                // Consume only the replayed destination's slot; other
-                // threads' recoverable batches must survive the repair.
-                next.removeRecoverablePromptBatch(matching: consumed)
+            if replayStaged, let consumed = staleJob?.recoverableBatch,
+               let current = next.lastRecoverablePromptBatch,
+               recoverableBatchDestinationMatches(current, consumed) {
+                // The staged replay already carries the recoverable rows;
+                // clear the slot so "try again" can't double-run them.
+                next.setLastRecoverablePromptBatch(nil)
             }
         }
         if let last = replayPlan.replayBatch?.items.last ?? missedMessages.last {

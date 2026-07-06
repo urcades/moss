@@ -23,11 +23,66 @@ func runAggregatorServiceTests() async throws {
     try await testCancelWithSingleRunningThreadCancels()
     try await testCancelAmbiguousListsThreads()
     try await testAnchoredResetClosesOnlyThatThread()
-    try await testRecoverableSlotsKeyedByDestination()
-    try testRecoverableSlotsMergeUnion()
     try await testStatusListsEachRunningThread()
     try await testAnchoredCancelAtIdleThreadDoesNotRedirect()
-    try testRemoveRecoverablePromptBatchPreservesOtherDestinations()
+    try testLegacyKeyedRecoverableStateAndRetiredConfigKeysDecode()
+}
+
+/// Phase 6 compatibility: config.json files carrying retired knobs
+/// (dispatchModel, maxThreads, maxConcurrentThreads) and state.json files
+/// carrying the retired keyed recoverable-batch list must still decode.
+/// The 0.8.x keyed list is discarded on fold — the singular field was
+/// maintained as its newest-entry mirror and stays authoritative.
+func testLegacyKeyedRecoverableStateAndRetiredConfigKeysDecode() throws {
+    let paths = testPaths()
+    try ensureRuntimeDirectories(paths)
+    let stores = RuntimeStores(paths: paths)
+
+    // Config fixture with the retired knobs still present.
+    var configObject = try JSONSerialization.jsonObject(
+        with: JSONEncoder().encode(defaultBridgeConfig(paths: paths))
+    ) as! [String: Any]
+    var codexObject = configObject["codex"] as! [String: Any]
+    codexObject["dispatchModel"] = "dispatch-mini"
+    codexObject["maxThreads"] = 12
+    codexObject["maxConcurrentThreads"] = 1
+    configObject["codex"] = codexObject
+    try JSONSerialization.data(withJSONObject: configObject).write(to: paths.configPath)
+    let config = try stores.config.load()
+    try validateConfig(config)
+    try expect(config.codex.cwd == defaultBridgeConfig(paths: paths).codex.cwd, "a config with retired knobs still decodes its surviving fields")
+
+    // State fixture with the retired keyed list AND the singular mirror.
+    var older = PendingBatch(
+        handleId: "+15206099095", service: "iMessage",
+        startedAt: "2026-07-03T10:00:00.000Z", deadlineAt: "2026-07-03T10:00:01.000Z",
+        items: [MessageItem.forTesting(rowId: 1, guid: "older-1", text: "older failure")]
+    )
+    older.threadKey = "docs"
+    var newest = PendingBatch(
+        handleId: "+15206099095", service: "iMessage",
+        startedAt: "2026-07-03T11:00:00.000Z", deadlineAt: "2026-07-03T11:00:01.000Z",
+        items: [MessageItem.forTesting(rowId: 2, guid: "newest-2", text: "newest failure")]
+    )
+    newest.threadKey = "blog"
+    var seeded = defaultBridgeState()
+    seeded.lastRecoverablePromptBatch = newest
+    seeded.lastRecoverablePromptBatches = [older, newest]
+    var stateObject = try JSONSerialization.jsonObject(with: JSONEncoder().encode(seeded)) as! [String: Any]
+    try expect(stateObject["lastRecoverablePromptBatches"] != nil, "the fixture actually carries the retired keyed field")
+    stateObject["someFutureUnknownField"] = "ignored"
+    try JSONSerialization.data(withJSONObject: stateObject).write(to: paths.statePath)
+
+    var state = try stores.state.load()
+    try expect(state.lastRecoverablePromptBatches?.count == 2, "an 0.8.x state decodes its keyed list")
+    try expect(state.lastRecoverablePromptBatch?.threadKey == "blog", "the singular mirror decodes intact")
+    state.setLastRecoverablePromptBatch(state.lastRecoverablePromptBatch)
+    try expect(state.lastRecoverablePromptBatches == nil, "any recoverable-slot mutation folds the retired keyed list away")
+    try expect(state.lastRecoverablePromptBatch?.threadKey == "blog", "the singular slot survives the fold")
+    try stores.state.save(state)
+    let reloaded = try stores.state.load()
+    try expect(reloaded.lastRecoverablePromptBatches == nil, "the retired keyed list never survives a save")
+    try expect(reloaded.lastRecoverablePromptBatch?.threadKey == "blog", "the single slot persists for a later retry")
 }
 
 func testAnchoredCancelAtIdleThreadDoesNotRedirect() async throws {
@@ -60,30 +115,6 @@ func testAnchoredCancelAtIdleThreadDoesNotRedirect() async throws {
     try expect(reply == "No active job is running in 【idle】.", "anchored cancel at an idle thread reports that thread instead of redirecting")
     let after = try stores.state.load()
     try expect(after.thread(forKey: "running")?.activeJob?.jobId == "job-running", "the other thread's running job is untouched")
-}
-
-func testRemoveRecoverablePromptBatchPreservesOtherDestinations() throws {
-    var state = defaultBridgeState()
-    var blogBatch = PendingBatch(
-        handleId: "+15206099095", service: "iMessage",
-        startedAt: "2026-07-03T11:00:00.000Z", deadlineAt: "2026-07-03T11:00:11.000Z",
-        items: [MessageItem.forTesting(rowId: 1, guid: "b1", text: "blog work")]
-    )
-    blogBatch.threadKey = "blog"
-    var docsBatch = PendingBatch(
-        handleId: "+15206099095", service: "iMessage",
-        startedAt: "2026-07-03T11:30:00.000Z", deadlineAt: "2026-07-03T11:30:11.000Z",
-        items: [MessageItem.forTesting(rowId: 2, guid: "d1", text: "docs work")]
-    )
-    docsBatch.threadKey = "docs"
-    state.setLastRecoverablePromptBatch(blogBatch)
-    state.setLastRecoverablePromptBatch(docsBatch)
-
-    state.removeRecoverablePromptBatch(matching: docsBatch)
-
-    try expect(state.lastRecoverablePromptBatches?.count == 1, "only the matching destination's slot is removed")
-    try expect(state.lastRecoverablePromptBatches?.first?.threadKey == "blog", "the other destination's slot survives")
-    try expect(state.lastRecoverablePromptBatch?.threadKey == "blog", "the legacy mirror re-points at the newest survivor")
 }
 
 func testTickExpiresIdleThreads() async throws {
@@ -235,104 +266,6 @@ func testAnchoredResetClosesOnlyThatThread() async throws {
     let replies = try await waitForAggregatorReplies(sink, count: 1)
     try expect(replies.first?.contains("【blog】") == true, "the reset confirmation names the closed thread")
     try expect(replies.first?.contains("Started a fresh Codex session for the next message.") == true, "the reset confirmation keeps the legacy voice")
-}
-
-func testRecoverableSlotsKeyedByDestination() async throws {
-    let paths = testPaths()
-    try ensureRuntimeDirectories(paths)
-    let stores = RuntimeStores(paths: paths)
-    var config = defaultBridgeConfig(paths: paths)
-    config.allowedSender = "+15206099095"
-    config.batchWindowMs = 1
-    try stores.config.save(config)
-    var seeded = defaultBridgeState()
-    seeded.lastProcessedRowId = 45
-    seeded.upsertThread(BridgeThread.forTesting(key: "blog"))
-    seeded.upsertThread(BridgeThread.forTesting(key: "docs"))
-    seeded.appendSentMessageRef(SentMessageRef(guid: "sent-blog", threadKey: "blog", sentAt: "2026-07-03T00:00:01.000Z", kind: .reply))
-    var blogBatch = PendingBatch(
-        handleId: "+15206099095", service: "iMessage",
-        startedAt: "2026-07-03T11:00:00.000Z", deadlineAt: "2026-07-03T11:00:01.000Z",
-        items: [MessageItem.forTesting(rowId: 40, guid: "blog-40", text: "blog failure prompt")]
-    )
-    blogBatch.threadKey = "blog"
-    var docsBatch = PendingBatch(
-        handleId: "+15206099095", service: "iMessage",
-        startedAt: "2026-07-03T11:30:00.000Z", deadlineAt: "2026-07-03T11:30:01.000Z",
-        items: [MessageItem.forTesting(rowId: 41, guid: "docs-41", text: "docs failure prompt")]
-    )
-    docsBatch.threadKey = "docs"
-    seeded.lastRecoverablePromptBatches = [blogBatch, docsBatch]
-    seeded.lastRecoverablePromptBatch = docsBatch
-    try stores.state.save(seeded)
-    let source = AggregatorStagedMessageSource(stages: [
-        [MessageItem(
-            rowId: 50, guid: "retry-blog", text: "try again",
-            handleId: "+15206099095", service: "iMessage",
-            receivedAt: "2026-07-03T11:59:00.000Z", attachments: [],
-            threadOriginatorGuid: "sent-blog"
-        )],
-        [MessageItem(
-            rowId: 51, guid: "retry-plain", text: "try again",
-            handleId: "+15206099095", service: "iMessage",
-            receivedAt: "2026-07-03T11:59:30.000Z", attachments: []
-        )]
-    ])
-    let sink = AggregatorCapturingReplySink()
-    let backend = AggregatorRecordingCodexBackend(response: "replayed", sessionIdToReturn: "sess-replayed")
-    let fixedNow = DateCodec.parse("2026-07-03T12:00:00.000Z")!
-    let service = BridgeService(
-        paths: paths,
-        stores: stores,
-        makeSource: { _ in source },
-        makeReplySink: { _ in sink },
-        makeCodex: { _ in backend },
-        now: { fixedNow }
-    )
-    try await service.initialize()
-
-    _ = try await service.tick()
-    let afterAnchored = try await waitForAggregatorState(stores) { state in
-        backend.invocationsSnapshot().count == 1 && state.thread(forKey: "blog")?.activeJob == nil
-    }
-    let firstInvocation = backend.invocationsSnapshot().first
-    // The docs batch is the most recent, so replaying blog proves the anchor
-    // picked the destination rather than falling back to recency.
-    try expect(firstInvocation?.promptText.contains("blog failure prompt") == true, "an anchored try-again replays its own thread's batch")
-    try expect(firstInvocation?.promptText.contains("docs failure prompt") == false, "an anchored try-again does not consume the newer destination's batch")
-    try expect(afterAnchored.lastRecoverablePromptBatch?.threadKey == "docs", "the mirror still advertises the remaining destination's batch")
-
-    _ = try await service.tick()
-    let final = try await waitForAggregatorState(stores) { state in
-        backend.invocationsSnapshot().count == 2 && state.thread(forKey: "docs")?.activeJob == nil
-    }
-    try expect(backend.invocationsSnapshot().last?.promptText.contains("docs failure prompt") == true, "an unanchored try-again replays the most recent remaining batch")
-    try expect(final.lastRecoverablePromptBatch == nil, "consuming the last batch clears the mirrored slot")
-}
-
-func testRecoverableSlotsMergeUnion() throws {
-    func makeBatch(_ threadKey: String?, startedAt: String, rowId: Int64) -> PendingBatch {
-        var batch = PendingBatch(
-            handleId: "+15206099095", service: "iMessage",
-            startedAt: startedAt, deadlineAt: startedAt,
-            items: [MessageItem.forTesting(rowId: rowId, guid: "g\(rowId)", text: "t\(rowId)")]
-        )
-        batch.threadKey = threadKey
-        return batch
-    }
-    let staleBlog = makeBatch("blog", startedAt: "2026-07-03T09:00:00.000Z", rowId: 1)
-    let freshBlog = makeBatch("blog", startedAt: "2026-07-03T10:00:00.000Z", rowId: 2)
-    let docs = makeBatch("docs", startedAt: "2026-07-03T11:00:00.000Z", rowId: 3)
-    let merged = mergeRecoverablePromptBatchesForTesting(incoming: [freshBlog], existing: [staleBlog, docs])
-    try expect(merged.count == 2, "merge unions recoverable batches by destination")
-    try expect(merged.first { $0.threadKey == "blog" }?.items.map(\.rowId) == [2], "the newest startedAt wins per destination")
-    try expect(merged.contains { $0.threadKey == "docs" }, "an existing-only destination survives the merge")
-    try expect(merged.last?.threadKey == "docs", "the merged list stays ordered oldest-to-newest")
-
-    let many = (0..<9).map { makeBatch("t\($0)", startedAt: "2026-07-03T12:00:0\($0).000Z", rowId: Int64(10 + $0)) }
-    let capped = mergeRecoverablePromptBatchesForTesting(incoming: Array(many.suffix(4)), existing: Array(many.prefix(5)))
-    try expect(capped.count == 8, "merge caps the keyed list at \(maxRecoverablePromptBatchEntries)")
-    try expect(!capped.contains { $0.threadKey == "t0" }, "the cap drops the oldest destination first")
 }
 
 func testInlineReplyRoutesToAnchoredThread() async throws {

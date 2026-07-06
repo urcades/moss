@@ -330,15 +330,9 @@ private func mergeBridgeStateForConcurrentSave(incoming: BridgeState, existing: 
         incoming: incoming.pendingInteractiveCallback,
         existing: existing.pendingInteractiveCallback
     )
-    // The keyed list unions by destination so two threads failing across
-    // interleaved saves both stay replayable; the legacy singular field
-    // remains last-writer-wins because set/take maintain it as a mirror of
-    // the writer's most recent entry (nil after a take must stick).
-    let recoverableBatches = mergeRecoverablePromptBatches(
-        incoming: incoming.lastRecoverablePromptBatches ?? [],
-        existing: existing.lastRecoverablePromptBatches ?? []
-    )
-    merged.lastRecoverablePromptBatches = recoverableBatches.isEmpty ? nil : recoverableBatches
+    // Single recoverable slot: last-writer-wins (nil after a take must
+    // stick). The retired keyed list never survives a save.
+    merged.lastRecoverablePromptBatches = nil
     merged.lastRecoverablePromptBatch = incoming.lastRecoverablePromptBatch
     merged.lastOutboundSend = mergeLastOutboundSend(
         incoming: incoming.lastOutboundSend,
@@ -607,42 +601,6 @@ private func mergeThread(incoming: BridgeThread, existing: BridgeThread) -> Brid
     return merged
 }
 
-// Union has a deliberate forward-biased cost: a batch consumed by "try again"
-// can resurrect on disk when another destination's save unions it back
-// (removal has no tombstone). Bounded by the cap, replace-by-destination, and
-// consume-on-take; the fold clears everything only when the legacy mirror is
-// nil. Don't "fix" either half in isolation.
-private func mergeRecoverablePromptBatches(incoming: [PendingBatch], existing: [PendingBatch]) -> [PendingBatch] {
-    var byDestination: [String: PendingBatch] = [:]
-    // existing first, then incoming with >=: the newest startedAt wins per
-    // destination and the incoming (newer-knowledge) side wins ties.
-    for batch in existing + incoming {
-        let key = recoverableBatchDestinationKey(batch)
-        guard let current = byDestination[key] else {
-            byDestination[key] = batch
-            continue
-        }
-        if recoverableBatchStartedAt(batch) >= recoverableBatchStartedAt(current) {
-            byDestination[key] = batch
-        }
-    }
-    let merged = byDestination.values.sorted { lhs, rhs in
-        let lhsDate = recoverableBatchStartedAt(lhs)
-        let rhsDate = recoverableBatchStartedAt(rhs)
-        if lhsDate == rhsDate { return recoverableBatchDestinationKey(lhs) < recoverableBatchDestinationKey(rhs) }
-        return lhsDate < rhsDate
-    }
-    return Array(merged.suffix(maxRecoverablePromptBatchEntries))
-}
-
-private func recoverableBatchDestinationKey(_ batch: PendingBatch) -> String {
-    "\(batch.threadKey ?? "")|\(batch.handleId)|\(batch.service)"
-}
-
-private func recoverableBatchStartedAt(_ batch: PendingBatch) -> Date {
-    DateCodec.parse(batch.startedAt) ?? .distantPast
-}
-
 private func mergeSentMessageIndex(incoming: [SentMessageRef], existing: [SentMessageRef]) -> [SentMessageRef] {
     var byGuid = Dictionary(uniqueKeysWithValues: existing.map { ($0.guid, $0) })
     for ref in incoming {
@@ -716,7 +674,4 @@ public func mergeThreadsForTesting(incoming: [BridgeThread], existing: [BridgeTh
 }
 public func mergeSentMessageIndexForTesting(incoming: [SentMessageRef], existing: [SentMessageRef]) -> [SentMessageRef] {
     mergeSentMessageIndex(incoming: incoming, existing: existing)
-}
-public func mergeRecoverablePromptBatchesForTesting(incoming: [PendingBatch], existing: [PendingBatch]) -> [PendingBatch] {
-    mergeRecoverablePromptBatches(incoming: incoming, existing: existing)
 }
