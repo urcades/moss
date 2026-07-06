@@ -1239,7 +1239,7 @@ public final class BridgeService: @unchecked Sendable {
         case "/codex trusted-gates runbook":
             return trustedGateRunbookText()
         default:
-            return "Use /codex status, /codex status verbose, /codex open, /codex history, /codex automations, /codex gates, /codex gates verbose, /codex trusted-gates, /codex trusted-gates runbook, /codex retry-last-send, or /codex smoke text|attachment|automation|callback|bridge-attach|generated-image|edit-image-check|app-server-callback|mcp-elicitation-callback|app-server|inbound-image-check|outbound-image-check|chrome|browser|computer-use|multithread|reply-anchor|tapback."
+            return "Use /codex status, /codex status verbose, /codex open, /codex history, /codex automations, /codex gates, /codex gates verbose, /codex trusted-gates, /codex trusted-gates runbook, /codex retry-last-send, or /codex smoke text|attachment|automation|callback|bridge-attach|generated-image|edit-image-check|app-server-callback|mcp-elicitation-callback|app-server|inbound-image-check|outbound-image-check|chrome|browser|computer-use|reply-anchor|tapback."
         }
     }
 
@@ -1611,7 +1611,6 @@ public final class BridgeService: @unchecked Sendable {
             /codex smoke bridge-attach - verify BRIDGE_ATTACH sends media before success text
             /codex smoke generated-image - ask Codex to create and BRIDGE_ATTACH a marked image
             /codex smoke edit-image-check - ask Codex to edit the latest chat image and BRIDGE_ATTACH the result
-            /codex smoke multithread - run two tagged probe threads through the registry pipeline
             /codex smoke reply-anchor - verify inline-reply anchoring resolves to the probe thread
             /codex smoke tapback - verify a ❓ tapback on a probe message returns that thread's status
             /codex smoke automation - create an inactive marked automation and route
@@ -2762,7 +2761,6 @@ private let supportedBridgeCodexSmokeSubcommands: Set<String> = [
     "chrome",
     "browser",
     "computer-use",
-    "multithread",
     "reply-anchor",
     "tapback"
 ]

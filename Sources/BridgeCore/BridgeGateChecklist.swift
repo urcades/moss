@@ -103,7 +103,6 @@ public func bridgeGateChecklistText(context: BridgeGateChecklistContext) -> Stri
     - /codex smoke browser
     - /codex smoke computer-use
     - /codex smoke automation
-    - /codex smoke multithread
     - /codex smoke reply-anchor
     - /codex smoke tapback
     - /codex smoke callback, then reply with any short text

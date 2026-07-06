@@ -2,7 +2,6 @@ import BridgeCore
 import Foundation
 
 func runSmokeVariantTests() async throws {
-    try await testCodexSmokeMultithreadRunsTwoTaggedThreads()
     try await testCodexSmokeReplyAnchorSelfVerifies()
     try await testCodexSmokeReplyAnchorFailsWithoutDeliveryGuid()
     try await testCodexSmokeTapbackSelfVerifies()
@@ -17,52 +16,6 @@ func runSmokeVariantTests() async throws {
 
 private func smokeVariantCommandMessage(guid: String, text: String) -> MessageItem {
     MessageItem(rowId: 1, guid: guid, text: text, handleId: "+15206099095", service: "iMessage", receivedAt: "2026-07-03T11:59:00.000Z", attachments: [])
-}
-
-func testCodexSmokeMultithreadRunsTwoTaggedThreads() async throws {
-    let paths = testPaths()
-    try ensureRuntimeDirectories(paths)
-    let stores = RuntimeStores(paths: paths)
-    var config = defaultBridgeConfig(paths: paths)
-    config.allowedSender = "+15206099095"
-    try stores.config.save(config)
-    let sink = SmokeVariantCapturingReplySink()
-    let backend = SmokeVariantRecordingCodexBackend(response: "SUCCESS probe done", sessionIdToReturn: "sess-smoke")
-    let fixedNow = DateCodec.parse("2026-07-03T12:00:00.000Z")!
-    let service = BridgeService(
-        paths: paths,
-        stores: stores,
-        makeSource: { _ in SmokeVariantEmptyMessageSource() },
-        makeReplySink: { _ in sink },
-        makeCodex: { _ in backend },
-        now: { fixedNow }
-    )
-    try await service.initialize()
-    try await service.runCodexSmokeCommandForTesting(
-        "/codex smoke multithread",
-        message: smokeVariantCommandMessage(guid: "smoke-multithread-1", text: "/codex smoke multithread")
-    )
-
-    let replies = sink.repliesSnapshot()
-    try expect(replies.count == 3, "multithread smoke sends two tagged job replies plus one summary, got \(replies.count)")
-    try expect(replies.contains("【multithread-probe-one】 SUCCESS probe done"), "first probe reply is tagged with its thread name")
-    try expect(replies.contains("【multithread-probe-two】 SUCCESS probe done"), "second probe reply is tagged with its thread name")
-    let summary = replies.last ?? ""
-    try expect(summary.contains("SMOKE multithread OK multithread-probe-one multithread-probe-two"), "summary reports the two distinct thread keys in the mandated OK shape")
-    try expect(summary.contains("Smoke multithread passed: CODEX_BRIDGE_SMOKE_MULTITHREAD_"), "summary carries the sibling-style pass line with the marker")
-
-    let invocations = backend.invocationsSnapshot()
-    try expect(invocations.count == 2, "multithread smoke runs exactly two codex jobs")
-    try expect(invocations.allSatisfy { $0.sessionId == nil }, "both probe threads are new destinations with no codex session to resume")
-    try expect(invocations.contains { $0.promptText.contains("_ONE SUCCESS") }, "first probe prompt carries its ordinal marker")
-    try expect(invocations.contains { $0.promptText.contains("_TWO SUCCESS") }, "second probe prompt carries its ordinal marker")
-
-    let final = try stores.state.load()
-    try expect(final.thread(forKey: "multithread-probe-one")?.closedAt != nil, "first probe thread is closed after the smoke")
-    try expect(final.thread(forKey: "multithread-probe-two")?.closedAt != nil, "second probe thread is closed after the smoke")
-    let smokeResult = final.liveSmokeResults?.first { $0.name == "messages-multithread" }
-    try expect(smokeResult?.status == "passed", "multithread smoke records a passed live smoke result, got \(smokeResult?.status ?? "none")")
-    try expect(smokeResult?.marker.hasPrefix("CODEX_BRIDGE_SMOKE_MULTITHREAD_") == true, "multithread smoke result keeps the marker")
 }
 
 func testCodexSmokeReplyAnchorSelfVerifies() async throws {
