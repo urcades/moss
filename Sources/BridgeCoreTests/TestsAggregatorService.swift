@@ -13,6 +13,8 @@ func runAggregatorServiceTests() async throws {
     try testLegacyFoldParsesTimestampsForMergeDecisions()
     try await testInlineReplyRoutesToAnchoredThread()
     try await testUnanchoredPromptSticksToLiveThread()
+    try await testStickyContinuityExcludesPinnedAutomationThreads()
+    try await testStickyContinueAtRunningThreadQueuesAndAcksOnce()
     try await testSingleLiveThreadOmitsTag()
     try await testConcurrentThreadsRespectCap()
     try await testRecoverableReplayClearsOnlyItsDestination()
@@ -438,6 +440,134 @@ func testUnanchoredPromptSticksToLiveThread() async throws {
     try expect(backend.invocationsSnapshot().first?.sessionId == "sess-blog", "the unanchored prompt resumes the live thread's codex session")
     let replies = try await waitForAggregatorReplies(sink, count: 1)
     try expect(replies.first == "header fixed", "the reply stays untagged while a single thread is live")
+}
+
+/// Sticky continuity never targets pinned automation threads: with only an
+/// automation thread live, an unanchored message opens a fresh thread
+/// instead of resuming the automation's own Codex session.
+func testStickyContinuityExcludesPinnedAutomationThreads() async throws {
+    let paths = testPaths()
+    try ensureRuntimeDirectories(paths)
+    let stores = RuntimeStores(paths: paths)
+    var config = defaultBridgeConfig(paths: paths)
+    config.allowedSender = "+15206099095"
+    config.batchWindowMs = 1
+    try stores.config.save(config)
+    var seeded = defaultBridgeState()
+    var digest = BridgeThread.forTesting(key: "morning-digest")
+    digest.pinned = true
+    digest.codexThreadId = "sess-heartbeat"
+    seeded.upsertThread(digest)
+    try stores.state.save(seeded)
+    let source = AggregatorQueueMessageSource(messages: [
+        MessageItem(
+            rowId: 1, guid: "plain-1", text: "Fix the sticky header",
+            handleId: "+15206099095", service: "iMessage",
+            receivedAt: "2026-07-03T11:59:00.000Z", attachments: []
+        )
+    ])
+    let sink = AggregatorCapturingReplySink()
+    let backend = AggregatorRecordingCodexBackend(response: "header fixed", sessionIdToReturn: "sess-new")
+    let fixedNow = DateCodec.parse("2026-07-03T12:00:00.000Z")!
+    let service = BridgeService(
+        paths: paths,
+        stores: stores,
+        makeSource: { _ in source },
+        makeReplySink: { _ in sink },
+        makeCodex: { _ in backend },
+        now: { fixedNow }
+    )
+    try await service.initialize()
+
+    _ = try await service.tick()
+    let final = try await waitForAggregatorState(stores) { state in
+        state.thread(forKey: "fix-the-sticky-header") != nil
+            && state.thread(forKey: "fix-the-sticky-header")?.activeJob == nil
+    }
+    try expect(backend.invocationsSnapshot().first?.sessionId == nil, "the new thread never resumes the automation's heartbeat session")
+    try expect(final.thread(forKey: "morning-digest")?.activeJob == nil, "the pinned automation thread never receives the batch")
+    try expect(final.threads?.count == 2, "an unanchored message beside only a pinned thread opens a fresh thread")
+}
+
+/// Sticky continuity routes an unanchored batch into a RUNNING thread: the
+/// items land in that thread's keyed pending batch (no second concurrent
+/// job), the sender gets exactly one queued ack, and the batch runs after
+/// the job finishes.
+func testStickyContinueAtRunningThreadQueuesAndAcksOnce() async throws {
+    let paths = testPaths()
+    try ensureRuntimeDirectories(paths)
+    let stores = RuntimeStores(paths: paths)
+    var config = defaultBridgeConfig(paths: paths)
+    config.allowedSender = "+15206099095"
+    config.batchWindowMs = 1
+    try stores.config.save(config)
+    var seeded = defaultBridgeState()
+    var blog = BridgeThread.forTesting(key: "blog")
+    blog.codexThreadId = "sess-blog"
+    seeded.upsertThread(blog)
+    // A second live thread so taggedText actually prefixes 【blog】.
+    seeded.upsertThread(BridgeThread.forTesting(key: "other"))
+    seeded.appendSentMessageRef(SentMessageRef(guid: "blog-guid", threadKey: "blog", sentAt: "2026-07-03T11:58:00.000Z", kind: .reply))
+    try stores.state.save(seeded)
+    let source = AggregatorStagedMessageSource(stages: [
+        [MessageItem(
+            rowId: 1, guid: "job-1", text: "start the first task",
+            handleId: "+15206099095", service: "iMessage",
+            receivedAt: "2026-07-03T11:59:00.000Z", attachments: [],
+            threadOriginatorGuid: "blog-guid"
+        )],
+        [MessageItem(
+            rowId: 2, guid: "steer-2", text: "also update the header",
+            handleId: "+15206099095", service: "iMessage",
+            receivedAt: "2026-07-03T11:59:01.000Z", attachments: []
+        )]
+    ])
+    let sink = AggregatorCapturingReplySink()
+    let backend = AggregatorRecordingCodexBackend(response: "task done", sessionIdToReturn: "sess-blog-2", gated: true)
+    let fixedNow = DateCodec.parse("2026-07-03T12:00:00.000Z")!
+    let service = BridgeService(
+        paths: paths,
+        stores: stores,
+        makeSource: { _ in source },
+        makeReplySink: { _ in sink },
+        makeCodex: { _ in backend },
+        now: { fixedNow }
+    )
+    try await service.initialize()
+
+    _ = try await service.tick()
+    try await waitForAggregatorInvocations(backend, count: 1)
+
+    _ = try await service.tick()
+    let queued = try await waitForAggregatorState(stores) { state in
+        state.pendingBatches?.contains { batch in
+            batch.threadKey == "blog" && batch.items.contains { $0.text == "also update the header" }
+        } == true
+    }
+    try expect(queued.thread(forKey: "blog")?.activeJob != nil, "the running job is untouched by the re-queued batch")
+    let acks = sink.repliesSnapshot().filter { $0.contains(steeringQueuedAckText) }
+    try expect(acks.count == 1, "the re-queued batch acks exactly once, got \(acks.count)")
+    try expect(acks.first == "【blog】 \(steeringQueuedAckText)", "the ack is tagged with the running thread's name")
+
+    // Another tick before release: the finalized batch stays gated behind
+    // the running job — no second invocation yet.
+    _ = try await service.tick()
+    try expect(backend.invocationsSnapshot().count == 1, "no second concurrent job starts while blog is running")
+
+    backend.release()
+    _ = try await waitForAggregatorState(stores) { state in
+        state.thread(forKey: "blog")?.activeJob == nil
+    }
+    _ = try await service.tick()
+    let final = try await waitForAggregatorState(stores) { state in
+        backend.invocationsSnapshot().count == 2 && state.thread(forKey: "blog")?.activeJob == nil
+    }
+    let queuedJob = backend.invocationsSnapshot().last
+    try expect(queuedJob?.promptText.contains("also update the header") == true, "the queued batch runs after the job finishes and carries the routed text")
+    try expect(queuedJob?.sessionId == "sess-blog-2", "the queued batch resumes blog's updated Codex session")
+    try expect(final.threads?.count == 2, "no new thread is created by continue-at-running routing")
+    try expect(sink.repliesSnapshot().filter { $0.contains(steeringQueuedAckText) }.count == 1, "running the queued batch never re-acks")
+    try expect(final.thread(forKey: "blog")?.summary == "also update the header", "completion of the queued batch refreshes the summary")
 }
 
 func testSingleLiveThreadOmitsTag() async throws {
