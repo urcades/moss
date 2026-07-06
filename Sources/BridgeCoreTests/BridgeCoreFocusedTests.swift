@@ -4615,7 +4615,6 @@ struct BridgeCoreFocusedTests {
         config.messagesDbPath = db.path
         config.batchWindowMs = 10_000
         config.allowedSender = "+1"
-        config.codex.maxConcurrentThreads = 1
         try stores.config.save(config)
         try writeCapabilityCache(paths: paths)
         try stores.state.save(BridgeState(
@@ -4666,14 +4665,18 @@ struct BridgeCoreFocusedTests {
         try await service.tick()
 
         let state = try stores.state.load()
-        // The command finalizes the pending batch into the job queue, where
-        // the concurrency cap (1) keeps it parked behind the running job.
-        try expect(state.pendingBatches?.isEmpty != false, "ordinary active-job text is finalized out of the pending set")
-        try expect((state.threads ?? []).count == 1, "capped queue does not start a second thread while the job runs")
+        // The command finalizes the pending batch into the job queue; sticky
+        // continuity routes it to the running main thread, where it is
+        // re-queued (keyed pending batch) behind the running job with one
+        // queued ack.
+        try expect(state.pendingBatches?.count == 1, "ordinary active-job text re-queues as exactly one keyed pending batch")
+        try expect(state.pendingBatches?.first?.threadKey == "main", "the re-queued batch is keyed to the running main thread")
+        try expect((state.threads ?? []).count == 1, "no second thread starts while the job runs")
         try expect(state.thread(forKey: "main")?.activeJob?.jobId == "job-1", "running job is untouched by the queued follow-up")
         let replies = await sink.repliesSnapshot()
-        try expect(replies.count == 1, "status command cuts through active job")
-        let reply = try expectReply(replies.first)
+        try expect(replies.count == 2, "queued ack plus status command cut through the active job")
+        try expect(replies.contains { $0.text.contains(steeringQueuedAckText) }, "the re-queued follow-up acks once")
+        let reply = try expectReply(replies.first { $0.text.contains("Codex bridge status:") })
         try expect(reply.text.contains("Codex bridge status:"), "status reply header")
         try expect(reply.text.contains("Active job: running"), "status reply active job")
         try expect(reply.text.contains("Recent media: 0 ref(s)"), "status reply summarizes media instead of dumping refs")

@@ -352,7 +352,7 @@ extension BridgeService {
                 threadKey: key
             )
         }
-        let cap = config.codex.effectiveMaxConcurrentThreads
+        let cap = BridgeConstants.maxConcurrentThreads
         let runMode: String
         // A thrown IO/pipeline error must not leave the probes open: lingering
         // probe threads flip 【thread】 tagging on for ordinary replies until

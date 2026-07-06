@@ -8,10 +8,8 @@ func runThreadRegistryTests() throws {
     try testThreadLivenessAndExpiry()
     try testLegacyStateMigratesToMainThread()
     try testUpsertThreadSyncsLegacyMirrors()
-    try testRunningThreadKeysAndCap()
+    try testRunningThreadKeys()
     try testRunningThreadKeysSurviveTtlExpiry()
-    try testEnforceThreadCapEvictsOldestNonPinned()
-    try testEnforceThreadCapProtectsJustCreatedThread()
     try testLegacyMigrationNormalizesTimestamps()
     try testClosedMainThreadClearsSessionMirror()
     try testExpireIdleThreadsSkipsRunningAndPinned()
@@ -69,29 +67,9 @@ func testThreadPolicyConfigDefaultsAndValidation() throws {
         ]
     )
     var config = defaultBridgeConfig(paths: paths)
-    try expect(config.codex.effectiveMaxConcurrentThreads == 3, "default maxConcurrentThreads should be 3")
-    try expect(config.codex.effectiveMaxThreads == 12, "default maxThreads should be 12")
     try expect(config.codex.effectiveThreadTtlMs == BridgeConstants.defaultThreadTtlMs, "threadTtl defaults to the 12h sticky-continuity lifetime")
     try expect(BridgeConstants.defaultThreadTtlMs == 12 * 60 * 60 * 1_000, "primary thread lifetime is 12 hours")
 
-    config.codex.maxConcurrentThreads = 0
-    do {
-        try validateConfig(config)
-        throw TestFailure(description: "maxConcurrentThreads=0 must fail validation")
-    } catch StoreError.validation(let message) {
-        try expect(message.contains("codex.maxConcurrentThreads"), "maxConcurrentThreads validation error names the field")
-    }
-
-    config.codex.maxConcurrentThreads = 3
-    config.codex.maxThreads = 0
-    do {
-        try validateConfig(config)
-        throw TestFailure(description: "maxThreads=0 must fail validation")
-    } catch StoreError.validation(let message) {
-        try expect(message.contains("codex.maxThreads"), "maxThreads validation error names the field")
-    }
-
-    config.codex.maxThreads = 12
     config.codex.threadTtlMs = 0
     do {
         try validateConfig(config)
@@ -127,9 +105,8 @@ func testUpsertThreadSyncsLegacyMirrors() throws {
     try expect(state.activeJob == nil, "mirror clears when no thread is running")
 }
 
-func testRunningThreadKeysAndCap() throws {
+func testRunningThreadKeys() throws {
     var state = defaultBridgeState()
-    let now = DateCodec.parse("2026-07-03T12:00:00.000Z")!
     for key in ["a", "b"] {
         var thread = BridgeThread.forTesting(key: key)
         thread.status = ThreadStatus.running.rawValue
@@ -137,8 +114,6 @@ func testRunningThreadKeysAndCap() throws {
         state.upsertThread(thread)
     }
     try expect(state.runningThreadKeys() == Set(["a", "b"]), "running keys reported")
-    state.enforceThreadCap(maxThreads: 1, now: now)
-    try expect(state.liveThreads(now: now).count == 2, "running threads are never evicted by the cap")
 }
 
 func testRunningThreadKeysSurviveTtlExpiry() throws {
@@ -164,35 +139,6 @@ func testRunningThreadKeysSurviveTtlExpiry() throws {
     try expect(state.runningThreadKeys().isEmpty, "a closed thread never counts as running, even with a stale job attached")
 }
 
-func testEnforceThreadCapProtectsJustCreatedThread() throws {
-    let now = DateCodec.parse("2026-07-03T12:00:00.000Z")!
-    func seededRegistry() -> BridgeState {
-        var state = defaultBridgeState()
-        for key in ["run-a", "run-b"] {
-            var thread = BridgeThread.forTesting(key: key)
-            thread.activeJob = ActiveJob.forTesting(jobId: "job-\(key)", threadKey: key)
-            thread.status = ThreadStatus.running.rawValue
-            state.upsertThread(thread)
-        }
-        var pinnedThread = BridgeThread.forTesting(key: "pinned")
-        pinnedThread.pinned = true
-        state.upsertThread(pinnedThread)
-        state.upsertThread(BridgeThread.forTesting(key: "fresh")) // just created, still job-less
-        return state
-    }
-
-    var unprotected = seededRegistry()
-    unprotected.enforceThreadCap(maxThreads: 1, now: now)
-    try expect(unprotected.thread(forKey: "fresh")?.closedAt != nil, "without protection the just-created thread is the only evictable candidate and gets tombstoned")
-
-    var protectedState = seededRegistry()
-    protectedState.enforceThreadCap(maxThreads: 1, now: now, protecting: ["fresh"])
-    try expect(protectedState.thread(forKey: "fresh")?.closedAt == nil, "protecting the just-created key keeps it alive when everything else is pinned or running")
-    try expect(protectedState.thread(forKey: "run-a")?.closedAt == nil, "first running thread still survives")
-    try expect(protectedState.thread(forKey: "run-b")?.closedAt == nil, "second running thread still survives")
-    try expect(protectedState.thread(forKey: "pinned")?.closedAt == nil, "pinned thread still survives")
-}
-
 func testLegacyMigrationNormalizesTimestamps() throws {
     var state = defaultBridgeState()
     state.codexSession = CodexSessionState(
@@ -207,26 +153,6 @@ func testLegacyMigrationNormalizesTimestamps() throws {
     try expect(main?.createdAt == "2026-07-01T00:00:00.000Z", "legacy non-fractional createdAt is normalized to DateCodec form")
     try expect(main?.lastActivityAt == "2026-07-02T10:00:00.000Z", "legacy non-fractional lastActivityAt is normalized so lexicographic sorts stay time-ordered")
     try expect(main?.expiresAt == "2026-07-03T16:00:00.000Z", "legacy non-fractional expiresAt is normalized")
-}
-
-func testEnforceThreadCapEvictsOldestNonPinned() throws {
-    var state = defaultBridgeState()
-    let now = DateCodec.parse("2026-07-03T12:00:00.000Z")!
-    var oldest = BridgeThread.forTesting(key: "oldest")
-    oldest.lastActivityAt = "2026-07-03T09:00:00.000Z"
-    var pinnedThread = BridgeThread.forTesting(key: "pinned")
-    pinnedThread.lastActivityAt = "2026-07-03T08:00:00.000Z"
-    pinnedThread.pinned = true
-    var newest = BridgeThread.forTesting(key: "newest")
-    newest.lastActivityAt = "2026-07-03T11:00:00.000Z"
-    for thread in [oldest, pinnedThread, newest] { state.upsertThread(thread) }
-
-    state.enforceThreadCap(maxThreads: 2, now: now)
-
-    try expect(state.thread(forKey: "oldest")?.closedAt != nil, "oldest non-pinned idle thread is evicted first")
-    try expect(state.thread(forKey: "pinned")?.closedAt == nil, "pinned thread survives despite oldest activity")
-    try expect(state.thread(forKey: "newest")?.closedAt == nil, "newest thread survives")
-    try expect(state.liveThreads(now: now).count == 2, "cap arithmetic tombstones exactly down to maxThreads")
 }
 
 func testClosedMainThreadClearsSessionMirror() throws {

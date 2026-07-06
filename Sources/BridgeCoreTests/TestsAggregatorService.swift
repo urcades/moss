@@ -16,7 +16,6 @@ func runAggregatorServiceTests() async throws {
     try await testStickyContinuityExcludesPinnedAutomationThreads()
     try await testStickyContinueAtRunningThreadQueuesAndAcksOnce()
     try await testSingleLiveThreadOmitsTag()
-    try await testConcurrentThreadsRespectCap()
     try await testRecoverableReplayClearsOnlyItsDestination()
     try await testAnchoredReplyToOtherThreadBypassesPendingCallback()
     try await testCompletedJobStampsSessionDiagnostics()
@@ -602,69 +601,6 @@ func testSingleLiveThreadOmitsTag() async throws {
     try expect(final.threads?.count == 1, "single prompt yields a single thread")
     let replies = try await waitForAggregatorReplies(sink, count: 1)
     try expect(replies.first == "header fixed", "sole live thread replies without a 【thread】 tag, identical to pre-thread behavior")
-}
-
-func testConcurrentThreadsRespectCap() async throws {
-    let paths = testPaths()
-    try ensureRuntimeDirectories(paths)
-    let stores = RuntimeStores(paths: paths)
-    var config = defaultBridgeConfig(paths: paths)
-    config.allowedSender = "+15206099095"
-    config.batchWindowMs = 1
-    config.codex.maxConcurrentThreads = 1
-    try stores.config.save(config)
-    var seeded = defaultBridgeState()
-    for key in ["alpha", "beta"] {
-        seeded.threads = (seeded.threads ?? []) + [BridgeThread(
-            key: key,
-            displayName: key,
-            recipient: "+15206099095",
-            service: "iMessage",
-            codexThreadId: "sess-\(key)",
-            createdAt: "2026-07-03T00:00:00.000Z",
-            lastActivityAt: "2026-07-03T00:00:00.000Z"
-        )]
-        seeded.appendSentMessageRef(SentMessageRef(guid: "sent-\(key)", threadKey: key, sentAt: "2026-07-03T00:00:01.000Z", kind: .reply))
-    }
-    try stores.state.save(seeded)
-    let source = AggregatorQueueMessageSource(messages: [
-        MessageItem(rowId: 1, guid: "m-alpha", text: "work on alpha", handleId: "+15206099095", service: "iMessage", receivedAt: "2026-07-03T11:59:00.000Z", attachments: [], threadOriginatorGuid: "sent-alpha"),
-        MessageItem(rowId: 2, guid: "m-beta", text: "work on beta", handleId: "+15206099095", service: "iMessage", receivedAt: "2026-07-03T11:59:00.000Z", attachments: [], threadOriginatorGuid: "sent-beta")
-    ])
-    let sink = AggregatorCapturingReplySink()
-    let backend = AggregatorRecordingCodexBackend(response: "done", sessionIdToReturn: "sess-updated", gated: true)
-    let fixedNow = DateCodec.parse("2026-07-03T12:00:00.000Z")!
-    let service = BridgeService(
-        paths: paths,
-        stores: stores,
-        makeSource: { _ in source },
-        makeReplySink: { _ in sink },
-        makeCodex: { _ in backend },
-        now: { fixedNow }
-    )
-    try await service.initialize()
-    _ = try await service.tick()
-
-    let midway = try stores.state.load()
-    try expect(midway.thread(forKey: "alpha")?.activeJob != nil, "first queued batch starts its thread's job")
-    try expect(midway.thread(forKey: "beta")?.activeJob == nil, "second batch stays queued while the cap is reached")
-    // The first job runs on a detached task; wait for its backend call to land
-    // before asserting the exact count (which can only be gated to 1).
-    try await waitForAggregatorInvocations(backend, count: 1)
-    try expect(backend.invocationsSnapshot().count == 1, "only one codex invocation while maxConcurrentThreads is 1")
-
-    backend.release()
-    _ = try await waitForAggregatorState(stores) { state in
-        state.thread(forKey: "alpha")?.activeJob == nil
-    }
-    _ = try await service.tick()
-    let final = try await waitForAggregatorState(stores) { state in
-        state.thread(forKey: "beta")?.activeJob == nil && state.thread(forKey: "beta")?.codexThreadId == "sess-updated"
-    }
-    let invocations = backend.invocationsSnapshot()
-    try expect(invocations.count == 2, "the queued batch starts after the first job frees the cap")
-    try expect(invocations.last?.sessionId == "sess-beta", "the second job resumes its own thread's codex session")
-    try expect(final.thread(forKey: "alpha")?.codexThreadId == "sess-updated", "first thread's codex session is updated after its job")
 }
 
 func testRecoverableReplayClearsOnlyItsDestination() async throws {

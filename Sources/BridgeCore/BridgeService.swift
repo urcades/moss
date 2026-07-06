@@ -650,13 +650,7 @@ public final class BridgeService: @unchecked Sendable {
     @discardableResult
     private func drainQueue() async throws -> Bool {
         var ranQueuedJob = false
-        let cap: Int
-        do {
-            cap = try stores.config.load().codex.effectiveMaxConcurrentThreads
-        } catch {
-            logBridgeServiceWarning("drainQueue could not load config (\(error)); falling back to default maxConcurrentThreads \(BridgeConstants.defaultMaxConcurrentThreads).")
-            cap = BridgeConstants.defaultMaxConcurrentThreads
-        }
+        let cap = BridgeConstants.maxConcurrentThreads
         while true {
             let running = state.runningThreadKeys()
             let job = jobQueue.dequeueNext { job in
@@ -1845,9 +1839,6 @@ public final class BridgeService: @unchecked Sendable {
             expiresAt: DateCodec.iso(nowDate.addingTimeInterval(Double(ttlMs) / 1000))
         )
         state.upsertThread(thread)
-        // Protect the thread we just created: when every other live thread is
-        // pinned or running, it would otherwise be the only evictable candidate.
-        state.enforceThreadCap(maxThreads: config.codex.effectiveMaxThreads, now: nowDate, protecting: [key])
         return key
     }
 

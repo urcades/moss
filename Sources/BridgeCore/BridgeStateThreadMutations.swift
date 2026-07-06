@@ -63,32 +63,6 @@ extension BridgeState {
         syncLegacyMirrors()
     }
 
-    /// Keeps at most `maxThreads` live, non-pinned, non-running threads
-    /// (oldest activity tombstoned first). Running, pinned, and `protecting`
-    /// threads are never evicted — callers pass the key they just created so
-    /// a full registry of pinned/running threads can't tombstone the new
-    /// (still job-less) thread before its job starts.
-    public mutating func enforceThreadCap(maxThreads: Int, now: Date, protecting: Set<String> = []) {
-        guard var registry = threads else { return }
-        let evictable = registry.enumerated()
-            .filter {
-                $0.element.isLive(now: now)
-                    && $0.element.pinned != true
-                    && $0.element.activeJob == nil
-                    && !protecting.contains($0.element.key)
-            }
-            .sorted { $0.element.lastActivityAt < $1.element.lastActivityAt }
-        let liveCount = registry.filter { $0.isLive(now: now) }.count
-        var toEvict = max(0, liveCount - maxThreads)
-        for entry in evictable {
-            guard toEvict > 0 else { break }
-            registry[entry.offset].closedAt = DateCodec.iso(now)
-            toEvict -= 1
-        }
-        threads = registry
-        syncLegacyMirrors()
-    }
-
     public mutating func appendSentMessageRef(_ ref: SentMessageRef) {
         var index = sentMessageIndex ?? []
         index.removeAll { $0.guid == ref.guid }

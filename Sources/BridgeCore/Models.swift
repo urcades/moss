@@ -30,8 +30,10 @@ public enum BridgeConstants {
     /// 36 hours: one missed daily run plus slack before the bridge raises
     /// the automation staleness alarm.
     public static let defaultAutomationStaleAfterMs = 36 * 60 * 60 * 1_000
-    public static let defaultMaxConcurrentThreads = 3
-    public static let defaultMaxThreads = 12
+    /// Hardcoded concurrency bound for drainQueue gating: the primary
+    /// conversation plus a couple of reply-to-digest turns is all the thin
+    /// model ever runs at once. No longer configurable (Phase 6 subtraction).
+    public static let maxConcurrentThreads = 3
     public static let allowedCodexSandboxPolicies: Set<String> = ["danger-full-access", "workspace-write", "read-only"]
     public static let allowedCodexApprovalPolicies: Set<String> = ["never", "untrusted", "on-request", "on-failure"]
     public static let localCommands: Set<String> = ["/status", "/cancel", "/reset", "/new", "/help", "/permissions", "/codex"]
@@ -66,8 +68,6 @@ public struct CodexConfig: Codable, Equatable, Sendable {
     public var sandboxPolicy: String?
     public var approvalPolicy: String?
     public var rpcTimeoutMs: Int?
-    public var maxConcurrentThreads: Int?
-    public var maxThreads: Int?
     public var threadTtlMs: Int?
 }
 

@@ -149,8 +149,6 @@ public func validateConfig(_ config: BridgeConfig) throws {
         ("permissionBroker.scanIntervalMs", config.effectivePermissionBroker.scanIntervalMs),
         ("permissionBroker.recoveryTimeoutMs", config.effectivePermissionBroker.recoveryTimeoutMs),
         ("permissionBroker.maxRecoveryAttempts", config.effectivePermissionBroker.maxRecoveryAttempts),
-        ("codex.maxConcurrentThreads", config.codex.maxConcurrentThreads ?? BridgeConstants.defaultMaxConcurrentThreads),
-        ("codex.maxThreads", config.codex.maxThreads ?? BridgeConstants.defaultMaxThreads),
         ("codex.threadTtlMs", config.codex.threadTtlMs ?? BridgeConstants.defaultThreadTtlMs)
     ] where value <= 0 {
         throw StoreError.validation("Config field \(name) must be positive.")
@@ -204,8 +202,6 @@ public extension BridgeConfig {
 public extension CodexConfig {
     var effectiveSandboxPolicy: String { sandboxPolicy ?? BridgeConstants.defaultCodexSandboxPolicy }
     var effectiveApprovalPolicy: String { approvalPolicy ?? BridgeConstants.defaultCodexApprovalPolicy }
-    var effectiveMaxConcurrentThreads: Int { maxConcurrentThreads ?? BridgeConstants.defaultMaxConcurrentThreads }
-    var effectiveMaxThreads: Int { maxThreads ?? BridgeConstants.defaultMaxThreads }
     var effectiveThreadTtlMs: Int { threadTtlMs ?? BridgeConstants.defaultThreadTtlMs }
 }
 
