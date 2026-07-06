@@ -3,15 +3,16 @@
 - A chat can now run several named Codex threads concurrently, but every
   thread's working directory defaults to the global `codex.cwd` config value;
   there is no user-facing per-thread cwd override yet.
-- Sticky continuity is the default routing: an unanchored text continues the
-  sender's most-recently-active live thread — one line of conversation, the
-  pre-aggregator feel — and only opens a new thread when nothing is live.
+- Sticky continuity is the only routing for unanchored texts: they continue
+  the sender's most-recently-active live thread — one line of conversation,
+  the pre-aggregator feel — and only open a new thread when nothing is live.
   The primary thread's idle lifetime is 12 hours (`codex.threadTtlMs`); after
-  that long a quiet gap, or after `/reset`, the next message starts fresh.
-  Forking is always explicit via `/new <text>` (or an inline reply to an
-  older thread's message). Pinned automation threads are never sticky
-  targets — replying to a digest is the only way ordinary chat reaches an
-  automation's own session.
+  that long a quiet gap, or after `/reset` (or bare `/new`), the next message
+  starts fresh. There is no bridge-side forking UX: structurally the registry
+  holds one primary thread plus pinned automation threads (an inline reply to
+  an older thread's message still anchors to that thread while it lives).
+  Pinned automation threads are never sticky targets — replying to a digest
+  is the only way ordinary chat reaches an automation's own session.
 - Prose orchestration is the intended multitasking path (Phase 5, see
   `docs/ARCHITECTURE_DURABILITY.md`): the session itself runs separate work
   via `codex exec` and schedules future/recurring work by writing
@@ -24,27 +25,17 @@
   read_thread, send_message_to_thread) are desktop-app-only and never
   available in bridge turns; the bridge and its instructions deliberately
   never depend on them.
-- `/new <text>` and the model-based dispatcher are escape hatches, not the
-  primary multitasking path — explicit forking kept for when prose
-  orchestration or sticky continuity picks wrong.
-- The Phase 3 model-based dispatcher is OFF by default: it runs only when
-  `codex.dispatchModel` is set (nil default). `mossctl configure` has no
-  per-key setter for it yet, so enable it by editing the `codex.dispatchModel`
-  key in the bridge `config.json` directly.
-- With the dispatcher enabled, an unanchored text takes one short model call
-  (dispatch model, 30s-capped timeout) that either continues an existing live
-  thread or opens a new one. Any dispatcher failure — timeout, malformed
-  JSON, an unknown thread key — falls back to sticky continuity and can never
-  block the pipeline. Anchors, pending-question routing, and local commands
-  still win before the dispatcher is consulted.
-- There is no 👎-reroute for dispatcher misroutes (Phase 2 already assigned
-  👎-on-reply to rethink/cancel). The correction path is the explicit
-  `/new <text>` escape hatch, which skips the dispatcher and forces a fresh
-  thread named from the text; bare `/new` keeps its legacy reset behavior.
-- Thread summaries feeding the dispatcher digest are maintained bridge-side
-  without extra model calls: seeded from the creating batch's preview and
-  refreshed with the latest completed batch's preview, so they describe the
-  thread's last request rather than Codex's actual output.
+- Removed in 0.9.0 (Phase 6 subtraction): the model-based dispatcher
+  (`codex.dispatchModel`), the `/new <text>` forking escape hatch, the
+  `/threads` command, the `codex.maxThreads` thread cap, and the
+  `codex.maxConcurrentThreads` knob (concurrency is a fixed internal bound
+  of 3). Old `config.json` files carrying the retired keys still load; the
+  keys are ignored. The correction path when sticky continuity picks wrong
+  is bare `/new`/`/reset` (start fresh) or prose.
+- Thread summaries feeding the bridge-context digest are maintained
+  bridge-side without extra model calls: seeded from the creating batch's
+  preview and refreshed with the latest completed batch's preview, so they
+  describe the thread's last request rather than Codex's actual output.
 - Automations are a proactive channel with at-most-once delivery: the
   watermark persists before the send, so a crash or send failure in that
   window loses that one automation message rather than ever double-texting.
@@ -52,8 +43,7 @@
 - Automation forwarding delivers the newest completed run per automation
   per poll — there is no backfill of older missed runs. After bridge
   downtime you get the latest digest, not one message per missed day.
-- Each automation route pins one registry thread (it never expires and is
-  never evicted by the thread cap). Replying to a digest continues the
+- Each automation route pins one registry thread (it never expires). Replying to a digest continues the
   automation's own heartbeat Codex session when the automation declares a
   `target_thread_id`; legacy cron automations get a thread with no bound
   session until a reply creates one.

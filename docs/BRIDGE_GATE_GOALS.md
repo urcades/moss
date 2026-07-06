@@ -218,6 +218,13 @@ Success means the bridge continuously reports what Codex can really do from Mess
 
 ## Goal 7: Aggregator Thread Registry And Concurrency (Phase 1)
 
+> **Partially RETIRED in 0.9.0 (Phase 6 subtraction):** the `multithread`
+> smoke, `/threads`, the `codex.maxThreads` cap, the
+> `codex.maxConcurrentThreads` knob, and keyed recoverable batches were
+> removed. The registry, inline-reply anchoring, tagging, per-thread
+> cancel/reset, and the `reply-anchor` smoke remain. Rows below are kept as
+> history.
+
 Success means one chat can hold several named Codex threads at once: batches route by inline-reply anchor, jobs run concurrently under `codex.maxConcurrentThreads`, replies are tagged 【thread】 only while more than one thread is live, and Doctor/status agree with `state.json` about thread counts.
 
 - Deterministic gates:
@@ -251,6 +258,11 @@ Success means tapbacks anchored to bridge-sent messages act with the v1 vocabula
   - Live trusted-number evidence for `/codex smoke tapback`, 👍-answers-question, ❓-status, 👎-cancel, and the queued-ack flow is still pending (pre-merge gate).
 
 ## Goal 9: Model-Based Dispatcher (Phase 3)
+
+> **RETIRED in 0.9.0 (Phase 6 subtraction):** the dispatcher shipped inert
+> (opt-in, nil default), was never enabled live, and was removed together
+> with the `/new <text>` escape hatch — sticky continuity plus prose
+> orchestration is the routing model. Rows below are kept as history.
 
 Success means an unanchored text reaches the right thread by a fast model call instead of always opening a new thread — with anchors, pending-question routing, and local commands untouched ahead of it, and ANY dispatcher failure falling back to Phase 1 new-thread behavior without blocking the pipeline.
 
@@ -320,7 +332,7 @@ Before this workstream is complete, the installed helper must satisfy:
 - `swift run codexmsgctl-swift smoke inbound-image-check`
 - `swift run codexmsgctl-swift smoke outbound-image-check`
 - `/codex status` from the trusted Messages chat
-- `/codex smoke multithread` from the trusted Messages chat
+- `/codex smoke multithread` from the trusted Messages chat (RETIRED in 0.9.0: smoke removed)
 - `/codex smoke reply-anchor` from the trusted Messages chat
 - `/codex smoke tapback` from the trusted Messages chat
 - Doctor/status thread counts agree with `state.json`

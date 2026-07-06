@@ -111,5 +111,41 @@ protocol methods, and are excluded from the check.
 - No persistent app-server event subscription for automation results — the
   file scan is the more durable seam and already hardened.
 - No new routing machinery — sticky continuity + anchors + prose
-  orchestration is the model; `/new <text>` and the opt-in dispatcher are
-  escape hatches, not the primary path.
+  orchestration is the model. (Phase 6 went further: the escape hatches
+  themselves were deleted — see "Subtraction (Phase 6)" below.)
+
+## Subtraction (Phase 6)
+
+Subtraction is the durability principle in action: every deleted line is
+drift surface Codex can no longer break. With sticky continuity, prose
+orchestration, and the automation channel carrying the whole model, v0.9.0
+removed what the thin model no longer needs:
+
+- **The model-based dispatcher** (`ThreadDispatch.swift`,
+  `codex.dispatchModel`): shipped inert and opt-in, never enabled live.
+  Sticky continuity is the one layer-4 router.
+- **The `/new <text>` forking escape hatch**: there is no bridge-side
+  forking UX; bare `/new`//`/reset` (start fresh) covers correction. Bridge
+  threads are now structurally one primary plus pinned automation threads.
+- **The `/threads` command**: the `Threads: N live (M running)` /status
+  summary line remains.
+- **Thread-cap machinery** (`enforceThreadCap`, `codex.maxThreads`): with
+  forking gone, registry growth is structurally bounded. TTL hygiene
+  (`expireIdleThreads`) remains.
+- **The `codex.maxConcurrentThreads` knob**: replaced by a hardcoded
+  internal bound (3); drainQueue gating itself stays (reply-to-digest turns
+  run beside the primary).
+- **Keyed recoverable-batch slots**: back to the single legacy
+  `lastRecoverablePromptBatch` slot (the field never left). Multi-slot
+  recovery served concurrent user forks, which no longer exist; automation
+  threads re-deliver via their own watermark path. Old state.json files
+  carrying the keyed list still decode and fold.
+- **The `multithread` smoke**: multi-thread UX is gone; all other smokes
+  remain as gate evidence for surviving features (including all publishing
+  smokes).
+
+Untouched by design: StreamPublisher and the whole blog/website-publishing
+path (core to this machine's existence), chat.db polling and trusted
+senders, sticky continuity + TTL + the thread registry, interactive-callback
+relay, tapback vocabulary v1, inline-reply anchoring, the automation channel
+end-to-end, the Codex surface drift alarm, and Doctor/repair/recovery.

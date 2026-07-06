@@ -1,5 +1,46 @@
 # Changelog
 
+## v0.9.0
+
+Phase 6 subtraction: remove everything the thin model (sticky single
+session + prose orchestration + automation channel) no longer needs.
+Every removal is listed explicitly; no publishing-related behavior changed.
+
+- Removed the model-based dispatcher entirely: `ThreadDispatch.swift`
+  (decision engine, prompt, strict-JSON parser), the `dispatchRouteIfEnabled`
+  seam in `startPromptBatch`, the `codex.dispatchModel` knob, its validation,
+  and its effective accessor. Sticky continuity is the one layer-4 router;
+  its tests (continues-live-thread, excludes-pinned,
+  continue-at-running re-queues + acks once) moved into the aggregator suite.
+- Removed the `/new <text>` forking escape hatch: the prefix-strip routing,
+  the bridgeLocalCommandName special-casing, and the
+  pending-callback exemption. Bare `/new` (and `/reset`) keeps its
+  start-fresh behavior, now argument-tolerant like `/reset`.
+- Removed the `/threads` command and its `/help` line; the
+  `Threads: N live (M running)` /status summary line stays.
+- Removed thread-cap machinery: `enforceThreadCap` (with its `protecting`
+  parameter), the `codex.maxThreads` knob, and validation. TTL hygiene
+  (`expireIdleThreads`) is unchanged.
+- Removed the `codex.maxConcurrentThreads` knob: drainQueue gating stays,
+  bounded by the hardcoded internal `BridgeConstants.maxConcurrentThreads`
+  (3).
+- Reverted keyed recoverable-batch slots to the single legacy
+  `lastRecoverablePromptBatch` slot: deleted `lastRecoverablePromptBatches`
+  maintenance (fold/set/take keyed logic, `removeRecoverablePromptBatch`,
+  the Stores merge helper and its ForTesting seam, BridgeRepair's keyed
+  calls). The destination-scoped pending-batch clear on take is KEPT (it
+  prevented real message loss), as is repair's registry-aware job clearing.
+  Old state.json files carrying the keyed field still decode (fixture
+  test); old config.json files carrying the retired knobs still load.
+- Removed the `multithread` smoke (handler, whitelist entry, usage/help
+  lines, checklist row, tests). All other smokes stay as gate evidence,
+  including every publishing smoke.
+- Docs: KNOWN_LIMITATIONS rewritten to the thin model; BRIDGE_GATE_GOALS
+  marks Goal 9 and the multithread rows RETIRED (history kept);
+  ARCHITECTURE_DURABILITY gains a "Subtraction (Phase 6)" section.
+- Untouched by declaration: StreamPublisher and all blog/website-publishing
+  capability (routing, ledger, smokes, tests) — zero behavioral changes.
+
 ## v0.8.0
 
 - Phase 5 durability: the bridge is now explicitly Codex-led infrastructure
