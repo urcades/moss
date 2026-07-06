@@ -210,7 +210,9 @@ func testAutomationDeliverySendIndexedAsAutomationKind() async throws {
     _ = try await service.tick()
 
     let replies = sink.snapshot()
-    try expect(replies.map(\.text) == ["Thursday digest: extreme heat."], "the tick forwards the digest once, untagged while it is the only live thread")
+    // v0.9.1: pinned automation deliveries are always tagged (provenance),
+    // regardless of how many threads are live.
+    try expect(replies.map(\.text) == ["【morning-news-and-weather-digest】 Thursday digest: extreme heat."], "the tick forwards the digest once, tagged with its automation thread name")
     let state = try stores.state.load()
     let expectedKey = "morning-news-and-weather-digest"
     try expect(state.threadKey(forSentGuid: "automation-sent-1") == expectedKey, "the delivery guid is indexed under the automation thread")
@@ -350,7 +352,8 @@ func testOutOfBandAutomationAdoptedAnnouncedAndForwardedSamePass() async throws 
     try expect(
         replies.map(\.text) == [
             "Watching new automation 【Evening Stock Check】 — results will arrive here.",
-            "Stocks closed up."
+            // v0.9.1: pinned automation deliveries are always tagged.
+            "【evening-stock-check】 Stocks closed up."
         ],
         "the same tick announces the adopted route once and forwards its completed run (got \(replies.map(\.text)))"
     )

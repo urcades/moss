@@ -16,6 +16,7 @@ func runAggregatorServiceTests() async throws {
     try await testStickyContinuityExcludesPinnedAutomationThreads()
     try await testStickyContinueAtRunningThreadQueuesAndAcksOnce()
     try await testSingleLiveThreadOmitsTag()
+    try await testPinnedAutomationThreadDoesNotForceChatTags()
     try await testRecoverableReplayClearsOnlyItsDestination()
     try await testAnchoredReplyToOtherThreadBypassesPendingCallback()
     try await testCompletedJobStampsSessionDiagnostics()
@@ -534,6 +535,50 @@ func testSingleLiveThreadOmitsTag() async throws {
     try expect(final.threads?.count == 1, "single prompt yields a single thread")
     let replies = try await waitForAggregatorReplies(sink, count: 1)
     try expect(replies.first == "header fixed", "sole live thread replies without a 【thread】 tag, identical to pre-thread behavior")
+}
+
+/// Regression (v0.9.1): a pinned automation thread is always live, so it
+/// must not count toward the "tag conversational replies" threshold — the
+/// user's ordinary chat stays untagged even while their morning digest's
+/// pinned thread exists alongside it.
+func testPinnedAutomationThreadDoesNotForceChatTags() async throws {
+    let paths = testPaths()
+    try ensureRuntimeDirectories(paths)
+    let stores = RuntimeStores(paths: paths)
+    var config = defaultBridgeConfig(paths: paths)
+    config.allowedSender = "+15206099095"
+    config.batchWindowMs = 1
+    try stores.config.save(config)
+    var seeded = defaultBridgeState()
+    var digest = BridgeThread.forTesting(key: "morning-digest")
+    digest.pinned = true
+    digest.codexThreadId = "sess-heartbeat"
+    seeded.upsertThread(digest)
+    try stores.state.save(seeded)
+    let inbound = MessageItem(
+        rowId: 1, guid: "plain-1", text: "Fix the sticky header",
+        handleId: "+15206099095", service: "iMessage",
+        receivedAt: "2026-07-03T11:59:00.000Z", attachments: []
+    )
+    let source = AggregatorQueueMessageSource(messages: [inbound])
+    let sink = AggregatorCapturingReplySink()
+    let backend = AggregatorRecordingCodexBackend(response: "header fixed", sessionIdToReturn: "sess-new")
+    let fixedNow = DateCodec.parse("2026-07-03T12:00:00.000Z")!
+    let service = BridgeService(
+        paths: paths,
+        stores: stores,
+        makeSource: { _ in source },
+        makeReplySink: { _ in sink },
+        makeCodex: { _ in backend },
+        now: { fixedNow }
+    )
+    try await service.initialize()
+    _ = try await service.tick()
+    _ = try await waitForAggregatorState(stores) { state in
+        (state.threads ?? []).count == 2 && (state.threads ?? []).allSatisfy { $0.activeJob == nil }
+    }
+    let replies = try await waitForAggregatorReplies(sink, count: 1)
+    try expect(replies.first == "header fixed", "chat reply stays untagged beside a pinned automation thread")
 }
 
 func testRecoverableReplayClearsOnlyItsDestination() async throws {

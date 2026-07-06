@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.9.1
+
+- Fixed conversational replies being tagged forever once any automation
+  exists: pinned automation threads never expire, so they were permanently
+  satisfying the ">1 live thread" tag rule. Tagging is now split by intent —
+  pinned automation deliveries are ALWAYS tagged with their thread name
+  (provenance), while ordinary chat replies are tagged only when more than
+  one non-pinned conversational thread is live (with sticky continuity,
+  effectively never).
+
 ## v0.9.0
 
 Phase 6 subtraction: remove everything the thin model (sticky single

@@ -4389,7 +4389,8 @@ struct BridgeCoreFocusedTests {
         try await service.tick()
 
         let replies = await sink.repliesSnapshot()
-        try expect(replies.map(\.text) == ["Morning Digest\nBring an umbrella."], "normal tick forwards completed routed automation sessions")
+        // v0.9.1: pinned automation threads are always tagged (provenance).
+        try expect(replies.map(\.text) == ["【morning-news-and-weather-digest】 Morning Digest\nBring an umbrella."], "normal tick forwards completed routed automation sessions")
         let state = try stores.state.load()
         let route = try expectRoute(state.automationRoutes?.first)
         try expect(route.lastSeenSessionId == "019e20ff-4dca-7571-9425-0713bddb0d73", "normal tick records seen automation session")

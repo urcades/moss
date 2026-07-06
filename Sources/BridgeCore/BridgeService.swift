@@ -1876,12 +1876,19 @@ public final class BridgeService: @unchecked Sendable {
         for closed in finalized { jobQueue.enqueuePromptBatch(closed) }
     }
 
-    /// Prefixes outbound text with the thread's display name, but only while
-    /// more than one thread is live: single-thread replies stay untagged so
-    /// behavior is unchanged until concurrency is actually in use.
+    /// Prefixes outbound text with the thread's display name. Pinned
+    /// automation threads are ALWAYS tagged (provenance: the user should know
+    /// a text came from 【morning-digest】). Conversational sends are tagged
+    /// only while more than one non-pinned thread is live — a pinned
+    /// automation thread never expires, so counting it would keep ordinary
+    /// single-conversation chat tagged forever.
     private func taggedText(_ text: String, threadKey: String) -> String {
-        let live = state.liveThreads(now: now())
-        guard live.count > 1, let thread = state.thread(forKey: threadKey) else { return text }
+        guard let thread = state.thread(forKey: threadKey) else { return text }
+        if thread.pinned == true {
+            return "【\(thread.displayName)】 \(text)"
+        }
+        let conversational = state.liveThreads(now: now()).filter { $0.pinned != true }
+        guard conversational.count > 1 else { return text }
         return "【\(thread.displayName)】 \(text)"
     }
 
