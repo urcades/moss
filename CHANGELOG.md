@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.9.2
+
+- Swipe-replies now carry their focus signal into the prompt: intake
+  resolves `thread_originator_guid` to the target message's text (decoding
+  `attributedBody` for bridge/agent sends whose `text` column is NULL) and
+  prompt assembly quotes it — bounded to 300 characters — as
+  `(This is a swipe-reply to …: "…")`. This works for any target, including
+  agent-sent messages that were never in `sentMessageIndex` and replies
+  within the single sticky thread, where anchor-based routing alone is a
+  no-op and Codex previously never saw which message the user meant.
+  Thread anchoring for indexed sends is unchanged and still runs first.
+
 ## v0.9.1
 
 - Fixed conversational replies being tagged forever once any automation

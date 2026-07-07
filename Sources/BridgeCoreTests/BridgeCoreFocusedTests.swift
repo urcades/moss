@@ -23,6 +23,7 @@ struct BridgeCoreFocusedTests {
         try testExactCodexCommandsBypassNormalPromptBatching()
         try testBridgeInstructionsAreTransportOnly()
         try testAutomationRequestsStayPlainPromptText()
+        try testSwipeReplyQuotesTargetMessageInPrompt()
         try testPromptBatchPreservesPluginIntentAndOrder()
         try await testRecentMissingAttachmentDefersCursorUntilFileExists()
         try testStreamPublishInvocationUsesAbsoluteNPMAndPathParent()
@@ -257,6 +258,29 @@ struct BridgeCoreFocusedTests {
         try expect(request.promptText.contains("page.png (image/png) at \(attachmentPath)"), "attachment path is preserved")
         try expect(request.attachments.first?.absolutePath == attachmentPath, "image attachment is passed through")
         try expect(request.promptText.contains("@Chrome"), "capability intent remains plain prompt text")
+    }
+
+    private static func testSwipeReplyQuotesTargetMessageInPrompt() throws {
+        let quoted = String(repeating: "Locale monitor probe digest content. ", count: 12)
+        let batch = PendingBatch(
+            handleId: "+1",
+            service: "iMessage",
+            startedAt: "2026-07-07T18:05:00.000Z",
+            deadlineAt: "2026-07-07T18:05:01.000Z",
+            items: [
+                MessageItem(rowId: 20, guid: "swipe-reply", text: "Why hasn't this run yet?", handleId: "+1", service: "iMessage", receivedAt: "2026-07-07T18:05:00.000Z", attachments: [], threadOriginatorGuid: "target-guid", repliedToText: quoted, repliedToIsFromMe: true),
+                MessageItem(rowId: 21, guid: "plain", text: "Also what's the weather?", handleId: "+1", service: "iMessage", receivedAt: "2026-07-07T18:05:00.500Z", attachments: [])
+            ]
+        )
+        let request = buildPromptRequest(from: batch)
+        try expect(request.promptText.contains("(This is a swipe-reply to a message you sent earlier in this chat: \"Locale monitor probe digest content."), "swipe-reply prompt quotes the target message")
+        try expect(request.promptText.contains("…\")\nWhy hasn't this run yet?"), "quoted context is bounded and precedes the reply text")
+        try expect(!request.promptText.contains("Message 2:\n(This is a swipe-reply"), "unanchored messages carry no reply context")
+
+        let userTarget = MessageItem(rowId: 22, guid: "own", text: "see above", handleId: "+1", service: "iMessage", receivedAt: nil, attachments: [], repliedToText: "my earlier note", repliedToIsFromMe: false)
+        try expect(repliedToContextLine(userTarget) == "(This is a swipe-reply to an earlier message of their own: \"my earlier note\")", "user-sent targets phrase attribution correctly")
+        let blankTarget = MessageItem(rowId: 23, guid: "blank", text: "hi", handleId: "+1", service: "iMessage", receivedAt: nil, attachments: [], repliedToText: "   ")
+        try expect(repliedToContextLine(blankTarget) == nil, "blank quoted text adds no context line")
     }
 
     private static func testRecentMissingAttachmentDefersCursorUntilFileExists() async throws {

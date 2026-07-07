@@ -103,6 +103,9 @@ public func buildPromptRequest(from batch: PendingBatch, recentMediaRefs: [Recen
     for (index, item) in batch.items.enumerated() {
         lines.append("")
         lines.append("Message \(index + 1):")
+        if let context = repliedToContextLine(item) {
+            lines.append(context)
+        }
         lines.append(item.text.isEmpty ? "(attachment only)" : item.text)
         guard !item.attachments.isEmpty else { continue }
         lines.append("Attachments:")
@@ -134,6 +137,17 @@ public func buildPromptRequest(from batch: PendingBatch, recentMediaRefs: [Recen
     }
 
     return PromptRequest(promptText: lines.joined(separator: "\n"), attachments: attachments, threadName: buildBatchPreview(batch))
+}
+
+/// Swipe-reply focus signal: quotes the target message so Codex knows which
+/// earlier message the user is responding to, even inside the single sticky
+/// thread where reply anchoring alone changes nothing. Bounded so a quoted
+/// digest can't crowd out the actual request.
+public func repliedToContextLine(_ item: MessageItem) -> String? {
+    guard let quoted = item.repliedToText?.trimmingCharacters(in: .whitespacesAndNewlines), !quoted.isEmpty else { return nil }
+    let bounded = quoted.count > 300 ? String(quoted.prefix(300)).trimmingCharacters(in: .whitespacesAndNewlines) + "…" : quoted
+    let sender = (item.repliedToIsFromMe ?? false) ? "a message you sent earlier in this chat" : "an earlier message of their own"
+    return "(This is a swipe-reply to \(sender): \"\(bounded)\")"
 }
 
 public func promptReferencesPreviousImage(_ text: String) -> Bool {

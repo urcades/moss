@@ -415,6 +415,14 @@ public struct MessageItem: Codable, Equatable, Sendable {
     public var threadOriginatorGuid: String?
     public var associatedMessageGuid: String?
     public var associatedMessageType: Int?
+    /// Text of the message a swipe-reply targets, resolved at intake from
+    /// `thread_originator_guid`. Carries the focus signal into the prompt even
+    /// when the target is not a bridge-indexed send (agent-sent messages, or
+    /// replies within the single sticky thread, where anchoring is a no-op).
+    public var repliedToText: String?
+    /// Whether the swipe-reply target was sent from this Mac (a bridge or
+    /// agent send) rather than by the user; picks the prompt phrasing.
+    public var repliedToIsFromMe: Bool?
 
     public init(
         rowId: Int64,
@@ -426,7 +434,9 @@ public struct MessageItem: Codable, Equatable, Sendable {
         attachments: [AttachmentRef],
         threadOriginatorGuid: String? = nil,
         associatedMessageGuid: String? = nil,
-        associatedMessageType: Int? = nil
+        associatedMessageType: Int? = nil,
+        repliedToText: String? = nil,
+        repliedToIsFromMe: Bool? = nil
     ) {
         self.rowId = rowId
         self.guid = guid
@@ -438,6 +448,8 @@ public struct MessageItem: Codable, Equatable, Sendable {
         self.threadOriginatorGuid = threadOriginatorGuid
         self.associatedMessageGuid = associatedMessageGuid
         self.associatedMessageType = associatedMessageType
+        self.repliedToText = repliedToText
+        self.repliedToIsFromMe = repliedToIsFromMe
     }
 }
 

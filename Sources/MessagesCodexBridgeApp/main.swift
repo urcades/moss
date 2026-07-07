@@ -10,7 +10,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var doctorWindow: NSWindow?
     private var trustedSendersWindow: TrustedSendersWindowController?
     private var appVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.9.1"
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? BridgeVersion.current
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {

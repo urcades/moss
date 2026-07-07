@@ -229,6 +229,7 @@ Success means one chat can hold several named Codex threads at once: batches rou
 - Deterministic gates:
   - `swift run BridgeCoreTests` includes the thread-registry, aggregator-service, and smoke-variant suites (slug generation, registry mutations and legacy mirrors, forward-biased concurrent-save merge, per-destination pending batches, inline-reply anchoring, tagging on/off by live-thread count, per-thread cancel/reset).
   - `/codex smoke reply-anchor` sends a probe on behalf of a fresh thread, indexes the delivery guid in `sentMessageIndex`, and self-verifies that an inline reply anchored to that guid resolves back to the probe thread, reporting `SMOKE reply-anchor OK <threadKey>`; deterministic coverage includes the missing-delivery-guid failure path.
+  - Swipe-reply focus context (v0.9.2): intake resolves `thread_originator_guid` to the target message's text (falling back to `attributedBody` decoding for bridge/agent sends) and prompt assembly quotes it bounded to 300 chars; deterministic coverage asserts the quoted line's shape, sender attribution, truncation, and absence on unanchored or blank-target messages.
 - Live gates:
   - `/codex smoke reply-anchor` from the trusted number replies `SMOKE reply-anchor OK <threadKey>`.
   - An inline reply continues its anchored thread's Codex session.

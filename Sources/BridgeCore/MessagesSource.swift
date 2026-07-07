@@ -71,11 +71,15 @@ public final class SQLiteMessageSource: MessageSource {
           a.transfer_name AS transferName,
           m.thread_originator_guid AS threadOriginatorGuid,
           m.associated_message_guid AS associatedMessageGuid,
-          m.associated_message_type AS associatedMessageType
+          m.associated_message_type AS associatedMessageType,
+          orig.text AS repliedToText,
+          hex(orig.attributedBody) AS repliedToBodyHex,
+          orig.is_from_me AS repliedToIsFromMe
         FROM message m
         LEFT JOIN handle h ON h.ROWID = m.handle_id
         LEFT JOIN message_attachment_join maj ON maj.message_id = m.ROWID
         LEFT JOIN attachment a ON a.ROWID = maj.attachment_id
+        LEFT JOIN message orig ON orig.guid = m.thread_originator_guid
         WHERE m.ROWID > \(max(0, afterRowId))
           AND m.is_from_me = 0
           AND (\(senderWhereClause()))
@@ -118,7 +122,9 @@ public final class SQLiteMessageSource: MessageSource {
                     attachments: [],
                     threadOriginatorGuid: row.string("threadOriginatorGuid"),
                     associatedMessageGuid: row.string("associatedMessageGuid"),
-                    associatedMessageType: row.int64("associatedMessageType").flatMap { $0 == 0 ? nil : Int($0) }
+                    associatedMessageType: row.int64("associatedMessageType").flatMap { $0 == 0 ? nil : Int($0) },
+                    repliedToText: repliedToText(from: row),
+                    repliedToIsFromMe: row.int64("repliedToIsFromMe").map { $0 != 0 }
                 )
                 messages.append(message)
                 indexByRowId[rowId] = messages.count - 1
@@ -129,6 +135,14 @@ public final class SQLiteMessageSource: MessageSource {
             }
         }
         return messages.filter { !$0.text.isEmpty || !$0.attachments.isEmpty || $0.associatedMessageType != nil }
+    }
+
+    /// Bridge- and agent-sent messages often store their text only in
+    /// `attributedBody` (osascript sends leave `text` NULL), so the quoted
+    /// target decodes through the same path as inbound message text.
+    private func repliedToText(from row: SQLiteRow) -> String? {
+        let text = cleanIncomingText(row.string("repliedToText"), attributedBodyHex: row.string("repliedToBodyHex"))
+        return text.isEmpty ? nil : text
     }
 
     private func attachment(from row: SQLiteRow) -> AttachmentRef? {
