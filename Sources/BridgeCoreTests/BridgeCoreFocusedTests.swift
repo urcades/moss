@@ -11,6 +11,12 @@ func expect(_ condition: @autoclosure () -> Bool, _ message: String) throws {
     }
 }
 
+/// Registry translation of the retired legacy "activeJob == nil" checks:
+/// no thread in the registry holds a job.
+func noThreadHasActiveJob(_ state: BridgeState) -> Bool {
+    (state.threads ?? []).allSatisfy { $0.activeJob == nil }
+}
+
 @main
 struct BridgeCoreFocusedTests {
     static func main() async throws {
@@ -299,7 +305,7 @@ struct BridgeCoreFocusedTests {
         var state = try stores.state.load()
         var replies = await sink.repliesSnapshot()
         try expect(state.lastProcessedRowId == 0, "recent missing attachment does not advance cursor")
-        try expect(state.pendingBatch == nil, "recent missing attachment does not enter prompt batch")
+        try expect(state.pendingBatches?.isEmpty != false, "recent missing attachment does not enter prompt batch")
         try expect(replies.isEmpty, "recent missing attachment does not start Codex")
         var staleMessage = message
         staleMessage.receivedAt = DateCodec.iso(Date(timeIntervalSince1970: 60))
@@ -308,7 +314,7 @@ struct BridgeCoreFocusedTests {
         try Data("image".utf8).write(to: attachmentPath)
         try await service.tick()
         replies = try await waitForReplies(sink, count: 1)
-        state = try await waitForState(stores, timeout: 3) { $0.lastProcessedRowId == 1 && $0.activeJob == nil }
+        state = try await waitForState(stores, timeout: 3) { $0.lastProcessedRowId == 1 && noThreadHasActiveJob($0) }
         let request = await backend.requestSnapshot()
 
         try expect(state.lastProcessedRowId == 1, "ready delayed attachment advances cursor")
@@ -1111,7 +1117,7 @@ struct BridgeCoreFocusedTests {
 
         try await service.initialize()
         try await service.tick()
-        _ = try await waitForState(stores, timeout: 3) { $0.activeJob == nil }
+        _ = try await waitForState(stores, timeout: 3) { noThreadHasActiveJob($0) }
         let attachments = await sink.attachmentsSnapshot()
         let replies = try await waitForReplies(sink, count: 2)
         let events = await sink.eventsSnapshot()
@@ -1165,7 +1171,7 @@ struct BridgeCoreFocusedTests {
 
         try await service.initialize()
         try await service.tick()
-        _ = try await waitForState(stores, timeout: 3) { $0.activeJob == nil }
+        _ = try await waitForState(stores, timeout: 3) { noThreadHasActiveJob($0) }
         let attachments = await sink.attachmentsSnapshot()
         let replies = try await waitForReplies(sink, count: 1)
         let events = await sink.eventsSnapshot()
@@ -1229,7 +1235,7 @@ struct BridgeCoreFocusedTests {
 
         try await service.initialize()
         try await service.tick()
-        _ = try await waitForState(stores, timeout: 3) { $0.activeJob == nil }
+        _ = try await waitForState(stores, timeout: 3) { noThreadHasActiveJob($0) }
         let request = await backend.requestSnapshot()
         let reloaded = try stores.state.load()
         let attached = request?.attachments.first?.absolutePath
@@ -1467,7 +1473,7 @@ struct BridgeCoreFocusedTests {
         try expect(replies.last?.text.contains("Smoke callback passed: CODEX_BRIDGE_SMOKE_CALLBACK_") == true, "codex smoke callback reports success marker")
         try expect(replies.last?.text.contains("Captured: callback answer") == true, "codex smoke callback reports captured reply")
         try expect(state.pendingInteractiveCallback == nil, "codex smoke callback clears pending state")
-        try expect(state.activeJob == nil, "codex smoke callback does not start a codex job")
+        try expect(noThreadHasActiveJob(state), "codex smoke callback does not start a codex job")
     }
 
     private static func testCodexSmokeAppServerCallbackStartsDefaultBackendTurn() async throws {
@@ -1500,7 +1506,7 @@ struct BridgeCoreFocusedTests {
         try expect(replies.contains { $0.text.contains("Codex needs your input to continue:") }, "app-server callback smoke sends real callback prompt")
         var state = try stores.state.load()
         try expect(state.pendingInteractiveCallback?.method == "item/tool/requestUserInput", "app-server callback smoke persists app-server callback")
-        try expect(state.activeJob?.statusKind == .waitingForUser, "app-server callback smoke leaves active job waiting for user")
+        try expect(state.oldestRunningJob?.statusKind == .waitingForUser, "app-server callback smoke leaves active job waiting for user")
 
         source.append(MessageItem(rowId: 2, guid: "guid-smoke-app-server-callback-answer", text: "violet", handleId: "+1", service: "iMessage", receivedAt: "2026-01-01T00:00:01.000Z", attachments: []))
         try await service.tick()
@@ -1508,9 +1514,9 @@ struct BridgeCoreFocusedTests {
         try expect(replies.contains { $0.text == "Got it. I captured that reply for the pending Codex prompt." }, "app-server callback answer is acknowledged")
         try expect(replies.contains { $0.text.contains("SUCCESS callback reply: violet") }, "app-server callback smoke completes original turn")
         state = try await waitForState(stores, timeout: 3) { state in
-            state.pendingInteractiveCallback == nil && state.activeJob == nil
+            state.pendingInteractiveCallback == nil && noThreadHasActiveJob(state)
         }
-        try expect(state.codexSession.sessionId == "thread-callback", "app-server callback smoke preserves Codex thread id")
+        try expect(state.primarySessionThread?.codexThreadId == "thread-callback", "app-server callback smoke preserves Codex thread id")
         let smokeResult = state.liveSmokeResults?.first { $0.name == "messages-app-server-callback" }
         try expect(smokeResult?.status == "passed", "app-server callback smoke persists final pass status")
         try expect(smokeResult?.threadId == "thread-callback", "app-server callback smoke persists thread id")
@@ -1548,7 +1554,7 @@ struct BridgeCoreFocusedTests {
         try expect(replies.contains { $0.text.contains("Codex needs your input to continue:") }, "MCP elicitation smoke sends real callback prompt")
         var state = try stores.state.load()
         try expect(state.pendingInteractiveCallback?.method == "mcpServer/elicitation/request", "MCP elicitation smoke persists elicitation callback")
-        try expect(state.activeJob?.statusKind == .waitingForUser, "MCP elicitation smoke leaves active job waiting for user")
+        try expect(state.oldestRunningJob?.statusKind == .waitingForUser, "MCP elicitation smoke leaves active job waiting for user")
 
         source.append(MessageItem(rowId: 2, guid: "guid-smoke-mcp-elicitation-answer", text: "orange", handleId: "+1", service: "iMessage", receivedAt: "2026-01-01T00:00:01.000Z", attachments: []))
         try await service.tick()
@@ -1556,7 +1562,7 @@ struct BridgeCoreFocusedTests {
         try expect(replies.contains { $0.text == "Got it. I captured that reply for the pending Codex prompt." }, "MCP elicitation answer is acknowledged")
         try expect(replies.contains { $0.text.contains("SUCCESS elicitation reply: orange") }, "MCP elicitation smoke completes original turn")
         state = try await waitForState(stores, timeout: 3) { state in
-            state.pendingInteractiveCallback == nil && state.activeJob == nil
+            state.pendingInteractiveCallback == nil && noThreadHasActiveJob(state)
         }
         let smokeResult = state.liveSmokeResults?.first { $0.name == "messages-mcp-elicitation-callback" }
         try expect(smokeResult?.status == "passed", "MCP elicitation smoke persists final pass status")
@@ -2056,8 +2062,12 @@ struct BridgeCoreFocusedTests {
         let paths = testPaths()
         try ensureRuntimeDirectories(paths)
         let stores = RuntimeStores(paths: paths)
+        // The same-job field merge now happens inside the owning registry
+        // thread (the retired top-level mirror simply carries forward).
         var existing = defaultBridgeState()
-        existing.activeJob = ActiveJob(
+        var existingThread = BridgeThread.forTesting(key: "main")
+        existingThread.lastActivityAt = "2026-05-22T08:00:02.000Z"
+        existingThread.activeJob = ActiveJob(
             jobId: "job-1",
             guid: "guid-1",
             rowId: 1,
@@ -2081,10 +2091,13 @@ struct BridgeCoreFocusedTests {
             waitingForPermissionSince: "2026-05-22T08:00:03.000Z",
             lastPermissionEventId: "event-1"
         )
+        existing.upsertThread(existingThread)
         try stores.state.save(existing)
 
         var incoming = defaultBridgeState()
-        incoming.activeJob = ActiveJob(
+        var incomingThread = BridgeThread.forTesting(key: "main")
+        incomingThread.lastActivityAt = "2026-05-22T08:00:04.000Z"
+        incomingThread.activeJob = ActiveJob(
             jobId: "job-1",
             guid: "guid-1",
             rowId: 1,
@@ -2108,9 +2121,10 @@ struct BridgeCoreFocusedTests {
             waitingForPermissionSince: nil,
             lastPermissionEventId: nil
         )
+        incoming.upsertThread(incomingThread)
         try stores.state.save(incoming)
 
-        let merged = try stores.state.load().activeJob
+        let merged = try stores.state.load().thread(forKey: "main")?.activeJob
         try expect(merged?.codexPid == 123, "same active job merge preserves process id")
         try expect(merged?.codexSessionId == "thread-1", "same active job merge preserves thread id")
         try expect(merged?.codexTurnId == "turn-1", "same active job merge preserves turn id")
@@ -2121,10 +2135,10 @@ struct BridgeCoreFocusedTests {
         try expect(merged?.waitingForPermissionSince == "2026-05-22T08:00:03.000Z", "same active job merge preserves permission wait timestamp")
 
         var clear = try stores.state.load()
-        clear.activeJob = nil
+        _ = clear.updateThread(key: "main", now: Date()) { $0.activeJob = nil }
         try stores.state.save(clear)
         let cleared = try stores.state.load()
-        try expect(cleared.activeJob == nil, "active job merge still allows terminal clear")
+        try expect(cleared.thread(forKey: "main")?.activeJob == nil, "active job merge still allows terminal clear")
     }
 
     private static func testBridgeStateUpdateSerializesSeparateStoreInstances() throws {
@@ -3383,11 +3397,11 @@ struct BridgeCoreFocusedTests {
         try expect(replies.contains { $0.text == "Got it. I captured that reply for the pending Codex prompt." }, "callback answer is acknowledged")
         try expect(replies.contains { $0.text == "Callback completed with blue." }, "original Codex turn resumes and sends final answer")
         let state = try await waitForState(stores, timeout: 3) { state in
-            state.pendingInteractiveCallback == nil && state.activeJob == nil
+            state.pendingInteractiveCallback == nil && noThreadHasActiveJob(state)
         }
         try expect(state.pendingInteractiveCallback == nil, "completed callback clears pending callback state")
-        try expect(state.activeJob == nil, "completed callback turn clears active job")
-        try expect(state.codexSession.sessionId == "thread-callback", "callback turn preserves Codex thread id")
+        try expect(noThreadHasActiveJob(state), "completed callback turn clears active job")
+        try expect(state.primarySessionThread?.codexThreadId == "thread-callback", "callback turn preserves Codex thread id")
     }
 
     private static func testAppServerBackendNamesNewThreadFromPrompt() async throws {
@@ -3591,8 +3605,7 @@ struct BridgeCoreFocusedTests {
                     events: [
                         .sessionStarted("thread-progress"),
                         .turnStarted("turn-progress"),
-                        .progress("LEAKY INTERNAL PROGRESS"),
-                        .milestone("LEAKY INTERNAL MILESTONE")
+                        .progress("LEAKY INTERNAL PROGRESS")
                     ],
                     response: "final answer only"
                 )
@@ -3608,13 +3621,13 @@ struct BridgeCoreFocusedTests {
         }
 
         let replies = await sink.repliesSnapshot()
-        try expect(replies.map(\.text) == ["final answer only"], "progress and milestone events are state-only, not SMS replies")
+        try expect(replies.map(\.text) == ["final answer only"], "progress events are state-only, not SMS replies")
         // The reply is sent before clearActiveJob runs in the detached job
         // task (see BridgeService.runActiveCodexJob), so poll for the
         // cleared state rather than asserting immediately after the reply.
-        let state = try await waitForState(stores, timeout: 3) { $0.activeJob == nil }
-        try expect(state.codexSession.sessionId == "thread-progress", "progress test keeps app-server thread id")
-        try expect(state.activeJob == nil, "progress test clears completed active job")
+        let state = try await waitForState(stores, timeout: 3) { noThreadHasActiveJob($0) }
+        try expect(state.primarySessionThread?.codexThreadId == "thread-progress", "progress test keeps app-server thread id")
+        try expect(noThreadHasActiveJob(state), "progress test clears completed active job")
     }
 
     private static func testProgressEventsSendVisibleUpdatesAfterInterval() async throws {
@@ -3707,7 +3720,7 @@ struct BridgeCoreFocusedTests {
         let replies = await sink.repliesSnapshot()
         try expect(replies.map(\.text) == ["That active job stopped before it could finish, so I cleared it. Please send the request again."], "dead startup job sends a visible recovery notice")
         let state = try stores.state.load()
-        try expect(state.activeJob == nil, "dead startup job is cleared after notification")
+        try expect(noThreadHasActiveJob(state), "dead startup job is cleared after notification")
     }
 
     private static func testBridgeRepairDryRunReportsStaleJobAndMissedAttributedRows() async throws {
@@ -3739,7 +3752,7 @@ struct BridgeCoreFocusedTests {
         try expect(report.permissionBrokerLaunchAgentState == .error("Bad request."), "dry run reports broker launch state")
         let state = try stores.state.load()
         try expect(state.activeJob != nil, "dry run leaves active job untouched")
-        try expect(state.pendingBatch == nil, "dry run does not stage replay")
+        try expect(state.pendingBatches?.isEmpty != false, "dry run does not stage replay")
         try expect(state.lastProcessedRowId == 885, "dry run does not advance cursor")
     }
 
@@ -3770,8 +3783,8 @@ struct BridgeCoreFocusedTests {
         let state = try stores.state.load()
         try expect(state.activeJob == nil, "repair clears stale active job")
         try expect(state.lastRecoverablePromptBatch == nil, "repair consumes recoverable batch into replay")
-        try expect(state.pendingBatch?.items.map(\.rowId) == [885, 887, 888, 889], "repair pending batch contains replay rows")
-        try expect(state.pendingBatch?.items.map(\.text).contains("Hello?") == true, "repair replay includes attributed-body text")
+        try expect(state.pendingBatches?.first?.items.map(\.rowId) == [885, 887, 888, 889], "repair pending batch contains replay rows")
+        try expect(state.pendingBatches?.first?.items.map(\.text).contains("Hello?") == true, "repair replay includes attributed-body text")
         try expect(state.lastProcessedRowId == 889, "repair advances cursor past staged missed rows")
     }
 
@@ -3800,7 +3813,7 @@ struct BridgeCoreFocusedTests {
         try expect(report.missedMessageRowIds == [887, 888, 889], "no-replay reports missed rows")
         let state = try stores.state.load()
         try expect(state.activeJob == nil, "no-replay clears stale active job")
-        try expect(state.pendingBatch == nil, "no-replay leaves no pending batch")
+        try expect(state.pendingBatches?.isEmpty != false, "no-replay leaves no pending batch")
         try expect(state.lastRecoverablePromptBatch?.items.map(\.rowId) == [885], "no-replay preserves recoverable original batch for explicit retry")
         try expect(state.lastProcessedRowId == 889, "no-replay advances cursor so missed rows are report-only")
     }
@@ -3879,9 +3892,9 @@ struct BridgeCoreFocusedTests {
         // The reply is sent before clearActiveJob runs in the detached job
         // task (see BridgeService.runActiveCodexJob), so poll for the
         // cleared state rather than asserting immediately after the reply.
-        let state = try await waitForState(stores, timeout: 3) { $0.activeJob == nil && $0.lastRecoverablePromptBatch == nil }
+        let state = try await waitForState(stores, timeout: 3) { noThreadHasActiveJob($0) && $0.lastRecoverablePromptBatch == nil }
         try expect(state.lastRecoverablePromptBatch == nil, "successful retry clears recoverable batch")
-        try expect(state.activeJob == nil, "successful retry clears active job")
+        try expect(noThreadHasActiveJob(state), "successful retry clears active job")
     }
 
     private static func testPendingInteractiveCallbackCapturesNextReply() async throws {
@@ -3925,7 +3938,7 @@ struct BridgeCoreFocusedTests {
         try expect(reloaded.pendingInteractiveCallback?.status == "answered", "pending callback records answered status")
         try expect(reloaded.pendingInteractiveCallback?.responseText == "Use option B", "pending callback records Messages reply text")
         try expect(reloaded.pendingInteractiveCallback?.responseRowId == 1, "pending callback records reply row")
-        try expect(reloaded.pendingBatch == nil, "callback reply is not queued as a new prompt batch")
+        try expect(reloaded.pendingBatches?.isEmpty != false, "callback reply is not queued as a new prompt batch")
         let replies = await sink.repliesSnapshot()
         try expect(replies.map(\.text) == ["Got it. I captured that reply for the pending Codex prompt."], "callback reply sends visible acknowledgement")
     }
@@ -4255,13 +4268,13 @@ struct BridgeCoreFocusedTests {
         try await service.tick()
         let replies = try await waitForReplies(sink, count: 1)
         let request = await backend.requestSnapshot()
-        let state = try await waitForState(stores, timeout: 3) { $0.activeJob == nil }
+        let state = try await waitForState(stores, timeout: 3) { noThreadHasActiveJob($0) }
 
         try expect(replies.first?.text.contains("I'll create that with Codex.") == true, "automation-looking request is answered by normal Codex job")
         try expect(request?.promptText.contains("Can we create a new automation?") == true, "automation-looking request reaches Codex unchanged")
         try expect(request?.promptText.contains("Bridge routing guard:") == false, "automation-looking request has no routing guard")
         try expect(!FileManager.default.fileExists(atPath: paths.codexAutomationsDir.appendingPathComponent("morning-news-and-weather-digest/automation.toml").path), "normal message flow does not create native automation files")
-        try expect(state.codexSession.sessionId == "thread-smoke", "normal Codex job mutates Codex session")
+        try expect(state.primarySessionThread?.codexThreadId == "thread-smoke", "normal Codex job mutates Codex session")
         try expect(state.automationCreationStatus == nil, "normal message flow does not record automation creation status")
         try expect((state.automationRoutes ?? []).isEmpty, "normal message flow does not create automation routes")
     }

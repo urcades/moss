@@ -144,6 +144,43 @@ public final class ProcessRunner: @unchecked Sendable {
         }
         return result
     }
+
+    /// Synchronous run for call sites that cannot await (doctor probes,
+    /// cleanup signalling). Captures stdout only; stderr is discarded.
+    /// Unlike `run`, a non-zero exit is not an error — callers inspect the
+    /// output (or use `runSyncResult` when the exit code matters).
+    public func runSync(_ executable: String, _ arguments: [String], timeoutMs: Int? = 10_000) throws -> String {
+        try Self.runSyncResult(executable, arguments, timeoutMs: timeoutMs).stdout
+    }
+
+    /// Blocking core shared by `runSync` and the process-cleanup command
+    /// seam. Returns the trimmed stdout plus exit code; throws only on
+    /// launch failure or timeout.
+    static func runSyncResult(_ executable: String, _ arguments: [String], timeoutMs: Int?) throws -> ProcessResult {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = arguments
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = Pipe()
+        let timedOut = AtomicFlag()
+        try process.run()
+        if let timeoutMs, timeoutMs > 0 {
+            DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(timeoutMs)) {
+                if process.isRunning {
+                    timedOut.set()
+                    process.terminate()
+                }
+            }
+        }
+        let output = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        if timedOut.get() {
+            throw ProcessRunnerError.timedOut("\(executable) timed out after \(timeoutMs ?? 0)ms")
+        }
+        let text = String(data: output, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return ProcessResult(stdout: text, stderr: "", exitCode: process.terminationStatus)
+    }
 }
 
 private final class ProcessOutputBuffer: @unchecked Sendable {

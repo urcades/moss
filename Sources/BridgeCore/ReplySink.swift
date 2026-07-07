@@ -25,23 +25,23 @@ public func sqliteStringLiteral(_ value: String) -> String {
 
 public func outgoingTextEvidenceSQL(afterRowId: Int64, text: String) -> String {
     let literal = sqlQuotedLiteral(text)
-    return """
-    SELECT m.ROWID || '|' || COALESCE(m.error, 0) || '|' || COALESCE(m.date_delivered, 0) || '|' || COALESCE(m.guid, '')
-    FROM message m
-    WHERE m.is_from_me = 1
-      AND m.ROWID > \(afterRowId)
-      AND (
-        COALESCE(m.text, '') = \(literal)
-        OR instr(COALESCE(m.attributedBody, x''), CAST(\(literal) AS BLOB)) > 0
-      )
-    ORDER BY m.ROWID DESC
-    LIMIT 1;
-    """
+    return outboundEvidenceSQL(
+        columns: ["m.ROWID", "COALESCE(m.error, 0)", "COALESCE(m.date_delivered, 0)", "COALESCE(m.guid, '')"],
+        conditions: [
+            "m.is_from_me = 1",
+            "m.ROWID > \(afterRowId)",
+            """
+            (
+                COALESCE(m.text, '') = \(literal)
+                OR instr(COALESCE(m.attributedBody, x''), CAST(\(literal) AS BLOB)) > 0
+              )
+            """
+        ]
+    )
 }
 
 public func messagesTextDeliveryEvidence(messagesDbPath: String, afterRowId: Int64, text: String, runner: ProcessRunner = ProcessRunner()) async throws -> OutboundDeliveryEvidence {
-    let result = try await runner.run("/usr/bin/sqlite3", ["-readonly", messagesDbPath, outgoingTextEvidenceSQL(afterRowId: afterRowId, text: text)])
-    let fields = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+    let fields = try await queryOutboundEvidenceFields(messagesDbPath: messagesDbPath, sql: outgoingTextEvidenceSQL(afterRowId: afterRowId, text: text), runner: runner)
     guard fields.count == 4 else {
         throw OutboundDeliveryFailure(message: "Messages did not create an outgoing text row containing the sent text.")
     }
@@ -72,23 +72,18 @@ public func messagesTextDeliveryEvidence(messagesDbPath: String, afterRowId: Int
 /// SQL locating the newest outgoing attachment row after `afterRowId`,
 /// optionally filtered to the original transfer name.
 public func outgoingAttachmentEvidenceSQL(afterRowId: Int64, originalFileName: String?) -> String {
-    let nameFilter: String
+    var conditions = ["m.is_from_me = 1", "m.ROWID > \(afterRowId)"]
     if let originalFileName {
-        nameFilter = "AND a.transfer_name = \(sqlQuotedLiteral(originalFileName))"
-    } else {
-        nameFilter = ""
+        conditions.append("a.transfer_name = \(sqlQuotedLiteral(originalFileName))")
     }
-    return """
-    SELECT m.ROWID || '|' || COALESCE(m.error, 0) || '|' || COALESCE(a.transfer_state, 0) || '|' || COALESCE(m.date_delivered, 0) || '|' || COALESCE(m.guid, '')
-    FROM message m
-    JOIN message_attachment_join maj ON maj.message_id = m.ROWID
-    JOIN attachment a ON a.ROWID = maj.attachment_id
-    WHERE m.is_from_me = 1
-      AND m.ROWID > \(afterRowId)
-      \(nameFilter)
-    ORDER BY m.ROWID DESC
-    LIMIT 1;
-    """
+    return outboundEvidenceSQL(
+        columns: ["m.ROWID", "COALESCE(m.error, 0)", "COALESCE(a.transfer_state, 0)", "COALESCE(m.date_delivered, 0)", "COALESCE(m.guid, '')"],
+        joins: [
+            "JOIN message_attachment_join maj ON maj.message_id = m.ROWID",
+            "JOIN attachment a ON a.ROWID = maj.attachment_id"
+        ],
+        conditions: conditions
+    )
 }
 
 public final class AppleMessagesReplySink: ReplySink {
@@ -193,8 +188,7 @@ public final class AppleMessagesReplySink: ReplySink {
 
     private func latestOutgoingMessageRowId() async throws -> Int64 {
         guard let messagesDbPath else { return 0 }
-        let result = try await runner.run("/usr/bin/sqlite3", ["-readonly", messagesDbPath, "SELECT COALESCE(MAX(ROWID), 0) FROM message WHERE is_from_me = 1;"])
-        return Int64(result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+        return try await BridgeCore.latestOutgoingMessageRowId(messagesDbPath: messagesDbPath, runner: runner)
     }
 
     private func verifyTextSend(afterRowId: Int64, text: String) async throws -> OutboundDeliveryEvidence {
@@ -223,8 +217,7 @@ public final class AppleMessagesReplySink: ReplySink {
         let deadline = Date().addingTimeInterval(Double(attachmentVerificationTimeoutMs) / 1_000)
         var fields: [String] = []
         repeat {
-            let result = try await runner.run("/usr/bin/sqlite3", ["-readonly", messagesDbPath, sql])
-            fields = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+            fields = try await queryOutboundEvidenceFields(messagesDbPath: messagesDbPath, sql: sql, runner: runner)
             if fields.count == 5 { break }
             try? await Task.sleep(nanoseconds: 250_000_000)
         } while Date() < deadline

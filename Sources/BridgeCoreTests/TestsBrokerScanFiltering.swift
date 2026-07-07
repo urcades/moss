@@ -22,8 +22,6 @@ func brokerScanFilteringConfig(
         enabled: enabled,
         mode: "broadAuto",
         scanIntervalMs: 500,
-        recoveryTimeoutMs: 10_000,
-        maxRecoveryAttempts: 3,
         trustedRequesters: trustedRequesters,
         trustedPromptOwners: trustedPromptOwners,
         positiveButtonLabels: ["Allow", "OK"],

@@ -216,29 +216,23 @@ Success means the bridge continuously reports what Codex can really do from Mess
   - Post-restart `swift run codexmsgctl-swift smoke chrome` passed with marker `CODEXMSGCTL_SMOKE_CHROME_33E4142A-6BDF-4224-A9BD-2D7148DAACCA` and exact blocker `privileged native pipe bridge is not available; browser-client is not trusted`.
   - Latest capability smokes passed with exact results: Chrome marker `CODEXMSGCTL_SMOKE_CHROME_C2CBB592-630B-4B75-80C3-92C20E4757E9` blocked by `privileged native pipe bridge is not available; browser-client is not trusted`; Browser marker `CODEXMSGCTL_SMOKE_BROWSER_711A4E9A-D50F-4B1D-B0A0-F6BBA5F1A86D` blocked by `Browser is not available: iab`; Computer Use marker `CODEXMSGCTL_SMOKE_COMPUTER_USE_C2AED373-CC7A-4A76-8443-A45744CD9722` succeeded with `Start Page`.
 
-## Goal 7: Aggregator Thread Registry And Concurrency (Phase 1)
+## Goal 7: Aggregator Thread Registry (Phase 1, trimmed in 0.9.0)
 
 > **Partially RETIRED in 0.9.0 (Phase 6 subtraction):** the `multithread`
 > smoke, `/threads`, the `codex.maxThreads` cap, the
 > `codex.maxConcurrentThreads` knob, and keyed recoverable batches were
-> removed. The registry, inline-reply anchoring, tagging, per-thread
-> cancel/reset, and the `reply-anchor` smoke remain. Rows below are kept as
-> history.
+> removed. Concurrency is now the hardcoded
+> `BridgeConstants.maxConcurrentThreads` bound. What remains live is below.
 
-Success means one chat can hold several named Codex threads at once: batches route by inline-reply anchor, jobs run concurrently under `codex.maxConcurrentThreads`, replies are tagged 【thread】 only while more than one thread is live, and Doctor/status agree with `state.json` about thread counts.
+Success means one chat can hold several named Codex threads at once: batches route by inline-reply anchor, replies are tagged 【thread】 only while more than one thread is live, and Doctor/status agree with `state.json` about thread counts.
 
 - Deterministic gates:
-  - `swift run BridgeCoreTests` includes the thread-registry, aggregator-service, and smoke-variant suites (config knobs, slug generation, registry mutations and legacy mirrors, forward-biased concurrent-save merge, per-destination pending batches, inline-reply anchoring, concurrency-cap gating, tagging on/off by live-thread count, per-thread cancel/reset, keyed recoverable batches, `/threads`).
-  - `/codex smoke multithread` runs two synthetic batches through the real `startPromptBatch` registry/job pipeline and reports `SMOKE multithread OK <key1> <key2>`; deterministic coverage asserts both replies carry 【thread】 tags and both probe threads close afterward.
+  - `swift run BridgeCoreTests` includes the thread-registry, aggregator-service, and smoke-variant suites (slug generation, registry mutations and legacy mirrors, forward-biased concurrent-save merge, per-destination pending batches, inline-reply anchoring, tagging on/off by live-thread count, per-thread cancel/reset).
   - `/codex smoke reply-anchor` sends a probe on behalf of a fresh thread, indexes the delivery guid in `sentMessageIndex`, and self-verifies that an inline reply anchored to that guid resolves back to the probe thread, reporting `SMOKE reply-anchor OK <threadKey>`; deterministic coverage includes the missing-delivery-guid failure path.
 - Live gates:
-  - `/codex smoke multithread` from the trusted number replies `SMOKE multithread OK` with two distinct thread keys and visibly tagged probe replies.
   - `/codex smoke reply-anchor` from the trusted number replies `SMOKE reply-anchor OK <threadKey>`.
-  - `/threads` lists the live registry; two concurrent prompts produce interleaved tagged replies; an inline reply continues its anchored thread's Codex session.
+  - An inline reply continues its anchored thread's Codex session.
   - Doctor/status agree with `state.json` on thread counts (no stale legacy `activeJob`/`codexSession` mirror drift).
-- Current status:
-  - Phase 1 landed on `feature/aggregator-dispatcher`: `BridgeState.threads` registry with legacy mirrors and migration, per-destination pending batches, inline-reply anchoring via `sentMessageIndex`, concurrent per-thread jobs capped by `codex.maxConcurrentThreads`, 【thread】-tagged replies while more than one thread is live, per-thread `/cancel`/`/reset`, keyed recoverable batches, `/threads`, and the `multithread`/`reply-anchor` smokes with deterministic coverage.
-  - Live trusted-number evidence for `/codex smoke multithread`, `/codex smoke reply-anchor`, `/threads`, concurrent tagged threads, an inline-reply continuation, and Doctor/status thread-count agreement is still pending (pre-merge gate).
 
 ## Goal 8: Tapback Steering And Question Relay (Phase 2)
 
@@ -257,27 +251,15 @@ Success means tapbacks anchored to bridge-sent messages act with the v1 vocabula
   - Mid-turn input injection into a live Codex turn is explicitly descoped for Phase 2 (no steering RPC in the bridge's app-server client); steering is tapback actions plus queued follow-up turns with an immediate ack.
   - Live trusted-number evidence for `/codex smoke tapback`, 👍-answers-question, ❓-status, 👎-cancel, and the queued-ack flow is still pending (pre-merge gate).
 
-## Goal 9: Model-Based Dispatcher (Phase 3)
+## Goal 9: Model-Based Dispatcher (Phase 3 — RETIRED in 0.9.0)
 
-> **RETIRED in 0.9.0 (Phase 6 subtraction):** the dispatcher shipped inert
-> (opt-in, nil default), was never enabled live, and was removed together
-> with the `/new <text>` escape hatch — sticky continuity plus prose
-> orchestration is the routing model. Rows below are kept as history.
-
-Success means an unanchored text reaches the right thread by a fast model call instead of always opening a new thread — with anchors, pending-question routing, and local commands untouched ahead of it, and ANY dispatcher failure falling back to Phase 1 new-thread behavior without blocking the pipeline.
-
-- Deterministic gates:
-  - `swift run BridgeCoreTests` includes the dispatcher suite (nil-default config knob with blank-value validation; digest-line prompt shape with the strict-JSON instruction and prefer-new tie-break; parser tolerance for fenced/prose-wrapped JSON and rejection of unknown actions/non-live keys; disabled-by-default Phase 1 pin; continue routing onto an idle thread's Codex session with the dispatch-model swap and 30s timeout cap asserted; continue at a RUNNING thread re-queuing into the keyed pending batch with exactly one queued ack and no second concurrent job; malformed/unknown-key fallback to a new thread; the `/new <text>` escape hatch with zero dispatch invocations and the remainder-named thread).
-  - Thread summaries are seeded from the creating batch's preview and refreshed on job completion (bridge-side, no extra model calls), so the dispatcher digest always has content.
-- Live gates (require the user to opt in by setting `codex.dispatchModel`; the dispatcher is disabled by default and ships inert):
-  - An unanchored follow-up text about an existing thread's work routes INTO that thread: the reply arrives tagged with the existing 【thread】 name and the turn resumes that thread's Codex session (continue-routing evidence).
-  - An unanchored follow-up sent while that thread is RUNNING gets the one-line queued ack and its batch runs after the current job finishes.
-  - A clearly-new topic opens a new thread (dispatcher-proposed name or slug).
-  - `/new <text>` forces a fresh thread named from the text with no dispatcher call.
-- Current status:
-  - Phase 3 landed on `fix/followups`: `ThreadDispatch.swift` decision engine (prompt + strict-JSON parser), the `startPromptBatch` Layer-4 seam with continue/new/re-queue handling, the `/new <text>` escape hatch, bridge-side summaries, and the deterministic dispatcher suite.
-  - The dispatcher is documented as opt-in (`codex.dispatchModel`, nil default); `mossctl configure` has no per-key setter yet, so enabling it is a config.json edit.
-  - Live trusted-number evidence (continue-routing into an existing thread, clearly-new topic opening a new thread, `/new` escape hatch) is still pending until the user sets `codex.dispatchModel` (pre-merge gate).
+The Phase 3 dispatcher (`ThreadDispatch.swift`, `codex.dispatchModel`, the
+`/new <text>` escape hatch) shipped inert, was never enabled live, and was
+deleted in the Phase 6 subtraction. Sticky continuity plus prose
+orchestration is the routing model: unanchored texts continue the primary
+thread within its idle TTL, and anything smarter is agent-led. See
+`docs/superpowers/plans/2026-07-04-phase3-dispatcher.md` for the historical
+design.
 
 ## Goal 10: Automations As A Proactive Channel (Phase 4)
 
@@ -332,7 +314,6 @@ Before this workstream is complete, the installed helper must satisfy:
 - `swift run codexmsgctl-swift smoke inbound-image-check`
 - `swift run codexmsgctl-swift smoke outbound-image-check`
 - `/codex status` from the trusted Messages chat
-- `/codex smoke multithread` from the trusted Messages chat (RETIRED in 0.9.0: smoke removed)
 - `/codex smoke reply-anchor` from the trusted Messages chat
 - `/codex smoke tapback` from the trusted Messages chat
 - Doctor/status thread counts agree with `state.json`

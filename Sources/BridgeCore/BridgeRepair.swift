@@ -77,23 +77,24 @@ public func runBridgeRepair(
     if !options.dryRun {
         var next = originalState
         if let staleJob {
+            // Pre-migration states carry the job in the legacy singular
+            // field; migrated states carry it inside its owning thread.
             next.activeJob = nil
-            // The job lives inside its owning thread post-migration; clearing
-            // only the legacy mirror would be undone by the next mirror sync.
             if let jobId = staleJob.jobId, var threads = next.threads,
                let index = threads.firstIndex(where: { $0.activeJob?.jobId == jobId }) {
                 threads[index].activeJob = nil
                 threads[index].status = ThreadStatus.idle.rawValue
                 next.threads = threads
             }
-            if next.threads != nil {
-                next.syncLegacyMirrors()
-            }
             next.setLastRecoverablePromptBatch(staleJob.recoverableBatch)
         }
         if options.replay {
-            next.pendingBatch = replayPlan.replayBatch
-            replayStaged = replayPlan.replayBatch != nil
+            if let replayBatch = replayPlan.replayBatch {
+                // Staged directly into the keyed set the drain loop reads;
+                // nothing folds the legacy singular slot steady-state anymore.
+                next.pendingBatches = [replayBatch] + (next.pendingBatches ?? [])
+                replayStaged = true
+            }
             if replayStaged, let consumed = staleJob?.recoverableBatch,
                let current = next.lastRecoverablePromptBatch,
                recoverableBatchDestinationMatches(current, consumed) {
@@ -174,8 +175,14 @@ public func buildMissedMessageReplayPlan(
     )
 }
 
+/// Repair can run against a state the helper has not migrated yet, so the
+/// legacy singular field is still consulted as a pre-migration fallback.
 private func staleActiveJob(in state: BridgeState, processIsRunning: ProcessRunningChecker) -> ActiveJob? {
-    guard let job = state.activeJob, let pid = job.codexPid else { return nil }
+    for thread in state.runningThreads() {
+        guard let job = thread.activeJob, let pid = job.codexPid else { continue }
+        if !processIsRunning(pid) { return job }
+    }
+    guard state.threads == nil, let job = state.activeJob, let pid = job.codexPid else { return nil }
     return processIsRunning(pid) ? nil : job
 }
 

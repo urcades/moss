@@ -712,72 +712,27 @@ public func launchctlProgram(from output: String) -> String? {
     return nil
 }
 
-public extension ProcessRunner {
-    func runSync(_ executable: String, _ arguments: [String], timeoutMs: Int? = 10_000) throws -> String {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: executable)
-        process.arguments = arguments
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = Pipe()
-        let timedOut = LockedBool()
-        try process.run()
-        if let timeoutMs, timeoutMs > 0 {
-            DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(timeoutMs)) {
-                if process.isRunning {
-                    timedOut.set(true)
-                    process.terminate()
-                }
-            }
-        }
-        process.waitUntilExit()
-        if timedOut.get() {
-            throw ProcessRunnerError.timedOut("\(executable) timed out after \(timeoutMs ?? 0)ms")
-        }
-        return String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-    }
-}
-
-private final class LockedBool: @unchecked Sendable {
-    private let lock = NSLock()
-    private var value = false
-
-    func set(_ newValue: Bool) {
-        lock.lock()
-        value = newValue
-        lock.unlock()
-    }
-
-    func get() -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        return value
-    }
-}
-
 public func latestOutgoingMessageRowId(config: BridgeConfig, runner: ProcessRunner = ProcessRunner()) async throws -> Int64 {
-    let sql = "SELECT COALESCE(MAX(ROWID), 0) FROM message WHERE is_from_me = 1;"
-    let result = try await runner.run("/usr/bin/sqlite3", ["-readonly", config.messagesDbPath, sql])
-    return Int64(result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+    try await latestOutgoingMessageRowId(messagesDbPath: config.messagesDbPath, runner: runner)
 }
 
 public func outboundSmokeTextEvidence(marker: String, afterRowId: Int64, config: BridgeConfig, runner: ProcessRunner = ProcessRunner()) async throws -> OutboundSmokeEvidence? {
     let markerLiteral = sqliteStringLiteral("%\(marker)%")
     let markerExact = sqliteStringLiteral(marker)
-    let sql = """
-    SELECT m.ROWID || '|' || COALESCE(m.guid, '') || '|' || COALESCE(m.error, 0) || '|' || COALESCE(m.date_delivered, 0)
-    FROM message m
-    WHERE m.is_from_me = 1
-      AND m.ROWID > \(afterRowId)
-      AND (
-        COALESCE(m.text, '') LIKE \(markerLiteral)
-        OR instr(COALESCE(m.attributedBody, x''), CAST(\(markerExact) AS BLOB)) > 0
-      )
-    ORDER BY m.ROWID DESC
-    LIMIT 1;
-    """
-    let result = try await runner.run("/usr/bin/sqlite3", ["-readonly", config.messagesDbPath, sql])
-    let fields = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+    let sql = outboundEvidenceSQL(
+        columns: ["m.ROWID", "COALESCE(m.guid, '')", "COALESCE(m.error, 0)", "COALESCE(m.date_delivered, 0)"],
+        conditions: [
+            "m.is_from_me = 1",
+            "m.ROWID > \(afterRowId)",
+            """
+            (
+                COALESCE(m.text, '') LIKE \(markerLiteral)
+                OR instr(COALESCE(m.attributedBody, x''), CAST(\(markerExact) AS BLOB)) > 0
+              )
+            """
+        ]
+    )
+    let fields = try await queryOutboundEvidenceFields(messagesDbPath: config.messagesDbPath, sql: sql, runner: runner)
     guard fields.count == 4, let rowId = Int64(fields[0]) else { return nil }
     return OutboundSmokeEvidence(
         rowId: rowId,
@@ -826,18 +781,17 @@ public func codexAppServerProcessSnapshots(from psOutput: String) -> [CodexAppSe
 
 public func outboundSmokeAttachmentEvidence(marker: String, afterRowId: Int64, config: BridgeConfig, runner: ProcessRunner = ProcessRunner()) async throws -> OutboundSmokeEvidence? {
     let literal = sqliteStringLiteral(marker)
-    let sql = """
-    SELECT m.ROWID || '|' || COALESCE(m.guid, '') || '|' || COALESCE(m.error, 0) || '|' || COALESCE(a.transfer_state, '') || '|' || COALESCE(m.date_delivered, 0) || '|' || COALESCE(a.transfer_name, '') || '|' || CASE WHEN instr(COALESCE(a.transfer_name, ''), \(literal)) > 0 THEN 1 ELSE 0 END
-    FROM message m
-    JOIN message_attachment_join maj ON maj.message_id = m.ROWID
-    JOIN attachment a ON a.ROWID = maj.attachment_id
-    WHERE m.is_from_me = 1
-      AND m.ROWID > \(afterRowId)
-    ORDER BY CASE WHEN instr(COALESCE(a.transfer_name, ''), \(literal)) > 0 THEN 1 ELSE 0 END DESC, m.ROWID DESC
-    LIMIT 1;
-    """
-    let result = try await runner.run("/usr/bin/sqlite3", ["-readonly", config.messagesDbPath, sql])
-    let fields = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+    let markerMatch = "CASE WHEN instr(COALESCE(a.transfer_name, ''), \(literal)) > 0 THEN 1 ELSE 0 END"
+    let sql = outboundEvidenceSQL(
+        columns: ["m.ROWID", "COALESCE(m.guid, '')", "COALESCE(m.error, 0)", "COALESCE(a.transfer_state, '')", "COALESCE(m.date_delivered, 0)", "COALESCE(a.transfer_name, '')", markerMatch],
+        joins: [
+            "JOIN message_attachment_join maj ON maj.message_id = m.ROWID",
+            "JOIN attachment a ON a.ROWID = maj.attachment_id"
+        ],
+        conditions: ["m.is_from_me = 1", "m.ROWID > \(afterRowId)"],
+        orderBy: "\(markerMatch) DESC, m.ROWID DESC"
+    )
+    let fields = try await queryOutboundEvidenceFields(messagesDbPath: config.messagesDbPath, sql: sql, runner: runner)
     guard fields.count == 7, let rowId = Int64(fields[0]) else { return nil }
     let matchedMarker = fields[6] == "1"
     return OutboundSmokeEvidence(
@@ -853,25 +807,29 @@ public func outboundSmokeAttachmentEvidence(marker: String, afterRowId: Int64, c
 
 public func recentFailedOutboundEvidence(config: BridgeConfig, limit: Int = 5, runner: ProcessRunner = ProcessRunner()) async throws -> [OutboundSmokeEvidence] {
     let boundedLimit = max(1, min(limit, 50))
-    let sql = """
-    SELECT m.ROWID || '|' || COALESCE(m.guid, '') || '|' || COALESCE(m.error, 0) || '|' || COALESCE(a.transfer_state, '') || '|' || COALESCE(m.date_delivered, 0) || '|' || COALESCE(a.transfer_name, '')
-    FROM message m
-    LEFT JOIN message_attachment_join maj ON maj.message_id = m.ROWID
-    LEFT JOIN attachment a ON a.ROWID = maj.attachment_id
-    WHERE m.is_from_me = 1
-      AND (
-        COALESCE(m.error, 0) != 0
-        OR COALESCE(a.transfer_state, 0) = 6
-        OR (a.ROWID IS NOT NULL AND COALESCE(m.date_delivered, 0) = 0)
-      )
-    ORDER BY m.ROWID DESC
-    LIMIT \(boundedLimit);
-    """
+    let sql = outboundEvidenceSQL(
+        columns: ["m.ROWID", "COALESCE(m.guid, '')", "COALESCE(m.error, 0)", "COALESCE(a.transfer_state, '')", "COALESCE(m.date_delivered, 0)", "COALESCE(a.transfer_name, '')"],
+        joins: [
+            "LEFT JOIN message_attachment_join maj ON maj.message_id = m.ROWID",
+            "LEFT JOIN attachment a ON a.ROWID = maj.attachment_id"
+        ],
+        conditions: [
+            "m.is_from_me = 1",
+            """
+            (
+                COALESCE(m.error, 0) != 0
+                OR COALESCE(a.transfer_state, 0) = 6
+                OR (a.ROWID IS NOT NULL AND COALESCE(m.date_delivered, 0) = 0)
+              )
+            """
+        ],
+        limit: "\(boundedLimit)"
+    )
     let result = try await runner.run("/usr/bin/sqlite3", ["-readonly", config.messagesDbPath, sql])
     return result.stdout
         .split(separator: "\n")
         .compactMap { line -> OutboundSmokeEvidence? in
-            let fields = line.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+            let fields = outboundEvidenceFields(line)
             guard fields.count == 6, let rowId = Int64(fields[0]) else { return nil }
             return OutboundSmokeEvidence(
                 rowId: rowId,

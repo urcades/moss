@@ -193,7 +193,7 @@ extension BridgeService {
     }
 
     private func runAppServerSmokeCommand(marker: String, config: BridgeConfig) async -> String {
-        if state.activeJob != nil {
+        if state.oldestRunningJob != nil {
             return "Smoke app-server skipped: a Codex job is already active. Send /codex status or /cancel first."
         }
         var smokeConfig = config
@@ -233,7 +233,7 @@ extension BridgeService {
     }
 
     private func runOutboundImageCheckSmoke(marker: String, message: MessageItem, config: BridgeConfig, sink: ReplySink) async -> String {
-        if state.activeJob != nil {
+        if state.oldestRunningJob != nil {
             return "Smoke outbound-image-check skipped: a Codex job is already active. Send /codex status or /cancel first."
         }
         do {
@@ -270,7 +270,7 @@ extension BridgeService {
     }
 
     private func runCapabilitySmokeCommand(_ subcommand: String, marker: String, config: BridgeConfig) async -> String {
-        if state.activeJob != nil {
+        if state.oldestRunningJob != nil {
             return "Smoke \(subcommand) skipped: a Codex job is already active. Send /codex status or /cancel first."
         }
         var smokeConfig = config
@@ -489,7 +489,7 @@ extension BridgeService {
     }
 
     private func startGeneratedImageSmoke(marker: String, message: MessageItem) async throws -> String {
-        guard state.activeJob == nil else {
+        guard state.oldestRunningJob == nil else {
             return "Smoke generated-image skipped: \(marker)\nA Codex job is already active. Send /codex status or /cancel first."
         }
         try FileManager.default.createDirectory(at: paths.tmpDir, withIntermediateDirectories: true)
@@ -522,7 +522,7 @@ extension BridgeService {
     }
 
     private func startEditImageCheckSmoke(marker: String, message: MessageItem, config: BridgeConfig, sink: ReplySink) async throws -> String {
-        guard state.activeJob == nil else {
+        guard state.oldestRunningJob == nil else {
             return "Smoke edit-image-check skipped: \(marker)\nA Codex job is already active. Send /codex status or /cancel first."
         }
         try FileManager.default.createDirectory(at: paths.tmpDir, withIntermediateDirectories: true)
@@ -567,7 +567,7 @@ extension BridgeService {
             Send a reply for the existing callback or /cancel first.
             """
         }
-        guard state.activeJob == nil else {
+        guard state.oldestRunningJob == nil else {
             return "Smoke callback skipped: \(marker)\nA Codex job is already active. Send /codex status or /cancel first."
         }
         let startedAt = now()
@@ -601,7 +601,7 @@ extension BridgeService {
             Send a reply for the existing callback or /cancel first.
             """
         }
-        guard state.activeJob == nil else {
+        guard state.oldestRunningJob == nil else {
             return "Smoke \(label) skipped: \(marker)\nA Codex job is already active. Send /codex status or /cancel first."
         }
         let startedAt = now()
@@ -714,7 +714,7 @@ extension BridgeService {
             return
         }
         try? mutateStateAndSave { state in
-            let job = state.activeJob?.jobId == jobId ? state.activeJob : nil
+            let job = (state.threads ?? []).first { $0.activeJob?.jobId == jobId }?.activeJob
             let detectedStatus = liveSmokeStatus(from: responseText)
             let result = LiveSmokeResult(
                 name: "messages-\(name)",
@@ -846,7 +846,7 @@ private final class BridgeSmokeEventCollector: @unchecked Sendable {
             thread = value
         case .turnStarted(let value):
             turn = value
-        case .progress, .milestone, .blocker, .question:
+        case .progress, .blocker, .question:
             break
         }
         lock.unlock()

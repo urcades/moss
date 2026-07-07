@@ -19,14 +19,6 @@ public enum CodexStreamEvent: Equatable, Sendable {
     case sessionStarted(String)
     case turnStarted(String)
     case progress(String)
-    case milestone(String)
     case blocker(String)
     case question(String)
-}
-
-public func composeCodexPrompt(_ promptText: String, stylePrompt: String?) -> String {
-    [BridgeConstants.baseBridgeInstructions, stylePrompt, promptText]
-        .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
-        .filter { !$0.isEmpty }
-        .joined(separator: "\n\n")
 }

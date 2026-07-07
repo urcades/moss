@@ -878,9 +878,10 @@ func testLegacyPendingBatchFoldsIntoKeyedBatches() throws {
         startedAt: "2026-07-03T11:59:50.000Z", deadlineAt: "2026-07-03T12:00:01.000Z",
         items: [legacyItem]
     )
+    state.migrateLegacySessionToThreadRegistryIfNeeded(recipient: "+15206099095", service: "iMessage", now: base)
+    try expect(state.pendingBatch == nil, "legacy singular batch is folded at migration")
     let m = MessageItem.forTesting(rowId: 6, guid: "g6", text: "new message")
     _ = state.appendPendingBatchMessage(m, threadKey: nil, batchWindowMs: 11_000, messageDate: base)
-    try expect(state.pendingBatch == nil, "legacy singular batch is folded on first touch")
     try expect(state.pendingBatches?.count == 1, "legacy batch and new message share the unrouted destination batch")
     try expect(state.pendingBatches?.first?.items.map(\.guid) == ["legacy-5", "g6"], "legacy items precede new ones")
 }
@@ -963,6 +964,7 @@ func testLegacyFoldParsesTimestampsForMergeDecisions() throws {
         startedAt: "2026-07-03T11:59:00Z", deadlineAt: "2026-07-03T12:00:01Z",
         items: [MessageItem.forTesting(rowId: 0, guid: "legacy-0", text: "older")]
     )
+    state.migrateLegacySessionToThreadRegistryIfNeeded(recipient: "+15206099095", service: "iMessage", now: base)
     let batches = state.finalizeAllPendingBatches()
     try expect(batches.count == 1, "legacy folds into the matching unrouted batch")
     try expect(batches.first?.items.map(\.guid) == ["legacy-0", "g1"], "legacy items precede current ones")

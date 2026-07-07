@@ -332,53 +332,6 @@ private func automationToml(id: String, draft: CodexAutomationDraft, timestamp: 
     return lines.joined(separator: "\n") + "\n"
 }
 
-public func parseCodexAutomationSpec(_ text: String) -> CodexAutomationSpec? {
-    let trimmed = stripCodeFence(text.trimmingCharacters(in: .whitespacesAndNewlines))
-    guard let data = trimmed.data(using: .utf8),
-          let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-          let name = object["name"] as? String,
-          let prompt = object["prompt"] as? String,
-          let rrule = object["rrule"] as? String,
-          !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-          !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-          !rrule.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-        return nil
-    }
-    return CodexAutomationSpec(
-        name: name,
-        prompt: prompt,
-        rrule: rrule,
-        model: object["model"] as? String,
-        reasoningEffort: object["reasoningEffort"] as? String ?? object["reasoning_effort"] as? String,
-        executionEnvironment: object["executionEnvironment"] as? String ?? object["execution_environment"] as? String,
-        cwds: object["cwds"] as? [String]
-    )
-}
-
-public func codexAutomationSpecDraftPrompt(userText: String, config: BridgeConfig) -> String {
-    """
-    Draft a Codex automation spec from this Apple Messages request.
-
-    Return exactly one JSON object and no markdown. Do not create files. Do not modify source code. Do not call tools. Interpret the user's natural-language request the same way Codex Desktop would before calling its automation creation tool.
-
-    Required JSON shape:
-    {"name":"short title","prompt":"clear operational automation prompt","rrule":"FREQ=...","model":"model id","reasoningEffort":"none|minimal|low|medium|high|xhigh","executionEnvironment":"local|worktree","cwds":["/absolute/path or ~"]}
-
-    Defaults:
-    - Use model "gpt-5.2" unless the user requests another model.
-    - Use reasoningEffort "medium" unless the task clearly needs more or less.
-    - Use executionEnvironment "local" for broad personal/news/web/plugin tasks.
-    - Use cwds [\(jsonString(config.codex.cwd))] for local/workspace tasks, or ["~"] only for projectless personal chat tasks.
-    - Include BYSECOND=0 in RRULE wall-clock schedules.
-    - Convert vague times like "7am or so" to a concrete RRULE time.
-    - Rewrite the prompt into concise operational instructions; do not paste the user's text verbatim.
-    - Preserve important constraints such as location, account/login context, output style, source links, and named plugins/capabilities.
-
-    User request:
-    \(userText)
-    """
-}
-
 private func tomlString(_ value: String) -> String {
     let escaped = value
         .replacingOccurrences(of: "\\", with: "\\\\")
@@ -403,22 +356,6 @@ private func normalizedRRule(_ value: String) -> String {
         return String(trimmed.dropFirst("RRULE:".count))
     }
     return trimmed
-}
-
-private func stripCodeFence(_ value: String) -> String {
-    guard value.hasPrefix("```") else { return value }
-    var lines = value.components(separatedBy: .newlines)
-    if !lines.isEmpty { lines.removeFirst() }
-    if lines.last?.trimmingCharacters(in: .whitespacesAndNewlines) == "```" {
-        lines.removeLast()
-    }
-    return lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-}
-
-private func jsonString(_ value: String) -> String {
-    let data = try? JSONSerialization.data(withJSONObject: [value])
-    let encoded = data.flatMap { String(data: $0, encoding: .utf8) } ?? "[\"\(value)\"]"
-    return String(encoded.dropFirst().dropLast())
 }
 
 private extension String {

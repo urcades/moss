@@ -13,9 +13,30 @@ extension BridgeState {
     /// expiry is deliberately ignored: a thread whose `expiresAt` passes
     /// mid-job must keep holding its concurrency slot, or queued batches for
     /// the same key would pass drainQueue gating and clobber the running job.
-    /// (Matches the running definition in `syncLegacyMirrors`.)
     public func runningThreadKeys() -> Set<String> {
-        Set((threads ?? []).filter { $0.activeJob != nil && $0.closedAt == nil }.map(\.key))
+        Set(runningThreads().map(\.key))
+    }
+
+    /// Threads currently running a job, oldest job first. Status renderers
+    /// use `oldestRunningJob` where legacy output showed the singular
+    /// "Active job" — the same value the retired mirror field held.
+    public func runningThreads() -> [BridgeThread] {
+        (threads ?? [])
+            .filter { $0.activeJob != nil && $0.closedAt == nil }
+            .sorted { ($0.activeJob?.startedAt ?? "") < ($1.activeJob?.startedAt ?? "") }
+    }
+
+    public var oldestRunningJob: ActiveJob? {
+        runningThreads().first?.activeJob
+    }
+
+    /// The thread singular session renderers report: the migrated "main"
+    /// thread while it is open, otherwise the most recently active open
+    /// thread. Nil when no open thread remains, so /codex open and /codex
+    /// history stop advertising a resumable session.
+    public var primarySessionThread: BridgeThread? {
+        let open = (threads ?? []).filter { $0.closedAt == nil }
+        return open.first { $0.key == "main" } ?? open.max { $0.lastActivityAt < $1.lastActivityAt }
     }
 
     /// Replaces or appends a thread as-is: the caller owns every timestamp,
@@ -28,7 +49,6 @@ extension BridgeState {
             registry.append(thread)
         }
         threads = registry
-        syncLegacyMirrors()
     }
 
     /// Stamps `lastActivityAt` after the closure runs — any value the closure
@@ -40,7 +60,6 @@ extension BridgeState {
         update(&registry[index])
         registry[index].lastActivityAt = DateCodec.iso(now)
         threads = registry
-        syncLegacyMirrors()
         return registry[index]
     }
 
@@ -60,7 +79,6 @@ extension BridgeState {
             registry[index].closedAt = DateCodec.iso(now)
         }
         threads = registry
-        syncLegacyMirrors()
     }
 
     public mutating func appendSentMessageRef(_ ref: SentMessageRef) {
@@ -77,9 +95,21 @@ extension BridgeState {
         sentMessageIndex?.last { $0.guid == guid }?.threadKey
     }
 
+    /// One-time migration of the legacy singular state fields into the
+    /// thread registry. This is the only code allowed to read
+    /// `activeJob`/`pendingBatch`/`codexSession.sessionId` off `BridgeState`;
+    /// after it runs the legacy fields are nil and never maintained again.
     public mutating func migrateLegacySessionToThreadRegistryIfNeeded(recipient: String, service: String, now: Date) {
-        guard threads == nil else { return }
+        // The fold runs even for already-migrated states: an older repair
+        // build could stage a replay into the legacy singular slot on a
+        // registry state, and nothing folds it steady-state anymore.
         foldLegacyPendingBatchIfNeeded()
+        guard threads == nil else {
+            activeJob = nil
+            codexSession.sessionId = nil
+            codexSession.expiresAt = nil
+            return
+        }
         let hasLegacySession = (codexSession.sessionId?.isEmpty == false)
         guard hasLegacySession || activeJob != nil else {
             threads = []
@@ -101,26 +131,11 @@ extension BridgeState {
             main.status = ThreadStatus.running.rawValue
         }
         threads = [main]
-        syncLegacyMirrors()
-    }
-
-    /// Registry is authoritative; legacy fields are derived so external
-    /// tooling reading state.json keeps working through the transition.
-    mutating func syncLegacyMirrors() {
-        let running = (threads ?? [])
-            .filter { $0.activeJob != nil && $0.closedAt == nil }
-            .sorted { ($0.activeJob?.startedAt ?? "") < ($1.activeJob?.startedAt ?? "") }
-        activeJob = running.first?.activeJob
-        // Session mirror: prefer the migrated "main" thread; otherwise the
-        // most recently active open thread, so legacy readers (/codex open,
-        // /codex history, status) keep working for slug-keyed threads. When
-        // no open thread remains, stop advertising a resumable session
-        // (session-expiry checks resume on sessionId).
-        let openThreads = (threads ?? []).filter { $0.closedAt == nil }
-        let sessionSource = openThreads.first { $0.key == "main" }
-            ?? openThreads.max { $0.lastActivityAt < $1.lastActivityAt }
-        codexSession.sessionId = sessionSource?.codexThreadId
-        codexSession.expiresAt = sessionSource?.expiresAt
+        activeJob = nil
+        // sessionId/expiresAt now live on the registry thread; the remaining
+        // codexSession timestamps (lastPromptAt et al.) stay live diagnostics.
+        codexSession.sessionId = nil
+        codexSession.expiresAt = nil
     }
 }
 

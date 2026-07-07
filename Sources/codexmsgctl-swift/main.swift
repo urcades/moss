@@ -109,16 +109,15 @@ struct CodexMsgCtlSwift {
             print("Codex cwd: \(config.codex.cwd)")
             print("Last processed row id: \(state.lastProcessedRowId)")
             print("Last processed guid: \(state.lastProcessedGuid ?? "none")")
-            let pendingBatchStatus = state.pendingBatch.map { "\($0.items.count) item(s)" }
-                ?? state.pendingBatches?.first.map { "\($0.items.count) item(s)" }
-                ?? "none"
+            let pendingBatchStatus = state.pendingBatches?.first.map { "\($0.items.count) item(s)" } ?? "none"
             print("Pending batch: \(pendingBatchStatus)")
-            print("Active job: \(state.activeJob?.promptPreview ?? "none")")
-            print("Active job status: \(state.activeJob?.status ?? "none")")
-            print("Active job latest progress: \(state.activeJob?.lastObservedSummary ?? "none")")
-            print("Active job Codex thread id: \(state.activeJob?.codexSessionId ?? "none")")
-            print("Active job Codex turn id: \(state.activeJob?.codexTurnId ?? "none")")
-            print("Repair hint: \((state.activeJob != nil || !helperState.isLoaded || !brokerState.isLoaded) ? "run codexmsgctl-swift repair --dry-run" : "none")")
+            let job = state.oldestRunningJob
+            print("Active job: \(job?.promptPreview ?? "none")")
+            print("Active job status: \(job?.status ?? "none")")
+            print("Active job latest progress: \(job?.lastObservedSummary ?? "none")")
+            print("Active job Codex thread id: \(job?.codexSessionId ?? "none")")
+            print("Active job Codex turn id: \(job?.codexTurnId ?? "none")")
+            print("Repair hint: \((job != nil || !helperState.isLoaded || !brokerState.isLoaded) ? "run codexmsgctl-swift repair --dry-run" : "none")")
             print("Last outbound send: \(outboundSendStatusText(state.lastOutboundSend))")
             print("Recent media refs: \(recentMediaRefsStatusText(state.recentMediaRefs ?? []))")
             print("Live smoke results: \(liveSmokeResultsStatusText(state.liveSmokeResults ?? []))")
@@ -143,11 +142,12 @@ struct CodexMsgCtlSwift {
             } else {
                 print("Permission broker status: none")
             }
-            print("Codex session id: \(state.codexSession.sessionId ?? "none")")
-            if let threadId = state.codexSession.sessionId, !threadId.isEmpty {
+            let sessionThread = state.primarySessionThread
+            print("Codex session id: \(sessionThread?.codexThreadId ?? "none")")
+            if let threadId = sessionThread?.codexThreadId, !threadId.isEmpty {
                 print("Codex thread link: \(codexThreadDeepLink(threadId))")
             }
-            print("Codex session expires at: \(state.codexSession.expiresAt ?? "none")")
+            print("Codex session expires at: \(sessionThread?.expiresAt ?? "none")")
             if let snapshot = await cachedCodexCapabilitiesBestEffort(command: config.codex.command, paths: paths, ttlMs: Int.max, refreshTimeoutMs: 5_000) {
                 print(formatCodexCapabilityCacheLine(snapshot))
                 print(formatCodexCapabilityLines(snapshot.capabilities).joined(separator: "\n"))
@@ -169,7 +169,7 @@ struct CodexMsgCtlSwift {
             let context = BridgeGateChecklistContext(
                 allowedSender: config.allowedSender,
                 service: service,
-                hasActiveJob: state.activeJob != nil,
+                hasActiveJob: !state.runningThreadKeys().isEmpty,
                 hasPendingInteractiveCallback: state.pendingInteractiveCallback != nil,
                 hasRecentInboundImage: hasUsableRecentMedia(direction: "inbound", recipient: config.allowedSender, service: service, state: state),
                 hasRecentOutboundImage: hasUsableRecentMedia(direction: "outbound", recipient: config.allowedSender, service: service, state: state),
@@ -203,12 +203,11 @@ struct CodexMsgCtlSwift {
             _ = try parseCommandArgs(rest, spec: CodexMsgCtlSpec.reset)
             var closedCount = 0
             _ = try stores.state.update { state in
-                if state.activeJob != nil || !state.runningThreadKeys().isEmpty {
+                if !state.runningThreadKeys().isEmpty {
                     throw StoreError.validation("Cannot reset while Codex is actively processing a prompt.")
                 }
-                // Post-migration the registry is authoritative: clearing only
-                // the legacy codexSession mirror would be re-derived from the
-                // still-open threads on the next save.
+                // The registry is authoritative: a reset closes every live
+                // thread so the next prompt starts a fresh Codex session.
                 let now = Date()
                 let live = state.liveThreads(now: now)
                 for thread in live {
@@ -755,7 +754,7 @@ struct CodexMsgCtlSwift {
                 case .turnStarted(let id):
                     events.setTurnId(id)
                     print("Turn id: \(id)")
-                case .progress(let text), .milestone(let text):
+                case .progress(let text):
                     print("Progress: \(text)")
                 case .blocker(let text):
                     print("Blocker: \(text)")

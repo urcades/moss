@@ -349,10 +349,7 @@ public final class BridgeService: @unchecked Sendable {
     }
 
     private func hasPendingTickWork(_ state: BridgeState) -> Bool {
-        // The legacy singular check covers the pre-fold window: this reads a
-        // snapshot without mutating, so a freshly loaded old state may still
-        // hold pendingBatch until the first batching mutation folds it.
-        if state.pendingBatch != nil || state.pendingBatches?.isEmpty == false { return true }
+        if state.pendingBatches?.isEmpty == false { return true }
         if !state.runningThreadKeys().isEmpty { return true }
         if !jobQueue.isEmpty { return true }
         if state.pendingInteractiveCallback?.status == "pending" { return true }
@@ -882,8 +879,11 @@ public final class BridgeService: @unchecked Sendable {
     }
 
     private func waitForInteractiveCallbackAnswer(callbackId: String, until deadline: Date) throws -> String? {
+        // Answers and expirations land in stateBox first (handleInteractiveCallbackReply,
+        // expirePendingInteractiveCallbackIfNeeded), so the in-memory snapshot is
+        // authoritative here — no need to re-read and decode the state file each tick.
         while Date() < deadline {
-            let latest = try stores.state.load().pendingInteractiveCallback
+            let latest = stateBox.snapshot().pendingInteractiveCallback
             if latest?.callbackId != callbackId {
                 return nil
             }
@@ -1266,7 +1266,7 @@ public final class BridgeService: @unchecked Sendable {
                 return "I found Codex thread \(threadId), but could not open it in Codex.app: \(error)"
             }
         }
-        guard let threadId = state.codexSession.sessionId, !threadId.isEmpty else {
+        guard let threadId = state.primarySessionThread?.codexThreadId, !threadId.isEmpty else {
             return "There is no active Codex thread to open yet."
         }
         do {
@@ -1278,7 +1278,7 @@ public final class BridgeService: @unchecked Sendable {
     }
 
     private func codexHistoryCommandText(config: BridgeConfig) async -> String {
-        guard let threadId = state.codexSession.sessionId, !threadId.isEmpty else {
+        guard let threadId = state.primarySessionThread?.codexThreadId, !threadId.isEmpty else {
             return "There is no active Codex thread history yet."
         }
         do {
@@ -1305,7 +1305,7 @@ public final class BridgeService: @unchecked Sendable {
         BridgeGateChecklistContext(
             allowedSender: config.allowedSender,
             service: service,
-            hasActiveJob: state.activeJob != nil,
+            hasActiveJob: !state.runningThreadKeys().isEmpty,
             hasPendingInteractiveCallback: state.pendingInteractiveCallback != nil,
             hasRecentInboundImage: hasUsableRecentMedia(direction: "inbound", recipient: recipient, service: service),
             hasRecentOutboundImage: hasUsableRecentMedia(direction: "outbound", recipient: recipient, service: service),
@@ -1392,25 +1392,27 @@ public final class BridgeService: @unchecked Sendable {
     }
 
     private func codexStatusText(capabilitySnapshot: CodexCapabilitySnapshot? = nil, trustedGateSummary: String? = nil) -> String {
+        let sessionThread = state.primarySessionThread
+        let job = state.oldestRunningJob
         var lines = [
             "Codex bridge status:",
             "Active backend: codex app-server",
-            "Codex thread id: \(state.codexSession.sessionId ?? "none")"
+            "Codex thread id: \(sessionThread?.codexThreadId ?? "none")"
         ]
-        if let threadId = state.codexSession.sessionId, !threadId.isEmpty {
+        if let threadId = sessionThread?.codexThreadId, !threadId.isEmpty {
             lines.append("Codex thread link: \(codexThreadDeepLink(threadId))")
         }
         lines += [
             "Last prompt: \(state.codexSession.lastPromptAt ?? "none")",
             "Last completed: \(state.codexSession.lastCompletedAt ?? "none")",
             "Last error: \(state.codexSession.lastErrorAt ?? "none")",
-            "Session expires at: \(state.codexSession.expiresAt ?? "none")",
-            "Active job: \(state.activeJob?.promptPreview ?? "none")",
-            "Active job status: \(state.activeJob?.status ?? "none")",
-            "Latest Codex progress: \(state.activeJob?.lastObservedSummary ?? "none")",
-            "Latest Codex progress at: \(state.activeJob?.lastProgressAt ?? "none")",
-            "Active job thread: \(state.activeJob?.codexSessionId ?? state.codexSession.sessionId ?? "none")",
-            "Active job turn: \(state.activeJob?.codexTurnId ?? "none")",
+            "Session expires at: \(sessionThread?.expiresAt ?? "none")",
+            "Active job: \(job?.promptPreview ?? "none")",
+            "Active job status: \(job?.status ?? "none")",
+            "Latest Codex progress: \(job?.lastObservedSummary ?? "none")",
+            "Latest Codex progress at: \(job?.lastProgressAt ?? "none")",
+            "Active job thread: \(job?.codexSessionId ?? sessionThread?.codexThreadId ?? "none")",
+            "Active job turn: \(job?.codexTurnId ?? "none")",
             "Repair status: \(repairStatusText())",
             "Active approval: \(activeApprovalStatusText())",
             "Pending interactive callback: \(pendingInteractiveCallbackStatusText())",
@@ -1432,10 +1434,10 @@ public final class BridgeService: @unchecked Sendable {
         var sections = [
             "Codex bridge status:",
             """
-            Active job: \(state.activeJob?.status ?? "none")
+            Active job: \(state.oldestRunningJob?.status ?? "none")
             Repair: \(repairStatusText())
             Pending callback: \(pendingInteractiveCallbackStatusText())
-            Thread: \(state.codexSession.sessionId ?? "none")
+            Thread: \(state.primarySessionThread?.codexThreadId ?? "none")
             """,
             """
             Last outbound send: \(lastOutboundSendStatusText())
@@ -1461,7 +1463,7 @@ public final class BridgeService: @unchecked Sendable {
     }
 
     private func activeApprovalStatusText() -> String {
-        switch state.activeJob?.statusKind {
+        switch state.oldestRunningJob?.statusKind {
         case .waitingForUser:
             return "waiting for user input"
         case .waitingForPermission:
@@ -1471,16 +1473,10 @@ public final class BridgeService: @unchecked Sendable {
         }
     }
 
-    /// Prefers the legacy singular batch (pre-fold), then the keyed batches
-    /// (as a total across all of them when more than one is pending), since
-    /// /status is display-only and should not trigger a fold as a side
-    /// effect. The single-batch text ("N item(s)") is preserved verbatim so
-    /// existing pinned assertions keep matching; multiple keyed batches
-    /// upgrade to a "N queued message(s) in M batch(es)" total.
+    /// The single-batch text ("N item(s)") is preserved verbatim so existing
+    /// pinned assertions keep matching; multiple keyed batches upgrade to a
+    /// "N queued message(s) in M batch(es)" total.
     private func firstPendingBatchStatusText() -> String {
-        if let batch = state.pendingBatch {
-            return "\(batch.items.count) item(s)"
-        }
         guard let batches = state.pendingBatches, !batches.isEmpty else { return "none" }
         if batches.count == 1 {
             return "\(batches[0].items.count) item(s)"
@@ -1491,7 +1487,7 @@ public final class BridgeService: @unchecked Sendable {
 
     private func repairStatusText() -> String {
         var parts: [String] = []
-        if state.activeJob != nil {
+        if state.oldestRunningJob != nil {
             parts.append("active job present")
         }
         if let batch = state.lastRecoverablePromptBatch {
@@ -1638,21 +1634,23 @@ public final class BridgeService: @unchecked Sendable {
             return permissionsCommand(parts)
         }
         if verb == "/status" {
+            let job = state.oldestRunningJob
+            let sessionThread = state.primarySessionThread
             return """
             Messages Codex Bridge status:
             Last processed row id: \(state.lastProcessedRowId)
             Last processed guid: \(state.lastProcessedGuid ?? "none")
             Pending batch: \(firstPendingBatchStatusText())
-            Active job: \(state.activeJob?.promptPreview ?? "none")
-            Active job status: \(state.activeJob?.status ?? "none")
-            Active job last update: \(state.activeJob?.lastObservedSummary ?? "none")
+            Active job: \(job?.promptPreview ?? "none")
+            Active job status: \(job?.status ?? "none")
+            Active job last update: \(job?.lastObservedSummary ?? "none")
             \(runningThreadsStatusText())Repair status: \(repairStatusText())
             Pending interactive callback: \(pendingInteractiveCallbackStatusText())
             Last outbound send: \(lastOutboundSendStatusText())
             Queued next batch: \(firstPendingBatchStatusText())
-            Codex session id: \(state.codexSession.sessionId ?? "none")
-            Codex thread link: \(state.codexSession.sessionId.map(codexThreadDeepLink) ?? "none")
-            Session expires at: \(state.codexSession.expiresAt ?? "none")
+            Codex session id: \(sessionThread?.codexThreadId ?? "none")
+            Codex thread link: \(sessionThread?.codexThreadId.map(codexThreadDeepLink) ?? "none")
+            Session expires at: \(sessionThread?.expiresAt ?? "none")
             \(threadRegistrySummaryLine())\(automationRoutesStatusSuffix())
             """
         }
@@ -1665,9 +1663,7 @@ public final class BridgeService: @unchecked Sendable {
     /// line) when there are 0 or 1 running threads so the existing pinned
     /// /status assertions keep matching byte-for-byte.
     private func runningThreadsStatusText() -> String {
-        let running = (state.threads ?? [])
-            .filter { $0.activeJob != nil && $0.closedAt == nil }
-            .sorted { ($0.activeJob?.startedAt ?? "") < ($1.activeJob?.startedAt ?? "") }
+        let running = state.runningThreads()
         guard running.count > 1 else { return "" }
         let lines = running.map { thread -> String in
             let job = thread.activeJob
@@ -1775,8 +1771,8 @@ public final class BridgeService: @unchecked Sendable {
                 thread.activeJob = activeJob
                 thread.status = ThreadStatus.running.rawValue
             }
-            // Legacy diagnostics: /status and /codex status still render these
-            // codexSession fields; syncLegacyMirrors leaves them alone.
+            // Live diagnostics: /codex status renders these codexSession
+            // timestamps (the session id/expiry now come from the registry).
             var session = state.codexSession
             session.lastPromptAt = DateCodec.iso(jobStartedAt)
             state.codexSession = session
@@ -1899,9 +1895,6 @@ public final class BridgeService: @unchecked Sendable {
         return taggedText(text, threadKey: threadKey)
     }
 
-    /// Finds the thread that owns a job; the legacy `state.activeJob` mirror
-    /// only exposes the oldest running job, so per-job lookups scan the
-    /// registry.
     private func owningThreadKey(forJobId jobId: String) -> String? {
         stateBox.snapshot().threads?.first { $0.activeJob?.jobId == jobId }?.key
     }
@@ -1912,81 +1905,6 @@ public final class BridgeService: @unchecked Sendable {
             state.updateThread(key: threadKey, now: now()) { thread in
                 thread.status = status.rawValue
             }
-        }
-    }
-
-    private func draftCodexAutomationSpec(for batch: PendingBatch, config: BridgeConfig) async -> CodexAutomationSpec? {
-        let userText = batch.items.map(\.text).joined(separator: "\n\n").trimmingCharacters(in: .whitespacesAndNewlines)
-        let request = PromptRequest(
-            promptText: codexAutomationSpecDraftPrompt(userText: userText, config: config),
-            attachments: [],
-            threadName: "Draft automation spec"
-        )
-        do {
-            let response = try await makeCodex(config).invoke(request, sessionId: nil, onEvent: nil)
-            return parseCodexAutomationSpec(response.text)
-        } catch {
-            return nil
-        }
-    }
-
-    private func createAutomationFromMessagesBatch(_ batch: PendingBatch, config: BridgeConfig, replySink: ReplySink) async throws {
-        setAutomationCreationStatus(batch: batch, phase: "drafting")
-        do {
-            let spec = await draftCodexAutomationSpec(for: batch, config: config)
-            setAutomationCreationStatus(batch: batch, phase: "creating", name: spec?.name)
-            let automation = try createCodexAutomationIfRequested(batch: batch, config: config, paths: paths, now: now(), spec: spec)
-            guard let automation else {
-                setAutomationCreationStatus(batch: batch, phase: "failed", failureText: "Request looked like automation creation, but no automation was produced.")
-                return
-            }
-            setAutomationCreationStatus(batch: batch, phase: "created", automationId: automation.id, name: automation.name, createdFilePath: automation.path)
-            persistAutomationRoute(automation: automation, batch: batch)
-            setAutomationCreationStatus(batch: batch, phase: "routed", automationId: automation.id, name: automation.name, createdFilePath: automation.path, routeStatus: "route persisted")
-            try await sendReplyRecording(
-                replySink,
-                recipient: batch.handleId,
-                service: batch.service,
-                text: "Created Codex automation: \(automation.name)\nSchedule: \(automation.rrule)"
-            )
-            setAutomationCreationStatus(batch: batch, phase: "confirmed", automationId: automation.id, name: automation.name, createdFilePath: automation.path, routeStatus: "route persisted", confirmationSendStatus: outboundSendStatusText(state.lastOutboundSend))
-        } catch {
-            setAutomationCreationStatus(batch: batch, phase: "failed", failureText: String(describing: error))
-            throw error
-        }
-    }
-
-    private func setAutomationCreationStatus(batch: PendingBatch, phase: String, automationId: String? = nil, name: String? = nil, createdFilePath: String? = nil, routeStatus: String? = nil, confirmationSendStatus: String? = nil, failureText: String? = nil) {
-        let origin = batch.items.last
-        let updatedAt = DateCodec.iso(now())
-        try? mutateStateAndSave { state in
-            state.applyAutomationCreationStatus(
-                origin: origin,
-                phase: phase,
-                automationId: automationId,
-                name: name,
-                createdFilePath: createdFilePath,
-                routeStatus: routeStatus,
-                confirmationSendStatus: confirmationSendStatus,
-                failureText: failureText,
-                updatedAt: updatedAt
-            )
-        }
-    }
-
-    private func persistAutomationRoute(automation: CreatedCodexAutomation, batch: PendingBatch) {
-        let origin = batch.items.last
-        let route = CodexAutomationRoute(
-            automationId: automation.id,
-            name: automation.name,
-            recipient: batch.handleId,
-            service: batch.service,
-            createdFromGuid: origin?.guid,
-            createdFromRowId: origin?.rowId,
-            createdAt: DateCodec.iso(now())
-        )
-        try? mutateStateAndSave { state in
-            state.upsertAutomationRoute(route)
         }
     }
 
@@ -2387,9 +2305,6 @@ public final class BridgeService: @unchecked Sendable {
         case .progress(let text):
             message = text
             immediate = false
-        case .milestone(let text):
-            message = text
-            immediate = shouldSendMilestone(jobId: jobId, config: config)
         case .question(let text):
             message = text
             immediate = true
@@ -2433,16 +2348,9 @@ public final class BridgeService: @unchecked Sendable {
         return now().timeIntervalSince(anchor) >= interval
     }
 
-    /// Finds a job inside its owning thread; the legacy `state.activeJob`
-    /// mirror only exposes the oldest running job, so per-job reads must
-    /// scan the registry.
     private func findActiveJob(jobId: String) -> ActiveJob? {
         let snapshot = stateBox.snapshot()
         return (snapshot.threads ?? []).first { $0.activeJob?.jobId == jobId }?.activeJob
-    }
-
-    private func shouldSendMilestone(jobId: String, config: BridgeConfig) -> Bool {
-        false
     }
 
     private func updateActiveJob(jobId: String, _ update: (inout ActiveJob) -> Void) {
@@ -2474,9 +2382,7 @@ public final class BridgeService: @unchecked Sendable {
     /// sole running thread (legacy behavior); several running threads cancel
     /// nothing and ask the user to anchor a /cancel to the thread they mean.
     private func cancelActiveJob(anchorKey: String? = nil) -> String {
-        let running = (state.threads ?? [])
-            .filter { $0.activeJob != nil && $0.closedAt == nil }
-            .sorted { ($0.activeJob?.startedAt ?? "") < ($1.activeJob?.startedAt ?? "") }
+        let running = state.runningThreads()
         if let anchorKey, let anchored = running.first(where: { $0.key == anchorKey }) {
             return cancelJob(threadKey: anchored.key)
         }

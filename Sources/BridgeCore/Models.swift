@@ -11,7 +11,6 @@ public enum BridgeConstants {
     public static let defaultPollIntervalMs = 2_000
     public static let defaultBatchWindowMs = 11_000
     public static let defaultChunkSize = 1_200
-    public static let defaultAckDelayMs = 0
     public static let defaultTimeoutMs = 15 * 60 * 1_000
     public static let defaultSessionTtlMs = 4 * 60 * 60 * 1_000
     /// 12 hours: the primary thread's idle lifetime under sticky continuity —
@@ -19,10 +18,7 @@ public enum BridgeConstants {
     /// only after this long a quiet gap (or via /new).
     public static let defaultThreadTtlMs = 12 * 60 * 60 * 1_000
     public static let defaultLongTaskProgressIntervalMs = 30_000
-    public static let defaultLongTaskMilestoneMinIntervalMs = 30_000
     public static let defaultPermissionBrokerScanIntervalMs = 500
-    public static let defaultPermissionBrokerRecoveryTimeoutMs = 120_000
-    public static let defaultPermissionBrokerMaxRecoveryAttempts = 3
     public static let defaultActiveJobAckText = "I'm on it. I'll send updates here as I make progress."
     public static let defaultCodexSandboxPolicy = "danger-full-access"
     public static let defaultCodexApprovalPolicy = "never"
@@ -64,7 +60,6 @@ public struct CodexConfig: Codable, Equatable, Sendable {
     public var model: String?
     public var reasoningEffort: String?
     public var stylePrompt: String?
-    public var extraArgs: [String]
     public var sandboxPolicy: String?
     public var approvalPolicy: String?
     public var rpcTimeoutMs: Int?
@@ -77,7 +72,6 @@ public struct BridgeConfig: Codable, Equatable, Sendable {
     public var pollIntervalMs: Int
     public var batchWindowMs: Int
     public var chunkSize: Int
-    public var ackDelayMs: Int
     public var timeoutMs: Int
     public var sessionTtlMs: Int
     public var homeAccessRoot: String
@@ -88,7 +82,6 @@ public struct BridgeConfig: Codable, Equatable, Sendable {
     public var outgoingAttachmentRoots: [String]?
     public var outgoingAttachmentExtensions: [String]?
     public var longTaskProgressIntervalMs: Int?
-    public var longTaskMilestoneMinIntervalMs: Int?
     public var activeJobAckEnabled: Bool?
     public var activeJobAckText: String?
     public var pollIdleBackoffEnabled: Bool?
@@ -104,8 +97,6 @@ public struct PermissionBrokerConfig: Codable, Equatable, Sendable {
     public var enabled: Bool
     public var mode: String
     public var scanIntervalMs: Int
-    public var recoveryTimeoutMs: Int
-    public var maxRecoveryAttempts: Int
     public var trustedRequesters: [String]
     public var trustedPromptOwners: [String]
     public var positiveButtonLabels: [String]
@@ -115,8 +106,6 @@ public struct PermissionBrokerConfig: Codable, Equatable, Sendable {
         enabled: Bool,
         mode: String,
         scanIntervalMs: Int,
-        recoveryTimeoutMs: Int,
-        maxRecoveryAttempts: Int,
         trustedRequesters: [String],
         trustedPromptOwners: [String],
         positiveButtonLabels: [String],
@@ -125,8 +114,6 @@ public struct PermissionBrokerConfig: Codable, Equatable, Sendable {
         self.enabled = enabled
         self.mode = mode
         self.scanIntervalMs = scanIntervalMs
-        self.recoveryTimeoutMs = recoveryTimeoutMs
-        self.maxRecoveryAttempts = maxRecoveryAttempts
         self.trustedRequesters = trustedRequesters
         self.trustedPromptOwners = trustedPromptOwners
         self.positiveButtonLabels = positiveButtonLabels
@@ -698,8 +685,17 @@ public struct PendingInteractiveCallback: Codable, Equatable, Sendable {
 public struct BridgeState: Codable, Equatable, Sendable {
     public var lastProcessedGuid: String?
     public var lastProcessedRowId: Int64
+    /// Legacy decode-only carrier: read exclusively by the one-time registry
+    /// migration (pre-registry state.json files), never maintained. Nil after
+    /// migration; steady-state batching lives in `pendingBatches`.
     public var pendingBatch: PendingBatch?
+    /// Legacy decode-only carrier: read exclusively by the one-time registry
+    /// migration, never maintained. Nil after migration; jobs live inside
+    /// their owning `threads` entry.
     public var activeJob: ActiveJob?
+    /// `sessionId`/`expiresAt` are legacy decode-only carriers read
+    /// exclusively by the one-time registry migration and nilled after it;
+    /// the remaining timestamps are live /status diagnostics.
     public var codexSession: CodexSessionState
     public var automationRoutes: [CodexAutomationRoute]?
     public var lastOutboundSend: OutboundSendRecord?

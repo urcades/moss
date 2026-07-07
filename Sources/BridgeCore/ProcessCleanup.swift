@@ -24,23 +24,11 @@ public protocol ProcessCleanupCommandRunning {
 extension ProcessRunner: ProcessCleanupCommandRunning {
     @discardableResult
     public func runCleanupCommand(_ executable: String, _ arguments: [String]) throws -> String {
-        let process = Process()
-        process.executableURL = URL(fileURLWithPath: executable)
-        process.arguments = arguments
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = Pipe()
-        try process.run()
-        let output = pipe.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        let text = String(data: output, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        guard process.terminationStatus == 0 else {
-            throw ProcessRunnerError.nonZero(
-                "\(executable) exited with code \(process.terminationStatus)",
-                ProcessResult(stdout: text, stderr: "", exitCode: process.terminationStatus)
-            )
+        let result = try ProcessRunner.runSyncResult(executable, arguments, timeoutMs: nil)
+        guard result.exitCode == 0 else {
+            throw ProcessRunnerError.nonZero("\(executable) exited with code \(result.exitCode)", result)
         }
-        return text
+        return result.stdout
     }
 }
 

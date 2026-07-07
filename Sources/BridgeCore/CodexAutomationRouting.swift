@@ -101,10 +101,6 @@ public func sanitizedAutomationMessage(_ text: String) -> String {
     return withoutDirectives.trimmingCharacters(in: .whitespacesAndNewlines)
 }
 
-public func completedCodexAutomationRuns(in sessionsDir: URL, routes: [CodexAutomationRoute]) -> [CodexAutomationRunResult] {
-    completedCodexAutomationRunScan(in: sessionsDir, routes: routes).runs
-}
-
 /// One deliverable automation run, resolved against its route and (when the
 /// thread registry is migrated) the pinned registry thread anchoring it.
 public struct CodexAutomationDelivery: Sendable {

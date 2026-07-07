@@ -9,7 +9,9 @@ func recoverableBatchDestinationMatches(_ lhs: PendingBatch, _ rhs: PendingBatch
 
 extension BridgeState {
     /// Folds the legacy singular pendingBatch into the keyed set so a batch
-    /// persisted by an older build can never be stranded.
+    /// persisted by an older build can never be stranded. Called only from
+    /// the one-time registry migration at startup; steady-state queue ops
+    /// never see a non-nil legacy slot.
     mutating func foldLegacyPendingBatchIfNeeded() {
         guard let legacy = pendingBatch else { return }
         pendingBatch = nil
@@ -42,7 +44,6 @@ extension BridgeState {
         batchWindowMs: Int,
         messageDate: Date
     ) -> PendingBatch? {
-        foldLegacyPendingBatchIfNeeded()
         let deadline = DateCodec.iso(messageDate.addingTimeInterval(Double(batchWindowMs) / 1000))
         var batches = pendingBatches ?? []
         guard let index = batches.firstIndex(where: { $0.threadKey == threadKey && $0.handleId == message.handleId && $0.service == message.service }) else {
@@ -79,7 +80,6 @@ extension BridgeState {
     }
 
     public mutating func finalizeExpiredPendingBatches(now: Date) -> [PendingBatch] {
-        foldLegacyPendingBatchIfNeeded()
         var batches = pendingBatches ?? []
         var finalized: [PendingBatch] = []
         batches.removeAll { batch in
@@ -95,7 +95,6 @@ extension BridgeState {
     }
 
     public mutating func finalizeAllPendingBatches() -> [PendingBatch] {
-        foldLegacyPendingBatchIfNeeded()
         let batches = pendingBatches ?? []
         pendingBatches = nil
         return batches
@@ -126,7 +125,6 @@ extension BridgeState {
         // contains any repair-staged rows for that destination, while other
         // destinations' batches are unrelated and dropping them would lose
         // messages (the row cursor has already advanced past them).
-        foldLegacyPendingBatchIfNeeded()
         var pending = pendingBatches ?? []
         pending.removeAll { recoverableBatchDestinationMatches($0, batch) }
         pendingBatches = pending.isEmpty ? nil : pending

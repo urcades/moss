@@ -23,7 +23,6 @@ public func defaultBridgeConfig(paths: RuntimePaths, codexCommand: String? = nil
         pollIntervalMs: BridgeConstants.defaultPollIntervalMs,
         batchWindowMs: BridgeConstants.defaultBatchWindowMs,
         chunkSize: BridgeConstants.defaultChunkSize,
-        ackDelayMs: BridgeConstants.defaultAckDelayMs,
         timeoutMs: BridgeConstants.defaultTimeoutMs,
         sessionTtlMs: BridgeConstants.defaultSessionTtlMs,
         homeAccessRoot: paths.homeDir.path,
@@ -34,14 +33,12 @@ public func defaultBridgeConfig(paths: RuntimePaths, codexCommand: String? = nil
             cwd: paths.defaultCodexCwd.path,
             model: "gpt-5.4",
             reasoningEffort: "xhigh",
-            stylePrompt: BridgeConstants.defaultStylePrompt,
-            extraArgs: []
+            stylePrompt: BridgeConstants.defaultStylePrompt
         ),
         outgoingAttachmentMode: "restricted",
         outgoingAttachmentRoots: defaultOutgoingAttachmentRoots(homeAccessRoot: paths.homeDir.path),
         outgoingAttachmentExtensions: defaultOutgoingAttachmentExtensions(),
         longTaskProgressIntervalMs: BridgeConstants.defaultLongTaskProgressIntervalMs,
-        longTaskMilestoneMinIntervalMs: BridgeConstants.defaultLongTaskMilestoneMinIntervalMs,
         activeJobAckEnabled: true,
         activeJobAckText: BridgeConstants.defaultActiveJobAckText,
         permissionBroker: defaultPermissionBrokerConfig()
@@ -66,8 +63,6 @@ public func defaultPermissionBrokerConfig() -> PermissionBrokerConfig {
         enabled: false,
         mode: "broadAuto",
         scanIntervalMs: BridgeConstants.defaultPermissionBrokerScanIntervalMs,
-        recoveryTimeoutMs: BridgeConstants.defaultPermissionBrokerRecoveryTimeoutMs,
-        maxRecoveryAttempts: BridgeConstants.defaultPermissionBrokerMaxRecoveryAttempts,
         trustedRequesters: [
             "Codex",
             "Computer Use",
@@ -144,16 +139,12 @@ public func validateConfig(_ config: BridgeConfig) throws {
         ("timeoutMs", config.timeoutMs),
         ("sessionTtlMs", config.sessionTtlMs),
         ("longTaskProgressIntervalMs", config.effectiveLongTaskProgressIntervalMs),
-        ("longTaskMilestoneMinIntervalMs", config.effectiveLongTaskMilestoneMinIntervalMs),
         ("automationStaleAfterMs", config.effectiveAutomationStaleAfterMs),
         ("permissionBroker.scanIntervalMs", config.effectivePermissionBroker.scanIntervalMs),
-        ("permissionBroker.recoveryTimeoutMs", config.effectivePermissionBroker.recoveryTimeoutMs),
-        ("permissionBroker.maxRecoveryAttempts", config.effectivePermissionBroker.maxRecoveryAttempts),
         ("codex.threadTtlMs", config.codex.threadTtlMs ?? BridgeConstants.defaultThreadTtlMs)
     ] where value <= 0 {
         throw StoreError.validation("Config field \(name) must be positive.")
     }
-    if config.ackDelayMs < 0 { throw StoreError.validation("Config field ackDelayMs must be zero or positive.") }
     if config.messagesDbPath.isEmpty { throw StoreError.validation("Config field messagesDbPath is required.") }
     if config.codex.command.isEmpty { throw StoreError.validation("Config.codex.command is required.") }
     if config.codex.cwd.isEmpty { throw StoreError.validation("Config.codex.cwd is required.") }
@@ -179,7 +170,6 @@ public extension BridgeConfig {
     }
 
     var effectiveLongTaskProgressIntervalMs: Int { longTaskProgressIntervalMs ?? BridgeConstants.defaultLongTaskProgressIntervalMs }
-    var effectiveLongTaskMilestoneMinIntervalMs: Int { longTaskMilestoneMinIntervalMs ?? BridgeConstants.defaultLongTaskMilestoneMinIntervalMs }
     var effectiveActiveJobAckEnabled: Bool { activeJobAckEnabled ?? true }
     var effectiveActiveJobAckText: String { activeJobAckText ?? BridgeConstants.defaultActiveJobAckText }
     var effectivePermissionBroker: PermissionBrokerConfig { permissionBroker ?? defaultPermissionBrokerConfig() }
@@ -338,21 +328,13 @@ private func mergeBridgeStateForConcurrentSave(incoming: BridgeState, existing: 
         incoming: incoming.lastOutboundSend,
         existing: existing.lastOutboundSend
     )
-    merged.activeJob = mergeActiveJob(
-        incoming: incoming.activeJob,
-        existing: existing.activeJob
-    )
     merged.codexSurfaceCheck = mergeCodexSurfaceCheck(
         incoming: incoming.codexSurfaceCheck,
         existing: existing.codexSurfaceCheck
     )
-    // Once a registry exists it is authoritative: re-derive the legacy
-    // activeJob/codexSession mirrors from the merged registry so they cannot
-    // diverge from it (they were merged independently above). Guarded on nil
-    // so a pre-migration legacy activeJob is never wiped.
-    if merged.threads != nil {
-        merged.syncLegacyMirrors()
-    }
+    // Legacy decode-only carriers (activeJob, pendingBatch, codexSession
+    // session fields) simply ride along on the incoming side: nothing writes
+    // them post-migration, so forward-bias is trivially correct.
     return merged
 }
 

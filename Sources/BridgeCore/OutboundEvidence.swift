@@ -1,0 +1,47 @@
+import Foundation
+
+/// Builds the pipe-delimited outbound-evidence SELECT shared by the send
+/// verifiers and doctor smoke probes. `columns` are concatenated with '|'
+/// so the sqlite3 CLI emits one splittable line per row; `joins` and
+/// `conditions` are emitted verbatim so each call site keeps its exact
+/// joins and filters. A multi-line condition (e.g. a parenthesised OR
+/// block) is passed as a single string with its own inner indentation.
+public func outboundEvidenceSQL(
+    columns: [String],
+    joins: [String] = [],
+    conditions: [String],
+    orderBy: String = "m.ROWID DESC",
+    limit: String = "1"
+) -> String {
+    var lines = ["SELECT " + columns.joined(separator: " || '|' || "), "FROM message m"]
+    lines += joins
+    lines.append("WHERE " + conditions[0])
+    lines += conditions.dropFirst().map { "  AND " + $0 }
+    lines.append("ORDER BY " + orderBy)
+    lines.append("LIMIT \(limit);")
+    return lines.joined(separator: "\n")
+}
+
+/// Splits one pipe-delimited evidence row into its columns, keeping empty
+/// fields so column counts stay stable regardless of NULL-coalesced values.
+public func outboundEvidenceFields<S: StringProtocol>(_ row: S) -> [String] {
+    row.trimmingCharacters(in: .whitespacesAndNewlines)
+        .split(separator: "|", omittingEmptySubsequences: false)
+        .map(String.init)
+}
+
+/// Runs an evidence SELECT against the Messages database read-only and
+/// returns the parsed columns of the single result row (empty when no row
+/// matched).
+public func queryOutboundEvidenceFields(messagesDbPath: String, sql: String, runner: ProcessRunner) async throws -> [String] {
+    let result = try await runner.run("/usr/bin/sqlite3", ["-readonly", messagesDbPath, sql])
+    return outboundEvidenceFields(result.stdout)
+}
+
+/// Newest outgoing message ROWID, used as the baseline before a send so
+/// verification only has to inspect rows created afterwards.
+public func latestOutgoingMessageRowId(messagesDbPath: String, runner: ProcessRunner = ProcessRunner()) async throws -> Int64 {
+    let sql = "SELECT COALESCE(MAX(ROWID), 0) FROM message WHERE is_from_me = 1;"
+    let result = try await runner.run("/usr/bin/sqlite3", ["-readonly", messagesDbPath, sql])
+    return Int64(result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
+}

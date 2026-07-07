@@ -154,10 +154,6 @@ public final class ServiceLifecycle {
         }
     }
 
-    public func helperLaunchAgentLoaded() async -> Bool {
-        (await helperLaunchAgentState()).isLoaded
-    }
-
     public func permissionBrokerLaunchAgentLoaded() async -> Bool {
         (await permissionBrokerLaunchAgentState()).isLoaded
     }

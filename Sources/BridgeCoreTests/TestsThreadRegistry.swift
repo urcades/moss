@@ -100,9 +100,9 @@ func testUpsertThreadSyncsLegacyMirrors() throws {
     thread.activeJob = ActiveJob.forTesting(jobId: "job-1", threadKey: "blog")
     thread.status = ThreadStatus.running.rawValue
     state.upsertThread(thread)
-    try expect(state.activeJob?.jobId == "job-1", "legacy activeJob mirrors the running thread's job")
+    try expect(state.oldestRunningJob?.jobId == "job-1", "oldestRunningJob exposes the running thread's job")
     _ = state.updateThread(key: "blog", now: now) { $0.activeJob = nil; $0.status = ThreadStatus.idle.rawValue }
-    try expect(state.activeJob == nil, "mirror clears when no thread is running")
+    try expect(state.oldestRunningJob == nil, "oldestRunningJob clears when no thread is running")
 }
 
 func testRunningThreadKeys() throws {
@@ -160,12 +160,12 @@ func testClosedMainThreadClearsSessionMirror() throws {
     state.codexSession = CodexSessionState(sessionId: "sess-1", expiresAt: "2026-07-03T16:00:00.000Z")
     let now = DateCodec.parse("2026-07-03T12:00:00.000Z")!
     state.migrateLegacySessionToThreadRegistryIfNeeded(recipient: "+15206099095", service: "iMessage", now: now)
-    try expect(state.codexSession.sessionId == "sess-1", "live main mirrors its session id")
+    try expect(state.codexSession.sessionId == nil, "migration nils the legacy session carrier")
+    try expect(state.primarySessionThread?.codexThreadId == "sess-1", "live main is the primary session thread")
 
     state.closeThread(key: "main", now: now)
 
-    try expect(state.codexSession.sessionId == nil, "closed main stops advertising a resumable session")
-    try expect(state.codexSession.expiresAt == nil, "closed main clears the mirrored expiry")
+    try expect(state.primarySessionThread == nil, "closed main stops advertising a resumable session")
 }
 
 func testExpireIdleThreadsSkipsRunningAndPinned() throws {
@@ -281,7 +281,7 @@ func testConcurrentSaveRederivesLegacyMirrorsFromMergedRegistry() throws {
 
     let merged = try store.load()
     try expect(merged.thread(forKey: "blog")?.activeJob?.jobId == "job-1", "registry keeps the running job from the newer side")
-    try expect(merged.activeJob?.jobId == "job-1", "legacy activeJob mirror is re-derived from the merged registry, not merged independently")
+    try expect(merged.oldestRunningJob?.jobId == "job-1", "oldestRunningJob reflects the merged registry")
 }
 
 func testSentMessageIndexMergePrunesAfterUnion() throws {
