@@ -8,6 +8,15 @@ public func buildBatchPreview(_ batch: PendingBatch) -> String {
     return String(joined.prefix(120))
 }
 
+public func isNotesToSelfBatch(_ batch: PendingBatch) -> Bool {
+    guard let text = batch.items.lazy.map(\.text).first(where: {
+        !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }) else { return false }
+    let range = NSRange(text.startIndex..<text.endIndex, in: text)
+    let pattern = #"(?i)^\s*notes?\s+to\s+self\s*:"#
+    return (try? NSRegularExpression(pattern: pattern).firstMatch(in: text, range: range)) != nil
+}
+
 public func promptLooksLikeCodexAutomationRequest(_ text: String) -> Bool {
     let normalized = canonicalPromptText(text)
     if promptExplicitlyTargetsBridgeSource(normalized) {

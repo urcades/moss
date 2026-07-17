@@ -51,7 +51,32 @@ func runSharedFoundationsTests() throws {
 
     try expect(!BridgeVersion.current.isEmpty, "bridge version constant is set")
 
+    try testNotesToSelfPrefixClassification()
     try testConcurrentSaveMergeDoesNotResurrectPrunedLedgerEntries()
+}
+
+func testNotesToSelfPrefixClassification() throws {
+    func batch(_ texts: [String]) -> PendingBatch {
+        PendingBatch(
+            handleId: "+15206099095",
+            service: "iMessage",
+            startedAt: "2026-07-17T12:00:00.000Z",
+            deadlineAt: "2026-07-17T12:00:01.000Z",
+            items: texts.enumerated().map { index, text in
+                MessageItem.forTesting(rowId: Int64(index + 1), guid: "note-\(index)", text: text)
+            }
+        )
+    }
+
+    try expect(isNotesToSelfBatch(batch(["Note to self: bog pattern library"])), "singular prefix routes")
+    try expect(isNotesToSelfBatch(batch(["Notes to self: bogkits"])), "plural prefix routes")
+    try expect(isNotesToSelfBatch(batch(["nOtE tO SeLf: bog box"])), "prefix matching is case-insensitive")
+    try expect(isNotesToSelfBatch(batch(["  \n Note to self: preserve leading whitespace"])), "leading whitespace is accepted")
+    try expect(isNotesToSelfBatch(batch(["", "Notes to self: first textual item"])), "the first non-empty textual item controls routing")
+    try expect(!isNotesToSelfBatch(batch(["I wrote a Note to self: later in this message"])), "mid-message phrase does not route")
+    try expect(!isNotesToSelfBatch(batch(["Notebook to self: near match"])), "near-match does not route")
+    try expect(!isNotesToSelfBatch(batch(["Note to self without a colon"])), "the colon is required")
+    try expect(!isNotesToSelfBatch(batch(["", " \n "])), "an empty textual batch does not route")
 }
 
 private func ledgerRecord(guid: String, status: String, finishedAt: String?) -> StreamPublishRecord {
