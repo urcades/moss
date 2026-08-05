@@ -2,6 +2,8 @@ import BridgeCore
 import Foundation
 
 func runThreadRegistryTests() throws {
+    try testBridgeTimeSliceUsesFixedNewYorkBoundaries()
+    try testBridgeTimeSliceHandlesYearAndDSTTransitions()
     try testThreadPolicyConfigDefaultsAndValidation()
     try testThreadKeySlugGeneration()
     try testBridgeThreadStatusTypedView()
@@ -15,11 +17,43 @@ func runThreadRegistryTests() throws {
     try testExpireIdleThreadsSkipsRunningAndPinned()
     try testSentMessageIndexDedupesAndTrims()
     try testThreadMergeUnionsAndPrefersNewestActivity()
+    try testThreadMergePreservesFixedTimeSliceIdentityAndBoundary()
     try testThreadMergeTombstoneWins()
     try testSentMessageIndexMergePrunesAfterUnion()
     try testThreadMergeReopensWhenCloseIsOlderThanLiveActivity()
     try testThreadMergeBothClosedStaysClosed()
     try testConcurrentSaveRederivesLegacyMirrorsFromMergedRegistry()
+}
+
+func testBridgeTimeSliceUsesFixedNewYorkBoundaries() throws {
+    let beforeDay = bridgeTimeSlice(containing: DateCodec.parse("2026-07-12T09:59:59.000Z")!)
+    try expect(beforeDay.id == "slice-2026-07-11-night", "before 6am belongs to the night that began the prior evening")
+    try expect(beforeDay.title == "July 11 (Night)", "overnight title uses the evening start date")
+    try expect(DateCodec.iso(beforeDay.startsAt) == "2026-07-11T22:00:00.000Z", "summer night starts at 6pm New York time")
+    try expect(DateCodec.iso(beforeDay.endsAt) == "2026-07-12T10:00:00.000Z", "summer night ends at 6am New York time")
+
+    let day = bridgeTimeSlice(containing: DateCodec.parse("2026-07-12T10:00:00.000Z")!)
+    try expect(day.id == "slice-2026-07-12-day", "6am starts the dated day slice")
+    try expect(day.title == "July 12 (Day)", "day title is stable English copy")
+    try expect(DateCodec.iso(day.endsAt) == "2026-07-12T22:00:00.000Z", "day ends at 6pm New York time")
+
+    let night = bridgeTimeSlice(containing: DateCodec.parse("2026-07-12T22:00:00.000Z")!)
+    try expect(night.id == "slice-2026-07-12-night", "6pm starts the dated night slice")
+    try expect(night.title == "July 12 (Night)", "night title uses its evening date")
+}
+
+func testBridgeTimeSliceHandlesYearAndDSTTransitions() throws {
+    let newYearNight = bridgeTimeSlice(containing: DateCodec.parse("2027-01-01T04:00:00.000Z")!)
+    try expect(newYearNight.id == "slice-2026-12-31-night", "after-midnight New Year hours stay in the prior year's night")
+    try expect(newYearNight.title == "December 31 (Night)", "year rollover does not leak into the display title")
+
+    let spring = bridgeTimeSlice(containing: DateCodec.parse("2026-03-08T05:00:00.000Z")!)
+    try expect(spring.id == "slice-2026-03-07-night", "spring-forward early morning uses the prior evening")
+    try expect(Int(spring.endsAt.timeIntervalSince(spring.startsAt)) == 11 * 60 * 60, "spring-forward night follows civil boundaries and lasts 11 elapsed hours")
+
+    let fall = bridgeTimeSlice(containing: DateCodec.parse("2026-11-01T05:00:00.000Z")!)
+    try expect(fall.id == "slice-2026-10-31-night", "fall-back early morning uses the prior evening")
+    try expect(Int(fall.endsAt.timeIntervalSince(fall.startsAt)) == 13 * 60 * 60, "fall-back night follows civil boundaries and lasts 13 elapsed hours")
 }
 
 func testThreadKeySlugGeneration() throws {
@@ -67,7 +101,7 @@ func testThreadPolicyConfigDefaultsAndValidation() throws {
         ]
     )
     var config = defaultBridgeConfig(paths: paths)
-    try expect(config.codex.effectiveThreadTtlMs == BridgeConstants.defaultThreadTtlMs, "threadTtl defaults to the 12h sticky-continuity lifetime")
+    try expect(config.codex.effectiveThreadTtlMs == BridgeConstants.defaultThreadTtlMs, "legacy threadTtl remains decodable with its 12h default")
     try expect(BridgeConstants.defaultThreadTtlMs == 12 * 60 * 60 * 1_000, "primary thread lifetime is 12 hours")
 
     config.codex.threadTtlMs = 0
@@ -218,6 +252,20 @@ func testThreadMergeUnionsAndPrefersNewestActivity() throws {
     let blog = merged.first { $0.key == "blog" }
     try expect(blog?.summary == "newer", "newest lastActivityAt wins field-wise")
     try expect(blog?.codexThreadId == "sess-9", "nil fields backfill from the older side")
+}
+
+func testThreadMergePreservesFixedTimeSliceIdentityAndBoundary() throws {
+    var incoming = BridgeThread.forTesting(key: "slice-2026-07-03-day")
+    incoming.lastActivityAt = "2026-07-03T13:00:00.000Z"
+    incoming.expiresAt = "2026-07-04T01:00:00.000Z" // stale sliding-TTL writer
+    var existing = incoming
+    existing.lastActivityAt = "2026-07-03T12:00:00.000Z"
+    existing.timeSliceId = "slice-2026-07-03-day"
+    existing.expiresAt = "2026-07-03T22:00:00.000Z"
+
+    let merged = mergeThreadsForTesting(incoming: [incoming], existing: [existing]).first
+    try expect(merged?.timeSliceId == "slice-2026-07-03-day", "a stale writer cannot erase persisted time-slice identity")
+    try expect(merged?.expiresAt == "2026-07-03T22:00:00.000Z", "a stale sliding TTL cannot extend the fixed slice boundary")
 }
 
 func testThreadMergeTombstoneWins() throws {

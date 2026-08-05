@@ -18,7 +18,7 @@ public final class Migration {
         let stores = RuntimeStores(paths: paths)
         var config = (try? stores.config.load()) ?? defaultBridgeConfig(paths: paths)
         if config.codex.command == "codex" {
-            config.codex.command = "/Applications/Codex.app/Contents/Resources/codex"
+            config.codex.command = resolvedBundledCodexCommand()
         }
         migrateTrustedSenders(&config)
         try validateConfig(config)

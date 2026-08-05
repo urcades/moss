@@ -16,6 +16,18 @@ public func ensureRuntimeDirectories(_ paths: RuntimePaths) throws {
     }
 }
 
+/// Bundled Codex CLI locations, newest app layout first. The 0.144+ desktop
+/// release ships the CLI inside ChatGPT.app and removed Codex.app entirely.
+public let bundledCodexCommandCandidates: [String] = [
+    "/Applications/ChatGPT.app/Contents/Resources/codex",
+    "/Applications/Codex.app/Contents/Resources/codex"
+]
+
+public func resolvedBundledCodexCommand() -> String {
+    bundledCodexCommandCandidates.first { FileManager.default.isExecutableFile(atPath: $0) }
+        ?? bundledCodexCommandCandidates[0]
+}
+
 public func defaultBridgeConfig(paths: RuntimePaths, codexCommand: String? = nil) -> BridgeConfig {
     BridgeConfig(
         allowedSender: BridgeConstants.defaultAllowedSender,
@@ -29,7 +41,7 @@ public func defaultBridgeConfig(paths: RuntimePaths, codexCommand: String? = nil
         messagesDbPath: paths.defaultMessagesDbPath.path,
         osascriptCommand: "/usr/bin/osascript",
         codex: CodexConfig(
-            command: codexCommand ?? "/Applications/Codex.app/Contents/Resources/codex",
+            command: codexCommand ?? resolvedBundledCodexCommand(),
             cwd: paths.defaultCodexCwd.path,
             model: "gpt-5.4",
             reasoningEffort: "xhigh",
@@ -560,12 +572,24 @@ private func mergeThread(incoming: BridgeThread, existing: BridgeThread) -> Brid
         : (existing, incoming)
     var merged = newer
     merged.codexThreadId = newer.codexThreadId ?? older.codexThreadId
+    merged.timeSliceId = newer.timeSliceId ?? older.timeSliceId
     merged.cwd = newer.cwd ?? older.cwd
     merged.summary = newer.summary ?? older.summary
     merged.createdAt = min(newer.createdAt, older.createdAt)
     // nil-backfill means unpin code must set `false`, never nil, or a merge
     // against an older pinned copy resurrects the pin.
     merged.pinned = newer.pinned ?? older.pinned
+    // Fixed slices own a civil-time end boundary. Concurrent writers may
+    // carry a legacy/sliding expiry, but no save is allowed to extend the
+    // slice after its deterministic end.
+    if merged.timeSliceId != nil {
+        switch (newer.expiresAt, older.expiresAt) {
+        case let (lhs?, rhs?): merged.expiresAt = min(lhs, rhs)
+        case let (lhs?, nil): merged.expiresAt = lhs
+        case let (nil, rhs?): merged.expiresAt = rhs
+        case (nil, nil): merged.expiresAt = nil
+        }
+    }
     // Tombstones win: a close newer than the other side's activity sticks.
     if let closedAt = newer.closedAt ?? older.closedAt {
         let liveSide = newer.closedAt == nil ? newer : older

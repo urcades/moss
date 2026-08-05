@@ -1,5 +1,50 @@
 # Changelog
 
+## v0.10.1
+
+- Added a durable `Notes to Self` inbox. Messages beginning with
+  `Note to self:` or `Notes to self:` (case-insensitive) route to one lazy,
+  pinned, non-expiring Codex thread instead of a Day/Night slice. Successful
+  capture replies exactly `Noted.`; the original text and attachments remain
+  in the thread for intentional later synthesis.
+- Tapbacks are now first-class inbound conversation events. The bridge reads
+  custom reaction glyphs (`associated_message_emoji`, including type 2006),
+  routes ordinary adds and all removals to the exact indexed task they target,
+  and asks Codex to respond only when useful. Existing 👍/👎 answers on pending
+  questions, 👎 cancel/rethink behavior, and ❓ status behavior remain intact.
+- Ordinary Apple Messages conversation now lives in lazy, fixed
+  `America/New_York` tasks: Day is 6:00 AM–6:00 PM and Night is
+  6:00 PM–6:00 AM, titled in stable English as `MMMM d (Day)` or
+  `MMMM d (Night)` using the date on which each slice begins. Empty slices
+  create no task.
+- Added `mossctl configure --codex-cwd PATH`; it accepts only an absolute path
+  to an existing directory and can be combined with `--preserve-safety`. This
+  deployment uses `/Users/moss/Developer/Moss` so Codex groups conversation
+  tasks under the Moss project, while the application default remains portable.
+  The bridge persists the thread id returned by `thread/start`; it does not use
+  `thread/list` or task titles as identity.
+- Routing uses each message's persisted receipt time. Delayed historical input
+  returns to its historical slice, and work may overlap a 6:00 boundary: the
+  old task can finish while post-boundary input starts the new task. If a
+  receipt timestamp is missing or invalid, the bridge uses processing time and
+  emits a helper-log warning instead of dropping the prompt. Slice assignment
+  happens before batching, so messages on opposite sides of a boundary cannot
+  share a prompt batch.
+- Slice titles are enforced with `thread/name/set` on create and resume, with a
+  second attempt after the first completed turn. Naming errors are non-fatal and
+  retried on the next invocation; deterministic slice ids, never titles, remain
+  the routing identity. Fixed slice expiry is not extended by successful turns,
+  and legacy `codex.threadTtlMs` remains decodable without controlling slices.
+- Automation execution sessions keep their heartbeat targets and lifecycle.
+  Human replies to automation deliveries now enter the appropriate Day/Night
+  task with quoted delivery context instead of resuming the automation session.
+- Upgraded startup closes only open, non-pinned conversation records whose saved
+  cwd differs from the configured cwd. Existing history, pinned automations,
+  automation execution sessions, and Codex-owned storage are not rewritten.
+- Bare `/new` and `/reset` no longer create or close Codex tasks or override
+  routing. They return guidance to request separate work naturally; the fixed
+  receipt-time slice remains the ordinary conversation destination.
+
 ## v0.9.2
 
 - Swipe-replies now carry their focus signal into the prompt: intake

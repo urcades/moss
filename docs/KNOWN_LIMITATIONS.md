@@ -1,18 +1,14 @@
 # Known Limitations
 
-- A chat can now run several named Codex threads concurrently, but every
-  thread's working directory defaults to the global `codex.cwd` config value;
-  there is no user-facing per-thread cwd override yet.
-- Sticky continuity is the only routing for unanchored texts: they continue
-  the sender's most-recently-active live thread — one line of conversation,
-  the pre-aggregator feel — and only open a new thread when nothing is live.
-  The primary thread's idle lifetime is 12 hours (`codex.threadTtlMs`); after
-  that long a quiet gap, or after `/reset` (or bare `/new`), the next message
-  starts fresh. There is no bridge-side forking UX: structurally the registry
-  holds one primary thread plus pinned automation threads (an inline reply to
-  an older thread's message still anchors to that thread while it lives).
-  Pinned automation threads are never sticky targets — replying to a digest
-  is the only way ordinary chat reaches an automation's own session.
+- Ordinary conversation tasks all use the configured global `codex.cwd`; there
+  is no per-task cwd override. The deployed Moss bridge uses
+  `/Users/moss/Developer/Moss`, configured with `mossctl configure --codex-cwd`.
+- Ordinary text is routed strictly by receipt time into fixed New York Day
+  (6:00 AM–6:00 PM) or Night (6:00 PM–6:00 AM) tasks. `/new` and `/reset` only
+  explain this model; they cannot create an extra task inside a slice. Swipe
+  replies retain quoted context but do not override the receipt-time task.
+  Tapbacks, callbacks, cancellation, retries, and inspection commands remain
+  anchor-aware.
 - Prose orchestration is the intended multitasking path (Phase 5, see
   `docs/ARCHITECTURE_DURABILITY.md`): the session itself runs separate work
   via `codex exec` and schedules future/recurring work by writing
@@ -30,8 +26,8 @@
   `/threads` command, the `codex.maxThreads` thread cap, and the
   `codex.maxConcurrentThreads` knob (concurrency is a fixed internal bound
   of 3). Old `config.json` files carrying the retired keys still load; the
-  keys are ignored. The correction path when sticky continuity picks wrong
-  is bare `/new`/`/reset` (start fresh) or prose.
+  keys are ignored. v0.10.0 replaced sticky continuity and the bare reset
+  correction path with deterministic Day/Night routing.
 - Thread summaries feeding the bridge-context digest are maintained
   bridge-side without extra model calls: seeded from the creating batch's
   preview and refreshed with the latest completed batch's preview, so they
@@ -43,23 +39,23 @@
 - Automation forwarding delivers the newest completed run per automation
   per poll — there is no backfill of older missed runs. After bridge
   downtime you get the latest digest, not one message per missed day.
-- Each automation route pins one registry thread (it never expires). Replying to a digest continues the
-  automation's own heartbeat Codex session when the automation declares a
-  `target_thread_id`; legacy cron automations get a thread with no bound
-  session until a reply creates one.
+- Each automation route pins one registry thread (it never expires). Human
+  replies to deliveries route to the receipt-time conversation task with the
+  delivered text as quoted context; they never resume or rename the heartbeat
+  task declared by `target_thread_id`.
 - The staleness alarm warns once per episode (re-armed by the next
   successful delivery). If the warning text itself fails to send, that
   episode's warning is lost — the stale state stays visible in `/status`
   and `/codex automations` either way. The threshold is
   `automationStaleAfterMs` (36h default) in the bridge `config.json`.
-- Tapbacks act with a v1 vocabulary, and only on bridge-sent messages still
-  in the sent-message index: 👍/👎 on a pending Codex question answers it
-  yes/no, 👎 on a reply/progress message cancels that thread's running job
-  (or queues a rethink follow-up when the thread is idle and live), and ❓ on
-  any bridge message returns that thread's plain-words status. Everything
-  else — ❤️/😂/‼️, tapback removals (3000-band), tapbacks on messages of
-  closed threads, and tapbacks on non-bridge or aged-out messages — is an
-  info-logged no-op.
+- Tapbacks work only on bridge-sent messages still in the sent-message index.
+  Ordinary built-in/custom reaction additions and removals become first-class
+  input for the exact indexed Codex task; Codex is told to respond only when a
+  reply is useful. Control gestures remain specialized: 👍/👎 on a pending
+  Codex question answers yes/no, 👎 on a reply/progress message cancels that
+  thread's running job (or queues a rethink when idle), and ❓ returns plain
+  status. Tapbacks on closed, non-bridge, or aged-out messages are info-logged
+  no-ops because their task target cannot be safely resolved.
 - Steering a running thread never injects into the live Codex turn
   (Phase 2 descope: the bridge has no mid-turn steering RPC). An anchored
   text at a running thread queues as that thread's next turn and is

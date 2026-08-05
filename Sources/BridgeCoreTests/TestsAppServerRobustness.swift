@@ -19,6 +19,10 @@ func runAppServerRobustnessTests() async throws {
     try testDefaultAppServerParamsRemainByteIdentical()
     try testInitializeParamsUseBridgeVersion()
     try testAppServerRequestTimeoutMsRespectsConfig()
+    try testPromptRequestThreadNamePolicyDefaultsToLegacyBehavior()
+    try await testAppServerEnforcedThreadNameAppliesBeforeAndAfterFirstTurn()
+    try await testAppServerEnforcedThreadNameAppliesOnResume()
+    try await testAppServerThreadNameErrorsAreNonFatalAndDiagnosed()
 }
 
 // MARK: - Item 1: SIGKILL fallback
@@ -350,17 +354,28 @@ func testDefaultAppServerParamsRemainByteIdentical() throws {
         "default config produces the legacy thread/resume payload"
     )
 
-    let expectedTurn: [String: Any] = [
+    var expectedTurn: [String: Any] = [
         "threadId": "thread-9",
         "input": [["type": "text", "text": "hello", "text_elements": [] as [Any]] as [String: Any]],
         "cwd": config.codex.cwd,
         "approvalPolicy": "never",
         "sandboxPolicy": ["type": "dangerFullAccess"]
     ]
+    if let model = config.codex.model, !model.isEmpty { expectedTurn["model"] = model }
+    if let effort = config.codex.reasoningEffort, !effort.isEmpty { expectedTurn["effort"] = effort }
     try expect(
         NSDictionary(dictionary: appServerTurnStartParams(config: config, request: PromptRequest(promptText: "hello", attachments: []), threadId: "thread-9")).isEqual(to: expectedTurn),
-        "default config produces the legacy turn/start payload"
+        "default config produces the legacy turn/start payload plus configured model/effort overrides"
     )
+
+    var tiered = config
+    tiered.codex.model = "gpt-5.6-sol"
+    tiered.codex.reasoningEffort = "low"
+    tiered.codex.serviceTier = "fast"
+    let tieredParams = appServerTurnStartParams(config: tiered, request: PromptRequest(promptText: "hello", attachments: []), threadId: "thread-9")
+    try expect(tieredParams["model"] as? String == "gpt-5.6-sol", "configured model is sent on turn/start")
+    try expect(tieredParams["effort"] as? String == "low", "configured reasoning effort is sent on turn/start")
+    try expect(tieredParams["serviceTier"] as? String == "fast", "configured service tier is sent on turn/start")
 }
 
 func testInitializeParamsUseBridgeVersion() throws {
@@ -383,6 +398,123 @@ func testAppServerRequestTimeoutMsRespectsConfig() throws {
     var shortTurn = defaultConfig
     shortTurn.timeoutMs = 1_000
     try expect(appServerRequestTimeoutMs(config: shortTurn) == 1_000, "without explicit rpcTimeoutMs the deadline follows timeoutMs")
+}
+
+// MARK: - Enforced thread naming
+
+func testPromptRequestThreadNamePolicyDefaultsToLegacyBehavior() throws {
+    let request = PromptRequest(promptText: "hello", attachments: [], threadName: "July 12 (Day)")
+    try expect(request.threadNamePolicy == .newThreadOnly, "PromptRequest defaults to legacy new-thread-only naming")
+}
+
+func testAppServerEnforcedThreadNameAppliesBeforeAndAfterFirstTurn() async throws {
+    let fake = ThreadNamingAppServerConnection(lines: [
+        #"{"id":1,"result":{"ok":true}}"#,
+        #"{"id":2,"result":{"thread":{"id":"thread-day"}}}"#,
+        #"{"id":3,"result":{"ok":true}}"#,
+        #"{"id":4,"result":{"turn":{"id":"turn-day"}}}"#,
+        #"{"method":"item/completed","params":{"threadId":"thread-day","turnId":"turn-day","item":{"type":"agentMessage","id":"item-1","phase":"final_answer","text":"created"}}}"#,
+        #"{"method":"turn/completed","params":{"threadId":"thread-day","turn":{"id":"turn-day","status":"completed","error":null}}}"#,
+        #"{"id":5,"result":{"ok":true}}"#
+    ])
+    let (paths, defaultConfig) = appServerRobustnessFixture()
+    var config = defaultConfig
+    config.timeoutMs = 1_000
+    let backend = CodexAppServerBackend(config: config, paths: paths) { fake }
+    let request = PromptRequest(
+        promptText: "hello",
+        attachments: [],
+        threadName: "July 12 (Day)",
+        threadNamePolicy: .enforce
+    )
+
+    let response = try await backend.invoke(request, sessionId: nil, onEvent: nil)
+
+    try expect(response.text == "created", "enforced naming preserves the completed turn response")
+    try expect(
+        fake.methods() == ["initialize", "initialized", "thread/start", "thread/name/set", "turn/start", "thread/name/set"],
+        "a new enforced thread is named before its turn and again after its first completed turn"
+    )
+    let nameRequests = fake.messages().filter { $0["method"] as? String == "thread/name/set" }
+    try expect(nameRequests.count == 2, "new enforced thread sends two name requests")
+    for nameRequest in nameRequests {
+        let params = nameRequest["params"] as? [String: Any]
+        try expect(params?["threadId"] as? String == "thread-day", "enforced name targets the known new thread id")
+        try expect(params?["name"] as? String == "July 12 (Day)", "enforced name keeps the requested slice label")
+    }
+    try expect(!fake.methods().contains("thread/list"), "enforced naming never discovers identity through thread/list")
+}
+
+func testAppServerEnforcedThreadNameAppliesOnResume() async throws {
+    let fake = ThreadNamingAppServerConnection(lines: [
+        #"{"id":1,"result":{"ok":true}}"#,
+        #"{"id":2,"result":{"thread":{"id":"thread-night"}}}"#,
+        #"{"id":3,"result":{"ok":true}}"#,
+        #"{"id":4,"result":{"turn":{"id":"turn-night"}}}"#,
+        #"{"method":"item/completed","params":{"threadId":"thread-night","turnId":"turn-night","item":{"type":"agentMessage","id":"item-1","phase":"final_answer","text":"resumed"}}}"#,
+        #"{"method":"turn/completed","params":{"threadId":"thread-night","turn":{"id":"turn-night","status":"completed","error":null}}}"#
+    ])
+    let (paths, defaultConfig) = appServerRobustnessFixture()
+    var config = defaultConfig
+    config.timeoutMs = 1_000
+    let backend = CodexAppServerBackend(config: config, paths: paths) { fake }
+    let request = PromptRequest(
+        promptText: "hello again",
+        attachments: [],
+        threadName: "July 12 (Night)",
+        threadNamePolicy: .enforce
+    )
+
+    let response = try await backend.invoke(request, sessionId: "thread-night", onEvent: nil)
+
+    try expect(response.text == "resumed", "enforced resume preserves the completed turn response")
+    try expect(
+        fake.methods() == ["initialize", "initialized", "thread/resume", "thread/name/set", "turn/start"],
+        "an enforced resumed thread is renamed before every later turn"
+    )
+    let nameRequest = fake.messages().first { $0["method"] as? String == "thread/name/set" }
+    let params = nameRequest?["params"] as? [String: Any]
+    try expect(params?["threadId"] as? String == "thread-night", "resume naming uses the known resumed thread id")
+    try expect(params?["name"] as? String == "July 12 (Night)", "resume naming keeps the requested slice label")
+    try expect(!fake.methods().contains("thread/list"), "resume naming never discovers identity through thread/list")
+}
+
+func testAppServerThreadNameErrorsAreNonFatalAndDiagnosed() async throws {
+    let fake = ThreadNamingAppServerConnection(lines: [
+        #"{"id":1,"result":{"ok":true}}"#,
+        #"{"id":2,"result":{"thread":{"id":"thread-retry"}}}"#,
+        #"{"id":3,"error":{"code":-32000,"message":"pre-turn name rejected"}}"#,
+        #"{"id":4,"result":{"turn":{"id":"turn-retry"}}}"#,
+        #"{"method":"item/completed","params":{"threadId":"thread-retry","turnId":"turn-retry","item":{"type":"agentMessage","id":"item-1","phase":"final_answer","text":"turn still succeeded"}}}"#,
+        #"{"method":"turn/completed","params":{"threadId":"thread-retry","turn":{"id":"turn-retry","status":"completed","error":null}}}"#,
+        #"{"id":5,"error":{"code":-32000,"message":"post-turn name rejected"}}"#
+    ], diagnostics: "app-server stderr")
+    let (paths, defaultConfig) = appServerRobustnessFixture()
+    var config = defaultConfig
+    config.timeoutMs = 1_000
+    let backend = CodexAppServerBackend(config: config, paths: paths) { fake }
+    let request = PromptRequest(
+        promptText: "hello",
+        attachments: [],
+        threadName: "July 13 (Day)",
+        threadNamePolicy: .enforce
+    )
+
+    let response = try await backend.invoke(request, sessionId: nil, onEvent: nil)
+
+    try expect(response.text == "turn still succeeded", "thread naming errors do not fail the Codex turn")
+    try expect(response.stderr.contains("app-server stderr"), "thread naming diagnostics preserve process stderr")
+    try expect(response.stderr.contains("before turn"), "pre-turn naming failure is visible in diagnostics")
+    try expect(response.stderr.contains("pre-turn name rejected"), "pre-turn RPC error detail is visible in diagnostics")
+    try expect(response.stderr.contains("after first turn"), "post-turn naming failure is visible in diagnostics")
+    try expect(response.stderr.contains("post-turn name rejected"), "post-turn RPC error detail is visible in diagnostics")
+    try expect(fake.methods().filter { $0 == "thread/name/set" }.count == 2, "a failed pre-turn name does not suppress the post-turn retry")
+    let helperLog = try String(
+        contentsOf: paths.logsDir.appendingPathComponent("swift-helper.log"),
+        encoding: .utf8
+    )
+    try expect(helperLog.contains("thread/name/set failed before turn"), "pre-turn naming failure is written to the helper log")
+    try expect(helperLog.contains("thread/name/set failed after first turn"), "post-turn naming failure is written to the helper log")
 }
 
 // MARK: - Fixtures
@@ -453,6 +585,52 @@ final class CloseCountingAppServerConnection: CodexAppServerConnection, @uncheck
         lock.lock()
         defer { lock.unlock() }
         return closes
+    }
+}
+
+final class ThreadNamingAppServerConnection: CodexAppServerConnection, @unchecked Sendable {
+    private let lock = NSLock()
+    private var lines: [String]
+    private var sentMethods: [String] = []
+    private var sentMessages: [[String: Any]] = []
+    private let diagnosticsText: String
+
+    init(lines: [String], diagnostics: String = "") {
+        self.lines = lines
+        self.diagnosticsText = diagnostics
+    }
+
+    var diagnostics: String { diagnosticsText }
+    var processIdentifier: Int32? { nil }
+
+    func start() throws {}
+
+    func send(_ message: [String: Any]) throws {
+        lock.lock()
+        sentMethods.append(message["method"] as? String ?? "")
+        sentMessages.append(message)
+        lock.unlock()
+    }
+
+    func readLine(deadline: Date) throws -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !lines.isEmpty else { return nil }
+        return lines.removeFirst()
+    }
+
+    func close() {}
+
+    func methods() -> [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return sentMethods
+    }
+
+    func messages() -> [[String: Any]] {
+        lock.lock()
+        defer { lock.unlock() }
+        return sentMessages
     }
 }
 

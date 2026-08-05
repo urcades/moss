@@ -256,18 +256,18 @@ Success means tapbacks anchored to bridge-sent messages act with the v1 vocabula
 
 The Phase 3 dispatcher (`ThreadDispatch.swift`, `codex.dispatchModel`, the
 `/new <text>` escape hatch) shipped inert, was never enabled live, and was
-deleted in the Phase 6 subtraction. Sticky continuity plus prose
-orchestration is the routing model: unanchored texts continue the primary
-thread within its idle TTL, and anything smarter is agent-led. See
+deleted in the Phase 6 subtraction. That release used sticky continuity plus
+prose orchestration; v0.10.0 supersedes it with deterministic receipt-time
+Day/Night tasks. See
 `docs/superpowers/plans/2026-07-04-phase3-dispatcher.md` for the historical
 design.
 
 ## Goal 10: Automations As A Proactive Channel (Phase 4)
 
-Success means automation runs arrive as first-class thread messages — each route owns a pinned registry thread, delivery sends are tagged and indexed so replying to a digest continues the automation's own Codex thread — and a silent automation becomes a loud staleness warning instead of a month-long invisible outage.
+Success means automation runs arrive as first-class thread messages — each route owns a pinned registry thread and delivery sends are tagged and indexed, while human replies carry quoted delivery context into the current Day/Night conversation task — and a silent automation becomes a loud staleness warning instead of a month-long invisible outage.
 
 - Deterministic gates:
-  - `swift run BridgeCoreTests` includes the automation channel suite (first delivery creates the pinned thread once with a stable persisted `route.threadKey` that never re-slugs; a persisted key is honored and revives a closed thread; delivery sends indexed kind `.automation` through the recording path; reply-anchor resolution lands on the automation thread and the follow-up turn resumes the heartbeat `codexThreadId`; non-heartbeat routes get `codexThreadId` nil; threadKey merge round-trip; the staleness warning fires once and only once with the exact ⚠️ text shape; delivery clears `staleWarnedAt` through the save merge and re-arms the alarm; never-delivered routes measure staleness from `createdAt`; the tick sends the warning once through the recording path; `/status` appends `Automations: N routes (M stale)` and `/codex automations` marks stale routes with ⚠️ and a plain-words age; `automationStaleAfterMs` validation with the 36h effective default).
+  - `swift run BridgeCoreTests` includes the automation channel suite (first delivery creates the pinned thread once with a stable persisted `route.threadKey` that never re-slugs; a persisted key is honored and revives a closed thread; delivery sends indexed kind `.automation` through the recording path; a human reply routes to its Day/Night conversation task with quoted context while the heartbeat `codexThreadId` stays unchanged; non-heartbeat routes get `codexThreadId` nil; threadKey merge round-trip; the staleness warning fires once and only once with the exact ⚠️ text shape; delivery clears `staleWarnedAt` through the save merge and re-arms the alarm; never-delivered routes measure staleness from `createdAt`; the tick sends the warning once through the recording path; `/status` appends `Automations: N routes (M stale)` and `/codex automations` marks stale routes with ⚠️ and a plain-words age; `automationStaleAfterMs` validation with the 36h effective default).
   - At-most-once delivery semantics (persist-watermark-before-send, rollback-for-retry on sink failure, turn-scoped heartbeat watermarks, read-budget mtime bias) remain covered by the automation delivery suite and are unchanged by thread anchoring — the thread upsert rides the same mutation as the watermark advance.
 - Live gates:
   - The next real digest run arrives tagged 【morning-news-and-weather-digest】 and anchored to the pinned automation thread.

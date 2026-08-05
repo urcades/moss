@@ -96,6 +96,68 @@ public func parseCommandArgs(_ args: [String], spec: CommandSpec) throws -> Pars
     return parsed
 }
 
+public struct ConfigureCommandResult: Sendable {
+    public let config: BridgeConfig
+    public let safetyProfile: SafetyProfile
+
+    public init(config: BridgeConfig, safetyProfile: SafetyProfile) {
+        self.config = config
+        self.safetyProfile = safetyProfile
+    }
+}
+
+public func configureSafetyProfile(_ parsed: ParsedArgs) throws -> SafetyProfile {
+    if parsed.has("--preserve-safety") {
+        return .preserve
+    }
+    if let value = parsed.value("--safety") {
+        guard let profile = SafetyProfile(rawValue: value) else {
+            throw StoreError.validation("Unknown safety profile: \(value)")
+        }
+        return profile
+    }
+    if parsed.value("--codex-cwd") != nil {
+        return .preserve
+    }
+    return .standard
+}
+
+public func validatedCodexCwd(_ path: String, fileManager: FileManager = .default) throws -> String {
+    guard NSString(string: path).isAbsolutePath else {
+        throw StoreError.validation("Codex cwd must be an absolute path: \(path)")
+    }
+
+    var isDirectory = ObjCBool(false)
+    guard fileManager.fileExists(atPath: path, isDirectory: &isDirectory) else {
+        throw StoreError.validation("Codex cwd does not exist: \(path)")
+    }
+    guard isDirectory.boolValue else {
+        throw StoreError.validation("Codex cwd is not a directory: \(path)")
+    }
+    return path
+}
+
+@discardableResult
+public func applyConfigureCommand(
+    _ parsed: ParsedArgs,
+    paths: RuntimePaths,
+    stores: RuntimeStores
+) throws -> ConfigureCommandResult {
+    let profile = try configureSafetyProfile(parsed)
+    let codexCwd = try parsed.value("--codex-cwd").map { try validatedCodexCwd($0) }
+
+    try ensureRuntimeDirectories(paths)
+    var config = (try? stores.config.load()) ?? defaultBridgeConfig(paths: paths)
+    migrateTrustedSenders(&config)
+    applySafetyProfile(profile, to: &config)
+    if let codexCwd {
+        config.codex.cwd = codexCwd
+    }
+    try validateConfig(config)
+    try stores.config.save(config)
+    return ConfigureCommandResult(config: config, safetyProfile: profile)
+}
+
 /// Argument specs for every codexmsgctl-swift (mossctl) subcommand.
 public enum CodexMsgCtlSpec {
     public static let install = CommandSpec(
@@ -122,7 +184,8 @@ public enum CodexMsgCtlSpec {
             CommandOption("--help"),
             CommandOption("-h"),
             CommandOption("--preserve-safety"),
-            CommandOption("--safety", takesValue: true)
+            CommandOption("--safety", takesValue: true),
+            CommandOption("--codex-cwd", takesValue: true)
         ]
     )
     public static let doctor = CommandSpec(

@@ -107,26 +107,75 @@ protocol methods, and are excluded from the check.
   `thread/name/set`-beyond-current-use, `thread/goal/*`, etc. — they exist
   in the protocol, but every consumed method is drift surface; adopt only
   when a concrete UX need arrives, gated by the surface check.
+- No `thread/list` discovery or title-based task identity. The bridge starts a
+  slice task once, persists the returned thread id against its deterministic
+  local slice identity, and resumes that id directly. `thread/name/set`
+  remains cosmetic and soft-failing.
 - No dependence on `codex_app.*` agent tools, ever.
 - No persistent app-server event subscription for automation results — the
   file scan is the more durable seam and already hardened.
-- No new routing machinery — sticky continuity + anchors + prose
-  orchestration is the model. (Phase 6 went further: the escape hatches
-  themselves were deleted — see "Subtraction (Phase 6)" below.)
+- No model-selected conversation routing. Deterministic receipt-time slices,
+  reply context, and prose orchestration are the model. (Phase 6 removed the
+  older escape hatches; v0.10.0 replaced the sliding primary with fixed slices.)
+
+## Fixed Moss conversation slices (v0.10.0)
+
+The ordinary Messages conversation uses a deliberately small identity model:
+the deterministic `America/New_York` receipt-time slice stored in bridge state.
+Day runs from 6:00 AM inclusive to 6:00 PM exclusive; Night runs from 6:00 PM
+inclusive to 6:00 AM exclusive and is labeled by the date on which the evening
+begins. New tasks are created lazily and titled exactly `MMMM d (Day)` or
+`MMMM d (Night)` using a stable English locale. The deterministic local identity
+is independent of that title, for example `slice-2026-07-12-night`; the civil
+slice end is a fixed expiry that successful turns do not extend.
+
+`receivedAt` is authoritative, so delayed historical messages route to their
+historical task instead of whichever task happens to be newest when the helper
+processes them. A missing or invalid receipt timestamp falls back to processing
+time with a helper-log warning; malformed metadata never drops a prompt.
+Resolution happens before batching, which prevents boundary-crossing messages
+from sharing a prompt batch.
+
+The cwd is a portable runtime setting rather than a hardcoded application
+default. `mossctl configure --codex-cwd PATH` validates that `PATH` is absolute
+and names an existing directory; it can be combined with `--preserve-safety` so
+a cwd-only update cannot reset safety settings. This deployment sets it to
+`/Users/moss/Developer/Moss`. Cwd is the durable Codex project-grouping surface,
+while the persisted app-server thread id is the only resume identity.
+
+At 6:00 AM or 6:00 PM, an in-flight turn may finish in the prior task while a
+new message starts the next task. That overlap is expected and bounded by the
+existing job queue. `/new` and `/reset` never create tasks or override slice
+routing. They return guidance to request separate work naturally, so commands
+cannot violate the one-task-per-slice model.
+
+Automation execution sessions remain separate and retain their heartbeat target
+thread ids and delivery watermarks. A person's reply to an automation delivery
+is ordinary conversation input: it routes by receipt time into the Day/Night
+task and carries the quoted delivery as context without resuming or renaming the
+automation execution session.
+
+Control traffic remains anchor-aware: tapbacks, callbacks, cancellation, and
+inspection commands still act on their referenced task. Upgrade cutover closes
+only open, non-pinned conversation records whose saved cwd differs from current
+configuration. It does not rewrite existing Codex history, pinned automations,
+automation execution sessions, SQLite, rollout files, or global app state.
 
 ## Subtraction (Phase 6)
 
 Subtraction is the durability principle in action: every deleted line is
-drift surface Codex can no longer break. With sticky continuity, prose
-orchestration, and the automation channel carrying the whole model, v0.9.0
-removed what the thin model no longer needs:
+drift surface Codex can no longer break. At v0.9.0, sticky continuity, prose
+orchestration, and the automation channel carried the model; that release
+removed what the thin model no longer needed:
 
 - **The model-based dispatcher** (`ThreadDispatch.swift`,
   `codex.dispatchModel`): shipped inert and opt-in, never enabled live.
-  Sticky continuity is the one layer-4 router.
+  Sticky continuity was the one layer-4 router until fixed slices replaced it
+  in v0.10.0.
 - **The `/new <text>` forking escape hatch**: there is no bridge-side
-  forking UX; bare `/new`//`/reset` (start fresh) covers correction. Bridge
-  threads are now structurally one primary plus pinned automation threads.
+  forking UX. v0.9.0 retained bare `/new`/`/reset` as a start-fresh correction;
+  v0.10.0 superseded that behavior with fixed slices, where neither command
+  creates a task or overrides its receipt-time destination.
 - **The `/threads` command**: the `Threads: N live (M running)` /status
   summary line remains.
 - **Thread-cap machinery** (`enforceThreadCap`, `codex.maxThreads`): with
@@ -144,8 +193,10 @@ removed what the thin model no longer needs:
   remain as gate evidence for surviving features (including all publishing
   smokes).
 
-Untouched by design: StreamPublisher and the whole blog/website-publishing
-path (core to this machine's existence), chat.db polling and trusted
-senders, sticky continuity + TTL + the thread registry, interactive-callback
-relay, tapback vocabulary v1, inline-reply anchoring, the automation channel
-end-to-end, the Codex surface drift alarm, and Doctor/repair/recovery.
+Untouched by the Phase 6 subtraction: StreamPublisher and the whole
+blog/website-publishing path (core to this machine's existence), chat.db polling
+and trusted senders, the thread registry, interactive-callback relay, tapback
+vocabulary v1, inline-reply context, the automation channel end-to-end, the
+Codex surface drift alarm, and Doctor/repair/recovery. v0.10.0 changes only the
+ordinary conversation's placement and routing policy from sliding continuity to
+fixed Day/Night tasks.

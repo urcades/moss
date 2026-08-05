@@ -337,32 +337,11 @@ extension BridgeService {
         }
     }
 
-    /// `/new` and `/reset` close a thread so the next prompt starts a fresh
-    /// Codex session: an anchored thread wins; otherwise the sole live thread
-    /// (preserving the legacy single-session muscle memory); several live
-    /// threads close nothing and ask the user to anchor the command.
+    /// Fixed receipt-time slices own ordinary conversation identity. Keep the
+    /// old commands recognizable, but never let them create or close tasks.
     private func resetThreadCommand(anchorKey: String?, verb: String) -> String {
-        let target: BridgeThread?
-        if let anchorKey, let anchored = state.thread(forKey: anchorKey), anchored.closedAt == nil {
-            target = anchored
-        } else {
-            let live = state.liveThreads(now: now())
-            if live.count > 1 {
-                let names = live.map { "【\($0.displayName)】" }.joined(separator: ", ")
-                return "Multiple threads are live: \(names). Reply to one of that thread's messages with \(verb) to pick it."
-            }
-            target = live.first
-        }
-        guard let target else {
-            return "There is no Codex session to reset. Your next message starts a fresh one."
-        }
-        if target.activeJob != nil {
-            return "A job is currently running in 【\(target.displayName)】. Send /cancel first if you want to stop it and start fresh."
-        }
-        try? mutateStateAndSave { state in
-            state.closeThread(key: target.key, now: now())
-        }
-        return "Closed 【\(target.displayName)】. Started a fresh Codex session for the next message."
+        _ = anchorKey
+        return "\(verb) no longer creates or closes a Codex task. Messages are grouped automatically into fixed Day/Night tasks by receipt time; just describe the separate work naturally."
     }
 
     public func runLocalCommand(_ command: String, anchorKey: String? = nil) -> String {
@@ -401,7 +380,7 @@ extension BridgeService {
             /codex smoke outbound-image-check - send an image, then verify "that image" reaches app-server
             /codex smoke chrome|browser|computer-use - verify delegated capability success or blocker text
             /cancel - stop the active Codex job
-            /reset or /new - start a fresh Codex session
+            /reset or /new - explain fixed Day/Night task routing
             /permissions status - show permission broker status
             /permissions events - show recent broker events
             /permissions auto on|off - enable or disable broker auto-clicking

@@ -16,6 +16,9 @@ public struct BridgeThread: Codable, Equatable, Sendable {
     public var service: String
     public var cwd: String?
     public var codexThreadId: String?
+    /// Stable receipt-time routing identity for fixed Day/Night conversation
+    /// tasks. Nil keeps pre-v0.10.0 and pinned automation records decodable.
+    public var timeSliceId: String?
     public var status: String
     public var summary: String?
     public var createdAt: String
@@ -32,6 +35,7 @@ public struct BridgeThread: Codable, Equatable, Sendable {
         service: String,
         cwd: String? = nil,
         codexThreadId: String? = nil,
+        timeSliceId: String? = nil,
         status: String = ThreadStatus.idle.rawValue,
         summary: String? = nil,
         createdAt: String,
@@ -47,6 +51,7 @@ public struct BridgeThread: Codable, Equatable, Sendable {
         self.service = service
         self.cwd = cwd
         self.codexThreadId = codexThreadId
+        self.timeSliceId = timeSliceId
         self.status = status
         self.summary = summary
         self.createdAt = createdAt
@@ -136,7 +141,8 @@ public func threadKeySlug(from preview: String, existingKeys: some Collection<St
     return "\(slug)-\(counter)"
 }
 
-/// Apple tapback add-codes (removals are 3000-band and ignored).
+/// Apple's six built-in tapback add-codes. Type 2006 carries a custom emoji
+/// in `associated_message_emoji`; removal events mirror these as 3000-3006.
 public enum TapbackKind: Int, Sendable {
     case loved = 2000
     case liked = 2001
@@ -144,6 +150,47 @@ public enum TapbackKind: Int, Sendable {
     case laughed = 2003
     case emphasized = 2004
     case questioned = 2005
+}
+
+public enum TapbackAction: String, Sendable {
+    case added
+    case removed
+}
+
+public struct TapbackEvent: Equatable, Sendable {
+    public var action: TapbackAction
+    public var kind: TapbackKind?
+    public var reaction: String
+
+    public init?(associatedMessageType: Int?, emoji: String?) {
+        guard let type = associatedMessageType else { return nil }
+        let addCode: Int
+        switch type {
+        case 2000...2006:
+            action = .added
+            addCode = type
+        case 3000...3006:
+            action = .removed
+            addCode = type - 1000
+        default:
+            return nil
+        }
+        kind = TapbackKind(rawValue: addCode)
+        switch addCode {
+        case 2000: reaction = "❤️"
+        case 2001: reaction = "👍"
+        case 2002: reaction = "👎"
+        case 2003: reaction = "😂"
+        case 2004: reaction = "‼️"
+        case 2005: reaction = "❓"
+        case 2006: reaction = emoji?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty ?? "a custom emoji"
+        default: return nil
+        }
+    }
+}
+
+private extension String {
+    var nilIfEmpty: String? { isEmpty ? nil : self }
 }
 
 /// Messages stores tapback targets as "p:<part>/<guid>"; strip the part prefix.

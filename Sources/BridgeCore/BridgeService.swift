@@ -2,6 +2,9 @@ import Foundation
 
 public typealias BridgeDefaultCodexFactory = (_ config: BridgeConfig, _ interactiveCallbackResponder: CodexInteractiveCallbackResponder?) -> any CodexBackend
 
+private let notesToSelfThreadKey = "notes-to-self"
+private let notesToSelfDisplayName = "Notes to Self"
+
 public final class BridgeService: @unchecked Sendable {
     let paths: RuntimePaths
     let stores: RuntimeStores
@@ -81,6 +84,17 @@ public final class BridgeService: @unchecked Sendable {
         try mutateStateAndSave { state in
             let recipient = config.effectiveTrustedSenders.first ?? config.allowedSender
             state.migrateLegacySessionToThreadRegistryIfNeeded(recipient: recipient, service: "iMessage", now: now())
+            // One-time cutover behavior is deliberately conservative: only
+            // open conversational records that explicitly snapshot a
+            // different cwd are closed. Historical tombstones, pinned
+            // automation routes, and legacy records with no saved cwd stay
+            // untouched.
+            for thread in state.threads ?? [] where thread.closedAt == nil
+                && thread.pinned != true
+                && thread.cwd != nil
+                && thread.cwd != config.codex.cwd {
+                state.closeThread(key: thread.key, now: now())
+            }
         }
         recoverActiveJobOnStartup()
         try validateConfig(config)
@@ -151,7 +165,7 @@ public final class BridgeService: @unchecked Sendable {
         try await expireAndRecover(config: config)
         let fetchedMessages = try await processInboundMessages(config: config)
         syncPendingBatch()
-        let ranQueuedJobs = try await drainQueue()
+        let ranQueuedJobs = try await drainQueue(config: config)
         await forwardAutomationCompletions(config: config)
         maybeStartCodexSurfaceCheck(config: config)
         try pruneExpiredStreamPublishLedger()
@@ -387,10 +401,10 @@ public final class BridgeService: @unchecked Sendable {
 
     private func processIncoming(config: BridgeConfig, message: MessageItem) async {
         if let associatedType = message.associatedMessageType {
-            if TapbackKind(rawValue: associatedType) != nil {
+            if TapbackEvent(associatedMessageType: associatedType, emoji: message.associatedMessageEmoji) != nil {
                 await handleTapback(message)
             } else {
-                logBridgeServiceInfo("Ignoring associated message \(message.guid) with type \(associatedType): tapback removals (3000-band) and unknown types are no-ops.")
+                logBridgeServiceInfo("Ignoring associated message \(message.guid) with type \(associatedType): not a recognized tapback event.")
             }
             return
         }
@@ -406,10 +420,28 @@ public final class BridgeService: @unchecked Sendable {
             jobQueue.enqueueLocalCommand(command, message)
             return
         }
-        let anchorKey = resolveAnchoredThreadKey(message)
-        let openedBatch = appendToPendingBatch(config: config, message: message, threadKey: anchorKey)
-        if openedBatch, let anchorKey, state.runningThreadKeys().contains(anchorKey) {
-            await sendSteeringQueuedAck(config: config, message: message, threadKey: anchorKey)
+        let receiptDate: Date
+        if let parsed = DateCodec.parse(message.receivedAt) {
+            receiptDate = parsed
+        } else {
+            receiptDate = now()
+            logBridgeServiceWarning("Message \(message.guid) has an invalid receivedAt timestamp; routing it using processing time \(DateCodec.iso(receiptDate)).")
+        }
+        let slice = bridgeTimeSlice(containing: receiptDate)
+        // A slice may use a suffixed registry key if an old non-slice record
+        // already occupied the deterministic id. `timeSliceId` remains the
+        // identity, while batching/concurrency must use the actual key.
+        let sliceThreadKey = (state.threads ?? []).first {
+            $0.timeSliceId == slice.id && $0.cwd == config.codex.cwd
+        }?.key ?? slice.id
+        let openedBatch = appendToPendingBatch(
+            config: config,
+            message: message,
+            threadKey: sliceThreadKey,
+            messageDate: receiptDate
+        )
+        if openedBatch, state.runningThreadKeys().contains(sliceThreadKey) {
+            await sendSteeringQueuedAck(config: config, message: message, threadKey: sliceThreadKey)
         }
     }
 
@@ -438,29 +470,32 @@ public final class BridgeService: @unchecked Sendable {
         return key
     }
 
-    /// Tapback vocabulary v1 (Phase 2): resolves the tapback's target through
-    /// the sent-message index and routes 👍/👎/❓ to their meanings; anything
-    /// unlisted (loved/laughed/emphasized, unresolvable targets, closed
-    /// threads) is an info-logged no-op. Public for tests (mirrors the
-    /// sendReplyRecording precedent).
+    /// Resolves a tapback's exact target through the sent-message index.
+    /// Existing callback/cancel/status gestures retain their bridge-control
+    /// meanings; every other add/remove event becomes conversational input
+    /// for the owning Codex task.
     public func handleTapback(_ message: MessageItem) async {
-        guard let rawType = message.associatedMessageType, let tapback = TapbackKind(rawValue: rawType) else {
-            logBridgeServiceInfo("Ignoring associated message \(message.guid) with type \(message.associatedMessageType?.description ?? "none"): not a tapback add.")
+        guard let event = TapbackEvent(associatedMessageType: message.associatedMessageType, emoji: message.associatedMessageEmoji) else {
+            logBridgeServiceInfo("Ignoring associated message \(message.guid) with type \(message.associatedMessageType?.description ?? "none"): not a tapback event.")
             return
         }
         guard let targetGuid = normalizedAssociatedMessageGuid(message.associatedMessageGuid) else {
-            logBridgeServiceInfo("Ignoring \(tapback) tapback \(message.guid): it carries no associated message guid.")
+            logBridgeServiceInfo("Ignoring \(event.reaction) tapback \(message.guid): it carries no associated message guid.")
             return
         }
         guard let ref = state.sentMessageIndex?.last(where: { $0.guid == targetGuid }) else {
-            logBridgeServiceInfo("Ignoring \(tapback) tapback \(message.guid): target \(targetGuid) is not an indexed bridge-sent message (aged out or not bridge-sent).")
+            logBridgeServiceInfo("Ignoring \(event.reaction) tapback \(message.guid): target \(targetGuid) is not an indexed bridge-sent message (aged out or not bridge-sent).")
             return
         }
         guard let thread = state.thread(forKey: ref.threadKey), thread.closedAt == nil else {
-            logBridgeServiceInfo("Ignoring \(tapback) tapback \(message.guid): thread \(ref.threadKey) is closed.")
+            logBridgeServiceInfo("Ignoring \(event.reaction) tapback \(message.guid): thread \(ref.threadKey) is closed.")
             return
         }
-        switch (tapback, ref.messageKind) {
+        if event.action == .removed {
+            await queueConversationalTapback(event, message: message, targetGuid: targetGuid, threadKey: thread.key)
+            return
+        }
+        switch (event.kind, ref.messageKind) {
         case (.liked, .some(.question)):
             await answerPendingCallback(fromTapback: message, thread: thread, anchorGuid: targetGuid, answer: "yes")
         case (.disliked, .some(.question)):
@@ -470,8 +505,22 @@ public final class BridgeService: @unchecked Sendable {
         case (.questioned, _):
             await sendThreadStatus(forTapback: message, threadKey: thread.key)
         default:
-            logBridgeServiceInfo("No tapback action for \(tapback) on a \(ref.kind) message \(targetGuid) (vocabulary v1); ignoring.")
+            await queueConversationalTapback(event, message: message, targetGuid: targetGuid, threadKey: thread.key)
         }
+    }
+
+    private func queueConversationalTapback(_ event: TapbackEvent, message: MessageItem, targetGuid: String, threadKey: String) async {
+        let config: BridgeConfig
+        do {
+            config = try stores.config.load()
+        } catch {
+            logBridgeServiceWarning("Dropping tapback \(message.guid): could not load config (\(error)).")
+            return
+        }
+        var synthetic = message
+        synthetic.text = "The user \(event.action.rawValue) the \(event.reaction) reaction to one of your messages (target message GUID: \(targetGuid)). Treat this reaction as a first-class conversational message. Infer its meaning from the conversation and respond only if a reply is useful."
+        synthetic.attachments = []
+        appendToPendingBatch(config: config, message: synthetic, threadKey: threadKey)
     }
 
     /// 👍/👎 on a still-pending question answers the callback with a
@@ -617,8 +666,8 @@ public final class BridgeService: @unchecked Sendable {
     /// destination (its item count is 1 after the mutation) — the once-per-
     /// batch-open signal the steering ack keys on.
     @discardableResult
-    private func appendToPendingBatch(config: BridgeConfig, message: MessageItem, threadKey: String?) -> Bool {
-        let messageDate = DateCodec.parse(message.receivedAt) ?? now()
+    private func appendToPendingBatch(config: BridgeConfig, message: MessageItem, threadKey: String?, messageDate: Date? = nil) -> Bool {
+        let messageDate = messageDate ?? DateCodec.parse(message.receivedAt) ?? now()
         let (finalized, openedBatch) = stateBox.mutate { state -> (PendingBatch?, Bool) in
             let finalized = state.appendPendingBatchMessage(message, threadKey: threadKey, batchWindowMs: config.batchWindowMs, messageDate: messageDate)
             let opened = state.pendingBatches?
@@ -649,11 +698,12 @@ public final class BridgeService: @unchecked Sendable {
     }
 
     @discardableResult
-    private func drainQueue() async throws -> Bool {
+    private func drainQueue(config: BridgeConfig) async throws -> Bool {
         var ranQueuedJob = false
         let cap = BridgeConstants.maxConcurrentThreads
         while true {
-            let running = state.runningThreadKeys()
+            let snapshot = state
+            let running = snapshot.runningThreadKeys()
             let job = jobQueue.dequeueNext { job in
                 switch job {
                 case .localCommand, .interactiveCallbackReply:
@@ -662,7 +712,8 @@ public final class BridgeService: @unchecked Sendable {
                     return !running.isEmpty
                 case .promptBatch(let batch):
                     if running.count >= cap { return true }
-                    if let key = batch.threadKey, running.contains(key) { return true }
+                    let key = canonicalDestinationThreadKey(for: batch, state: snapshot, config: config)
+                    if running.contains(key) { return true }
                     return false
                 }
             }
@@ -680,6 +731,29 @@ public final class BridgeService: @unchecked Sendable {
             }
         }
         return ranQueuedJob
+    }
+
+    /// Maps a pre-creation batch key to the actual registry key chosen for its
+    /// slice. This matters only when a legacy record already occupied the
+    /// deterministic id and the slice had to use a suffixed key: all batches
+    /// queued in the same poll must still share one concurrency destination.
+    private func canonicalDestinationThreadKey(for batch: PendingBatch, state: BridgeState, config: BridgeConfig) -> String {
+        if isNotesToSelfBatch(batch) {
+            return notesToSelfThreadKey
+        }
+        let receiptDate = batch.items.first.flatMap { DateCodec.parse($0.receivedAt) }
+            ?? DateCodec.parse(batch.startedAt)
+            ?? now()
+        let slice = bridgeTimeSlice(containing: receiptDate)
+        if let key = batch.threadKey,
+           let explicit = state.thread(forKey: key),
+           explicit.timeSliceId == nil,
+           key != slice.id {
+            return explicit.key
+        }
+        return (state.threads ?? []).first {
+            $0.timeSliceId == slice.id && $0.cwd == config.codex.cwd
+        }?.key ?? batch.threadKey ?? slice.id
     }
 
     /// Public for tests (mirrors the sendReplyRecording precedent): decides
@@ -956,7 +1030,7 @@ public final class BridgeService: @unchecked Sendable {
     }
 
     func startPromptBatch(_ batch: PendingBatch) async throws {
-        var batch = batch
+        let batch = batch
         let config = try stores.config.load()
         let replySink = makeReplySink(config)
         try await recoverPreviousImageReferenceIfNeeded(for: batch)
@@ -968,28 +1042,6 @@ public final class BridgeService: @unchecked Sendable {
                 text: "Please send the image you want me to modify, then tell me the edit you want."
             )
             return
-        }
-        // Routing for unrouted batches: the sticky-continuity default
-        // continues the sender's most recent live thread — continuity is the
-        // resting behavior; bare /new//reset starts fresh. Only when nothing
-        // is live does the batch open a new slug-named thread.
-        if batch.threadKey == nil {
-            if let key = stickyContinuityThreadKey(for: batch) {
-                batch.threadKey = key
-                if state.runningThreadKeys().contains(key) {
-                    // The target thread is mid-job: append the items to its
-                    // keyed pending batch (normal order/window semantics;
-                    // finalize + drainQueue gating runs it after the job)
-                    // and ack once — the Phase 2 queued-steering ack
-                    // processIncoming could not send for a batch that was
-                    // unanchored at that point.
-                    requeuePendingBatch(batch, config: config)
-                    if let origin = batch.items.first {
-                        await sendSteeringQueuedAck(config: config, message: origin, threadKey: key)
-                    }
-                    return
-                }
-            }
         }
         let jobStartedAt = now()
         let jobId = UUID().uuidString
@@ -1029,10 +1081,21 @@ public final class BridgeService: @unchecked Sendable {
             threadKey: threadKey
         )
         var request = try mutateStateAndSave { state -> PromptRequest in
-            let request = buildPromptRequest(from: batch, recentMediaRefs: state.recentMediaRefs ?? [])
+            var request = buildPromptRequest(from: batch, recentMediaRefs: state.recentMediaRefs ?? [])
             _ = state.updateThread(key: threadKey, now: jobStartedAt) { thread in
                 thread.activeJob = activeJob
                 thread.status = ThreadStatus.running.rawValue
+                if thread.timeSliceId != nil {
+                    request.threadName = thread.displayName
+                    request.threadNamePolicy = .enforce
+                }
+            }
+            if threadKey == notesToSelfThreadKey {
+                request.promptText = """
+                Store this note durably in this thread. Do not analyze, expand, categorize, or act on it. Reply with exactly: Noted.
+
+                \(request.promptText)
+                """
             }
             // Live diagnostics: /codex status renders these codexSession
             // timestamps (the session id/expiry now come from the registry).
@@ -1075,64 +1138,81 @@ public final class BridgeService: @unchecked Sendable {
         registerActiveCodexTask(jobId: jobId, task: task)
     }
 
-    /// Reuses the batch's routed thread while it is still open; otherwise
-    /// creates a fresh thread keyed by a slug of the batch preview, seeding
-    /// the bridge-side summary from that preview.
+    /// Reuses the exact receipt-time slice, including a closed historical
+    /// slice reactivated for delayed delivery; otherwise creates it lazily.
+    /// Explicit existing keys survive only for anchor-aware control/retry
+    /// traffic, never for ordinary conversational prompts.
     private func resolveOrCreateThread(for batch: PendingBatch, state: inout BridgeState, config: BridgeConfig, now nowDate: Date) -> String {
-        if let key = batch.threadKey, let existing = state.thread(forKey: key), existing.closedAt == nil {
-            return key
+        if isNotesToSelfBatch(batch) {
+            if state.thread(forKey: notesToSelfThreadKey) != nil {
+                _ = state.updateThread(key: notesToSelfThreadKey, now: nowDate) { thread in
+                    thread.displayName = notesToSelfDisplayName
+                    thread.recipient = batch.handleId
+                    thread.service = batch.service
+                    thread.cwd = config.codex.cwd
+                    thread.timeSliceId = nil
+                    thread.expiresAt = nil
+                    thread.pinned = true
+                    thread.closedAt = nil
+                    thread.status = ThreadStatus.idle.rawValue
+                }
+                return notesToSelfThreadKey
+            }
+            state.upsertThread(BridgeThread(
+                key: notesToSelfThreadKey,
+                displayName: notesToSelfDisplayName,
+                recipient: batch.handleId,
+                service: batch.service,
+                cwd: config.codex.cwd,
+                summary: buildBatchPreview(batch),
+                createdAt: DateCodec.iso(nowDate),
+                lastActivityAt: DateCodec.iso(nowDate),
+                pinned: true
+            ))
+            return notesToSelfThreadKey
         }
+        let receiptDate = batch.items.first.flatMap { DateCodec.parse($0.receivedAt) }
+            ?? DateCodec.parse(batch.startedAt)
+            ?? nowDate
+        let slice = bridgeTimeSlice(containing: receiptDate)
+        if let key = batch.threadKey,
+           let existing = state.thread(forKey: key),
+           existing.timeSliceId == nil,
+           key != slice.id,
+           existing.closedAt == nil {
+            return existing.key
+        }
+
+        if let existing = (state.threads ?? []).first(where: {
+            $0.timeSliceId == slice.id && $0.cwd == config.codex.cwd
+        }) {
+            _ = state.updateThread(key: existing.key, now: nowDate) { thread in
+                thread.closedAt = nil
+                thread.status = ThreadStatus.idle.rawValue
+                thread.displayName = slice.title
+                thread.expiresAt = DateCodec.iso(slice.endsAt)
+            }
+            return existing.key
+        }
+
         let existingKeys = (state.threads ?? []).map(\.key)
-        let key = threadKeySlug(from: buildBatchPreview(batch), existingKeys: existingKeys)
-        let ttlMs = config.codex.effectiveThreadTtlMs
+        let key = existingKeys.contains(slice.id)
+            ? threadKeySlug(from: slice.id, existingKeys: existingKeys)
+            : slice.id
         let thread = BridgeThread(
             key: key,
-            displayName: key,
+            displayName: slice.title,
             recipient: batch.handleId,
             service: batch.service,
             cwd: config.codex.cwd,
+            timeSliceId: slice.id,
             summary: buildBatchPreview(batch),
             createdAt: DateCodec.iso(nowDate),
             lastActivityAt: DateCodec.iso(nowDate),
-            expiresAt: DateCodec.iso(nowDate.addingTimeInterval(Double(ttlMs) / 1000))
+            expiresAt: DateCodec.iso(slice.endsAt)
         )
         state.upsertThread(thread)
         return key
-    }
-
-    /// Sticky continuity: an unanchored batch continues the sender's
-    /// most-recently-active live thread instead of forking a new one — the
-    /// pre-aggregator single-session feel, with the thread's idle TTL
-    /// bounding how long continuity lasts. Pinned automation threads are
-    /// excluded so ordinary chat can never resume an automation's own Codex
-    /// session unanchored.
-    private func stickyContinuityThreadKey(for batch: PendingBatch) -> String? {
-        let target = state.liveThreads(now: now())
-            .filter { $0.pinned != true && $0.recipient == batch.handleId && $0.service == batch.service }
-            .max { $0.lastActivityAt < $1.lastActivityAt }
-        guard let target else { return nil }
-        logBridgeServiceInfo("Sticky continuity routes an unanchored batch to 【\(target.displayName)】.")
-        return target.key
-    }
-
-    /// Re-queues a sticky-continued batch behind its RUNNING thread by
-    /// appending each item to the thread's keyed pending batch — the same
-    /// order/window semantics an anchored text would get — so the existing
-    /// finalize + drainQueue gating runs it once the current job finishes.
-    private func requeuePendingBatch(_ batch: PendingBatch, config: BridgeConfig) {
-        guard let threadKey = batch.threadKey else { return }
-        let finalized = stateBox.mutate { state -> [PendingBatch] in
-            var finalized: [PendingBatch] = []
-            for item in batch.items {
-                let messageDate = DateCodec.parse(item.receivedAt) ?? now()
-                if let closed = state.appendPendingBatchMessage(item, threadKey: threadKey, batchWindowMs: config.batchWindowMs, messageDate: messageDate) {
-                    finalized.append(closed)
-                }
-            }
-            return finalized
-        }
-        try? saveStateSnapshot()
-        for closed in finalized { jobQueue.enqueuePromptBatch(closed) }
     }
 
     /// Prefixes outbound text with the thread's display name. Pinned
@@ -1195,7 +1275,17 @@ public final class BridgeService: @unchecked Sendable {
         let replySink = makeReplySink(config)
         do {
             let response = try await invokeCodexWithRecovery(config: config, request: request, jobId: jobId, threadKey: threadKey, replySink: replySink, recipient: batch.handleId, service: batch.service)
-            try await sendOutgoingReply(response, replySink: replySink, recipient: batch.handleId, service: batch.service, config: config, request: request, threadKey: threadKey)
+            if threadKey == notesToSelfThreadKey {
+                try await sendReplyRecording(
+                    replySink,
+                    recipient: batch.handleId,
+                    service: batch.service,
+                    text: "Noted.",
+                    threadKey: threadKey
+                )
+            } else {
+                try await sendOutgoingReply(response, replySink: replySink, recipient: batch.handleId, service: batch.service, config: config, request: request, threadKey: threadKey)
+            }
             recordMessagesSmokeFinalResultIfNeeded(request: request, responseText: response, jobId: jobId)
             updateActiveJob(jobId: jobId) { job in
                 job.setStatus(.completed)
@@ -1279,8 +1369,15 @@ public final class BridgeService: @unchecked Sendable {
     private func invokeCodexWithRecovery(config: BridgeConfig, request: PromptRequest, jobId: String, threadKey: String, replySink: ReplySink, recipient: String, service: String) async throws -> String {
         let nowDate = now()
         let thread = state.thread(forKey: threadKey)
-        let expired = thread.map { $0.isExpired(now: nowDate) || $0.codexThreadId == nil } ?? true
-        let sessionId = expired ? nil : thread?.codexThreadId
+        let sessionId: String?
+        if thread?.timeSliceId != nil {
+            // Slice identity, not current wall-clock liveness, owns resume.
+            // This lets delayed Messages reactivate the exact historical task.
+            sessionId = thread?.codexThreadId
+        } else {
+            let expired = thread.map { $0.isExpired(now: nowDate) || $0.codexThreadId == nil } ?? true
+            sessionId = expired ? nil : thread?.codexThreadId
+        }
         return try await invokeCodex(config: config, request: request, sessionId: sessionId, jobId: jobId, threadKey: threadKey, replySink: replySink, recipient: recipient, service: service)
     }
 
@@ -1300,7 +1397,9 @@ public final class BridgeService: @unchecked Sendable {
         _ = try? mutateStateAndSave { state in
             state.updateThread(key: threadKey, now: now()) { thread in
                 thread.codexThreadId = result.sessionId ?? thread.codexThreadId
-                thread.expiresAt = DateCodec.iso(now().addingTimeInterval(Double(ttlMs) / 1000))
+                if thread.timeSliceId == nil && thread.pinned != true {
+                    thread.expiresAt = DateCodec.iso(now().addingTimeInterval(Double(ttlMs) / 1000))
+                }
             }
         }
         updateActiveJob(jobId: jobId) { job in
@@ -1637,6 +1736,10 @@ public final class BridgeService: @unchecked Sendable {
             guard let key = state.threads?.first(where: { $0.activeJob?.jobId == jobId })?.key else { return }
             state.updateThread(key: key, now: now()) { thread in
                 thread.activeJob = nil
+                if thread.timeSliceId != nil, thread.isExpired(now: now()) {
+                    thread.closedAt = DateCodec.iso(now())
+                    thread.status = ThreadStatus.idle.rawValue
+                }
             }
         }
     }

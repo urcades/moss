@@ -98,7 +98,13 @@ public func sanitizedAutomationMessage(_ text: String) -> String {
         .components(separatedBy: .newlines)
         .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("::") }
         .joined(separator: "\n")
-    return withoutDirectives.trimmingCharacters(in: .whitespacesAndNewlines)
+    return withoutDirectives
+        .replacingOccurrences(
+            of: #"\s*<heartbeat>[\s\S]*?</heartbeat>\s*$"#,
+            with: "",
+            options: [.regularExpression, .caseInsensitive]
+        )
+        .trimmingCharacters(in: .whitespacesAndNewlines)
 }
 
 /// One deliverable automation run, resolved against its route and (when the

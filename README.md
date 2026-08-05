@@ -28,14 +28,15 @@ The current public release line is source-build first:
 - Git.
 - Xcode Command Line Tools or a Swift toolchain that can run `swift build`.
 - Apple Messages signed in and able to send/receive the account you want to use.
-- Codex.app installed with its bundled CLI available at:
+- ChatGPT.app installed with its bundled Codex CLI available at:
 
 ```sh
-/Applications/Codex.app/Contents/Resources/codex
+/Applications/ChatGPT.app/Contents/Resources/codex
 ```
 
 The bridge uses `codex app-server --listen stdio://` through that CLI. It does
-not use the legacy `codex exec` backend.
+not use the legacy `codex exec` backend. Older Codex.app installations remain
+a compatibility fallback when their bundled CLI is present.
 
 ## Homebrew Source Build
 
@@ -55,13 +56,23 @@ moss-open
 mossctl doctor
 ```
 
+To place bridge-created Codex tasks in a specific project, configure its
+existing absolute directory explicitly:
+
+```sh
+mossctl configure --codex-cwd /Users/moss/Developer/Moss
+```
+
+Changing only `--codex-cwd` preserves the current safety settings. You can
+also state that intent explicitly with `--preserve-safety`.
+
 `moss-open` launches the menu-bar app from Homebrew's install prefix.
 `mossctl` is the bridge control CLI for status, Doctor, safety configuration,
 and maintenance commands.
 
-If runtime config does not exist yet and you want Codex sessions to default to a
-specific working directory, run `mossctl configure` from that directory before
-`moss-open`, or launch the Homebrew wrapper with:
+`--codex-cwd` updates either new or existing runtime config. During first-run
+bootstrap, you can alternatively run `mossctl configure` from the desired
+directory before `moss-open`, or launch the Homebrew wrapper with:
 
 ```sh
 MOSS_CODEX_CWD=/path/to/workspace moss-open
@@ -237,7 +248,8 @@ Send these exact messages from a trusted sender:
 - `/codex open`: open the active Codex thread in Codex.app.
 - `/codex history`: summarize the last loaded turns from the active Codex thread.
 - `/cancel`: stop the active Codex job.
-- `/reset` or `/new`: start a fresh Codex session for the next prompt.
+- `/reset` or `/new`: explain the fixed Day/Night task model; these commands
+  do not create or close tasks.
 - `/permissions status`: show permission broker status.
 - `/permissions events`: show recent permission broker events.
 - `/permissions auto on` or `/permissions auto off`: enable or disable broker auto-clicking.
@@ -245,6 +257,13 @@ Send these exact messages from a trusted sender:
 
 Other text from a trusted sender is treated as a prompt for Codex. Unsupported
 local slash commands receive a local error reply.
+
+Messages beginning with `Note to self:` or `Notes to self:` (case-insensitive)
+route to one durable pinned `Notes to Self` thread instead of the current
+Day/Night task. The complete original message and attachments are preserved,
+and successful capture replies exactly `Noted.` A matching phrase later in a
+message does not trigger this route. Notes remain inert until the user asks to
+review or synthesize them.
 
 ## Development And Validation
 
@@ -257,6 +276,7 @@ swift run BridgeCoreSelfTest
 swift run BridgeCoreTests
 swift run codexmsgctl-swift status
 swift run codexmsgctl-swift configure --safety standard
+swift run codexmsgctl-swift configure --codex-cwd /absolute/path/to/project
 swift run codexmsgctl-swift doctor
 ./BuildSupport/build-app.zsh
 ```

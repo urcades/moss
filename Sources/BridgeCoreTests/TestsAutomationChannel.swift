@@ -8,7 +8,7 @@ func runAutomationChannelTests() async throws {
     try await testAutomationDeliveryHonorsPersistedThreadKey()
     try await testAutomationDeliveryNonHeartbeatRouteThreadHasNilCodexThreadId()
     try await testAutomationDeliverySendIndexedAsAutomationKind()
-    try await testReplyToDigestContinuesHeartbeatThread()
+    try await testReplyToDigestRoutesConversationSliceWithQuotedContext()
     try testAutomationRouteThreadKeyMergeRoundTrip()
     try await testStaleAutomationWarningFiresOnceAndOnlyOnce()
     try await testDeliveryClearsStaleWarningAndReArms()
@@ -222,9 +222,9 @@ func testAutomationDeliverySendIndexedAsAutomationKind() async throws {
     try expect(state.thread(forKey: expectedKey)?.codexThreadId == heartbeatThreadId, "the tick-created automation thread binds the heartbeat session")
 }
 
-/// An inline reply to a delivered digest anchors into the automation thread
-/// and the follow-up turn resumes the automation's own Codex session.
-func testReplyToDigestContinuesHeartbeatThread() async throws {
+/// An inline reply to a delivered digest carries the quoted delivery into the
+/// receipt-time conversation slice without resuming the automation session.
+func testReplyToDigestRoutesConversationSliceWithQuotedContext() async throws {
     let paths = automationDeliveryTestPaths()
     try ensureRuntimeDirectories(paths)
     let stores = RuntimeStores(paths: paths)
@@ -249,7 +249,9 @@ func testReplyToDigestContinuesHeartbeatThread() async throws {
         rowId: 1, guid: "user-reply-1", text: "tell me more about the heat warning",
         handleId: "+15206099095", service: "iMessage",
         receivedAt: "2026-07-03T11:59:00.000Z", attachments: [],
-        threadOriginatorGuid: "digest-sent-1"
+        threadOriginatorGuid: "digest-sent-1",
+        repliedToText: "Thursday digest: extreme heat.",
+        repliedToIsFromMe: true
     )
     let source = AutomationChannelStagedSource(stages: [[], [reply]])
     let backend = AutomationChannelRecordingBackend(response: "The heat warning runs through Saturday.", sessionIdToReturn: "sess-after-reply")
@@ -270,13 +272,17 @@ func testReplyToDigestContinuesHeartbeatThread() async throws {
     try expect(afterDigest.threadKey(forSentGuid: "digest-sent-1") == expectedKey, "the digest guid anchors the automation thread")
 
     _ = try await service.tick()
+    let sliceKey = "slice-2026-07-03-day"
     let final = try await waitForAutomationChannelState(stores) { state in
-        state.thread(forKey: expectedKey)?.activeJob == nil && state.thread(forKey: expectedKey)?.codexThreadId == "sess-after-reply"
+        state.thread(forKey: sliceKey)?.activeJob == nil && state.thread(forKey: sliceKey)?.codexThreadId == "sess-after-reply"
     }
     let invocations = backend.invocationsSnapshot()
-    try expect(invocations.count == 1, "the anchored digest reply runs exactly one codex job")
-    try expect(invocations.first?.sessionId == heartbeatThreadId, "the follow-up turn resumes the automation's own heartbeat session")
-    try expect(final.threads?.count == 1, "the digest reply lands on the automation thread instead of opening a new one")
+    try expect(invocations.count == 1, "the digest reply runs exactly one codex job")
+    try expect(invocations.first?.sessionId == nil, "the human follow-up never resumes the automation heartbeat session")
+    try expect(invocations.first?.promptText.contains("Thursday digest: extreme heat.") == true, "the delivered digest is retained as quoted reply context")
+    try expect(final.threads?.count == 2, "the digest reply opens its receipt-time slice beside the pinned automation thread")
+    try expect(final.thread(forKey: expectedKey)?.codexThreadId == heartbeatThreadId, "the automation heartbeat UUID remains unchanged")
+    try expect(final.thread(forKey: expectedKey)?.pinned == true, "the automation thread remains pinned")
     let texts = sink.snapshot().map(\.text)
     try expect(texts.contains { $0.contains("The heat warning runs through Saturday.") }, "the follow-up answer is sent back to the chat")
 }

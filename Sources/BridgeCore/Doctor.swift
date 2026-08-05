@@ -71,6 +71,7 @@ public final class Doctor: @unchecked Sendable {
         checks.append(contentsOf: runtimeDiagnosticChecks(paths: paths))
         checks.append(checkStateRecoveryBackups())
         checks.append(checkCodex(config))
+        checks.append(codexCwdDoctorCheck(config.codex.cwd))
         checks.append(contentsOf: await checkCodexCapabilities(config))
         checks.append(checkTrustedSenders(config))
         checks.append(checkMessagesDb(config))
@@ -121,7 +122,7 @@ public final class Doctor: @unchecked Sendable {
     private func checkCodex(_ config: BridgeConfig) -> DoctorCheck {
         FileManager.default.isExecutableFile(atPath: config.codex.command)
             ? DoctorCheck(name: "Codex CLI available", ok: true, detail: config.codex.command)
-            : DoctorCheck(name: "Codex CLI available", ok: false, detail: "Unable to execute \(config.codex.command). Install Codex.app or update config.json to the bundled Codex CLI path.")
+            : DoctorCheck(name: "Codex CLI available", ok: false, detail: "Unable to execute \(config.codex.command). Install the Codex desktop app (bundled in ChatGPT.app as of 0.144) or update config.json to the bundled Codex CLI path.")
     }
 
     private func checkStateRecoveryBackups() -> DoctorCheck {
@@ -268,6 +269,8 @@ public final class Doctor: @unchecked Sendable {
 
     private func codexComputerUseClients() -> [String] {
         [
+            "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT",
+            "/Applications/ChatGPT.app/Contents/Resources/codex",
             "/Applications/Codex.app/Contents/MacOS/Codex",
             "/Applications/Codex.app/Contents/Resources/codex",
             "com.openai.codex",
@@ -425,6 +428,20 @@ public final class Doctor: @unchecked Sendable {
             return DoctorCheck(name: "Computer Use probe", ok: false, detail: detail)
         }
     }
+}
+
+public func codexCwdDoctorCheck(_ path: String, fileManager: FileManager = .default) -> DoctorCheck {
+    guard NSString(string: path).isAbsolutePath else {
+        return DoctorCheck(name: "Codex working directory", ok: false, detail: "Not an absolute path: \(path)")
+    }
+    var isDirectory = ObjCBool(false)
+    guard fileManager.fileExists(atPath: path, isDirectory: &isDirectory) else {
+        return DoctorCheck(name: "Codex working directory", ok: false, detail: "Directory does not exist: \(path)")
+    }
+    guard isDirectory.boolValue else {
+        return DoctorCheck(name: "Codex working directory", ok: false, detail: "Path is not a directory: \(path)")
+    }
+    return DoctorCheck(name: "Codex working directory", ok: true, detail: path)
 }
 
 public func computerUseProbeDetailWithWindowDiagnostics(_ detail: String, runner: ProcessRunner = ProcessRunner()) -> String {

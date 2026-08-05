@@ -72,6 +72,7 @@ public final class SQLiteMessageSource: MessageSource {
           m.thread_originator_guid AS threadOriginatorGuid,
           m.associated_message_guid AS associatedMessageGuid,
           m.associated_message_type AS associatedMessageType,
+          m.associated_message_emoji AS associatedMessageEmoji,
           orig.text AS repliedToText,
           hex(orig.attributedBody) AS repliedToBodyHex,
           orig.is_from_me AS repliedToIsFromMe
@@ -123,6 +124,7 @@ public final class SQLiteMessageSource: MessageSource {
                     threadOriginatorGuid: row.string("threadOriginatorGuid"),
                     associatedMessageGuid: row.string("associatedMessageGuid"),
                     associatedMessageType: row.int64("associatedMessageType").flatMap { $0 == 0 ? nil : Int($0) },
+                    associatedMessageEmoji: row.string("associatedMessageEmoji"),
                     repliedToText: repliedToText(from: row),
                     repliedToIsFromMe: row.int64("repliedToIsFromMe").map { $0 != 0 }
                 )

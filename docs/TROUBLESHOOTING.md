@@ -42,11 +42,13 @@ Messages Codex Permission Broker when Doctor reports they are missing.
 
 Symptom: Doctor reports `Codex CLI available` as failed.
 
-Fix: install Codex.app and confirm this path exists:
+Fix: install ChatGPT.app and confirm its bundled Codex CLI exists:
 
 ```sh
-/Applications/Codex.app/Contents/Resources/codex
+/Applications/ChatGPT.app/Contents/Resources/codex
 ```
+
+Older Codex.app bundles remain a compatibility fallback.
 
 ## Helper Or Broker LaunchAgent
 

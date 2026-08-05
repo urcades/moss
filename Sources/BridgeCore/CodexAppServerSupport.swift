@@ -314,6 +314,7 @@ public final class CodexAppServerBackend: CodexBackend, @unchecked Sendable {
         return try await Task.detached {
             let collector = CodexAppServerTurnCollector(onEvent: onEvent)
             let connection = try makeConnection()
+            var namingWarnings: [String] = []
             let rpc = CodexAppServerRPC(
                 connection: connection,
                 requestTimeoutMs: appServerRequestTimeoutMs(config: config),
@@ -348,11 +349,24 @@ public final class CodexAppServerBackend: CodexBackend, @unchecked Sendable {
                         blockedText: nil
                     )
                 }
-                if sessionId == nil, let threadName = appServerThreadName(from: request) {
-                    _ = try? rpc.request(method: "thread/name/set", params: appServerThreadNameParams(threadId: threadId, name: threadName))
-                }
                 collector.setThreadId(threadId)
                 onEvent?(.sessionStarted(threadId))
+
+                let startedNewThread = sessionId?.isEmpty != false
+                let threadName = appServerThreadName(from: request)
+                let shouldNameBeforeTurn = threadName != nil && (
+                    request.threadNamePolicy == .enforce || startedNewThread
+                )
+                if shouldNameBeforeTurn, let threadName {
+                    appServerSetThreadName(
+                        threadName,
+                        threadId: threadId,
+                        stage: "before turn",
+                        rpc: rpc,
+                        paths: paths,
+                        warnings: &namingWarnings
+                    )
+                }
 
                 let turn = try rpc.request(method: "turn/start", params: appServerTurnStartParams(config: config, request: request, threadId: threadId))
                 if let turnId = appServerTurnId(from: turn) {
@@ -365,57 +379,116 @@ public final class CodexAppServerBackend: CodexBackend, @unchecked Sendable {
                     return collector.isFinished
                 })
                 if !completed {
+                    let diagnostics = appServerDiagnostics(connection.diagnostics, warnings: namingWarnings)
                     throw CodexBackendFailure(
                         message: "Timed out waiting for Codex app-server turn to finish.",
                         stdout: "",
-                        stderr: connection.diagnostics,
+                        stderr: diagnostics,
                         timedOut: true,
-                        blockedText: permissionBlock(in: connection.diagnostics)
+                        blockedText: permissionBlock(in: diagnostics)
                     )
                 }
-                if let failure = collector.failure(diagnostics: connection.diagnostics) {
+                if let failure = collector.failure(diagnostics: appServerDiagnostics(connection.diagnostics, warnings: namingWarnings)) {
                     throw failure
                 }
+                if startedNewThread, request.threadNamePolicy == .enforce, let threadName {
+                    appServerSetThreadName(
+                        threadName,
+                        threadId: threadId,
+                        stage: "after first turn",
+                        rpc: rpc,
+                        paths: paths,
+                        warnings: &namingWarnings
+                    )
+                }
                 guard let finalText = collector.finalAnswer else {
+                    let diagnostics = appServerDiagnostics(connection.diagnostics, warnings: namingWarnings)
                     throw CodexBackendFailure(
                         message: "Codex app-server completed without a final reply.",
                         stdout: "",
-                        stderr: connection.diagnostics,
+                        stderr: diagnostics,
                         timedOut: false,
-                        blockedText: permissionBlock(in: connection.diagnostics)
+                        blockedText: permissionBlock(in: diagnostics)
                     )
                 }
                 return CodexResponse(
                     text: finalText,
                     sessionId: threadId,
                     stdout: "",
-                    stderr: connection.diagnostics,
+                    stderr: appServerDiagnostics(connection.diagnostics, warnings: namingWarnings),
                     args: ["app-server", "--listen", "stdio://"],
                     outputPath: collector.outputPath ?? ""
                 )
             } catch let error as CodexBackendFailure {
                 throw error
             } catch let error as CodexAppServerError {
+                let diagnostics = appServerDiagnostics(connection.diagnostics, warnings: namingWarnings)
                 throw CodexBackendFailure(
                     message: "Codex app-server error: \(error.description)",
                     stdout: "",
-                    stderr: connection.diagnostics,
+                    stderr: diagnostics,
                     timedOut: {
                         if case .timedOut = error { return true }
                         return false
                     }(),
-                    blockedText: permissionBlock(in: error.description + "\n" + connection.diagnostics)
+                    blockedText: permissionBlock(in: error.description + "\n" + diagnostics)
                 )
             } catch {
+                let diagnostics = appServerDiagnostics(connection.diagnostics, warnings: namingWarnings)
                 throw CodexBackendFailure(
                     message: "Codex app-server error: \(error)",
                     stdout: "",
-                    stderr: connection.diagnostics,
+                    stderr: diagnostics,
                     timedOut: String(describing: error).localizedCaseInsensitiveContains("timed out"),
-                    blockedText: permissionBlock(in: String(describing: error) + "\n" + connection.diagnostics)
+                    blockedText: permissionBlock(in: String(describing: error) + "\n" + diagnostics)
                 )
             }
         }.value
+    }
+}
+
+private func appServerSetThreadName(
+    _ name: String,
+    threadId: String,
+    stage: String,
+    rpc: CodexAppServerRPC,
+    paths: RuntimePaths,
+    warnings: inout [String]
+) {
+    do {
+        _ = try rpc.request(
+            method: "thread/name/set",
+            params: appServerThreadNameParams(threadId: threadId, name: name)
+        )
+    } catch {
+        let detail: String
+        if let error = error as? CodexAppServerError {
+            detail = error.description
+        } else {
+            detail = String(describing: error)
+        }
+        let warning = "thread/name/set failed \(stage): \(detail)"
+        warnings.append(warning)
+        appendAppServerWarning(warning, paths: paths)
+    }
+}
+
+private func appServerDiagnostics(_ diagnostics: String, warnings: [String]) -> String {
+    ([diagnostics.trimmingCharacters(in: .whitespacesAndNewlines)] + warnings)
+        .filter { !$0.isEmpty }
+        .joined(separator: "\n")
+}
+
+private func appendAppServerWarning(_ message: String, paths: RuntimePaths) {
+    try? FileManager.default.createDirectory(at: paths.logsDir, withIntermediateDirectories: true)
+    let url = paths.logsDir.appendingPathComponent("swift-helper.log")
+    guard let data = "\(DateCodec.iso()) WARNING \(message)\n".data(using: .utf8) else { return }
+    if FileManager.default.fileExists(atPath: url.path), let handle = try? FileHandle(forWritingTo: url) {
+        _ = try? handle.seekToEnd()
+        try? handle.write(contentsOf: data)
+        try? handle.close()
+    } else {
+        try? data.write(to: url)
     }
 }
 
@@ -1075,13 +1148,25 @@ private func appServerThreadNameParams(threadId: String, name: String) -> [Strin
 }
 
 public func appServerTurnStartParams(config: BridgeConfig, request: PromptRequest, threadId: String) -> [String: Any] {
-    [
+    var params: [String: Any] = [
         "threadId": threadId,
         "input": appServerInputItems(from: request),
         "cwd": config.codex.cwd,
         "approvalPolicy": config.codex.effectiveApprovalPolicy,
         "sandboxPolicy": ["type": appServerSandboxPolicyType(config.codex.effectiveSandboxPolicy)]
     ]
+    // Without explicit overrides, turns inherit whatever ~/.codex/config.toml
+    // currently selects, which drifts with the desktop app's model picker.
+    if let model = config.codex.model, !model.isEmpty {
+        params["model"] = model
+    }
+    if let effort = config.codex.reasoningEffort, !effort.isEmpty {
+        params["effort"] = effort
+    }
+    if let tier = config.codex.serviceTier, !tier.isEmpty {
+        params["serviceTier"] = tier
+    }
+    return params
 }
 
 /// Maps the kebab-case config sandbox policy to the camelCase `turn/start` payload casing

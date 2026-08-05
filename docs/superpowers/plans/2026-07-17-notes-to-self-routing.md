@@ -35,7 +35,7 @@ Add `testNotesToSelfPrefixClassification()` to `TestsSharedFoundations.swift` an
 
 - [ ] **Step 2: Run the focused tests and verify RED**
 
-Run: `swift test --filter BridgeCoreFocusedTests`
+Run: `swift run BridgeCoreTests`
 
 Expected: compilation fails because `isNotesToSelfBatch` does not exist.
 
@@ -56,7 +56,7 @@ public func isNotesToSelfBatch(_ batch: PendingBatch) -> Bool {
 
 - [ ] **Step 4: Run the focused tests and verify GREEN**
 
-Run: `swift test --filter BridgeCoreFocusedTests`
+Run: `swift run BridgeCoreTests`
 
 Expected: all focused tests pass.
 
@@ -98,7 +98,7 @@ Also assert that a normal message in the same test creates the expected determin
 
 - [ ] **Step 2: Run the focused tests and verify RED**
 
-Run: `swift test --filter BridgeCoreFocusedTests`
+Run: `swift run BridgeCoreTests`
 
 Expected: the matching message creates a Day/Night slice and no `notes-to-self` record exists.
 
@@ -117,7 +117,7 @@ Update `canonicalDestinationThreadKey(for:state:config:)` to return `notes-to-se
 
 - [ ] **Step 4: Run the focused tests and verify GREEN**
 
-Run: `swift test --filter BridgeCoreFocusedTests`
+Run: `swift run BridgeCoreTests`
 
 Expected: all routing assertions pass and existing slice-routing tests remain green.
 
@@ -146,7 +146,7 @@ Extend the notes routing test so the recording backend returns verbose text, the
 
 - [ ] **Step 2: Run the focused tests and verify RED**
 
-Run: `swift test --filter BridgeCoreFocusedTests`
+Run: `swift run BridgeCoreTests`
 
 Expected: the success case exposes the backend's verbose response or a pinned-thread tag instead of exact `Noted.`.
 
@@ -159,7 +159,7 @@ When the resolved key is `notes-to-self`, prepend a bounded bridge instruction t
 Run:
 
 ```text
-swift test --filter BridgeCoreFocusedTests
+swift run BridgeCoreTests
 swift test
 git diff --check
 ```
@@ -194,7 +194,7 @@ Add concise documentation covering accepted prefixes, exact `Noted.` reply, pinn
 Run:
 
 ```text
-swift test --filter BridgeCoreFocusedTests
+swift run BridgeCoreTests
 swift test
 git diff --check
 git status --short

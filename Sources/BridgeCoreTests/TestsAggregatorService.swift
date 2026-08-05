@@ -11,10 +11,19 @@ func runAggregatorServiceTests() async throws {
     try testLegacyPendingBatchFoldsIntoKeyedBatches()
     try testAppendAfterDeadlineFinalizesAndReopens()
     try testLegacyFoldParsesTimestampsForMergeDecisions()
-    try await testInlineReplyRoutesToAnchoredThread()
-    try await testUnanchoredPromptSticksToLiveThread()
-    try await testStickyContinuityExcludesPinnedAutomationThreads()
-    try await testStickyContinueAtRunningThreadQueuesAndAcksOnce()
+    try await testInlineReplyRoutesToReceiptTimeSliceWithQuotedContext()
+    try await testUnanchoredPromptCreatesFixedReceiptTimeSlice()
+    try await testSliceIdentitySurvivesLegacyKeyCollisionAndReusesUuid()
+    try await testCollidingSliceBatchesCanonicalizeBeforeQueueGating()
+    try await testReceiptTimeSliceExcludesPinnedAutomationThreads()
+    try await testNotesToSelfRoutesToStablePinnedThread()
+    try await testConcurrentFirstNotesShareOneDestination()
+    try await testFailedNotesToSelfCaptureDoesNotAcknowledgeSuccess()
+    try await testSameSliceAtRunningThreadQueuesAndAcksOnce()
+    try await testBoundarySplitStartsNewSliceWhileOldSliceRuns()
+    try await testDelayedHistoricalMessageResumesAndReclosesSlice()
+    try await testInvalidReceiptTimestampFallsBackToProcessingTime()
+    try await testStartupCutoverClosesOnlyMismatchedConversationalThreads()
     try await testSingleLiveThreadOmitsTag()
     try await testPinnedAutomationThreadDoesNotForceChatTags()
     try await testRecoverableReplayClearsOnlyItsDestination()
@@ -23,7 +32,7 @@ func runAggregatorServiceTests() async throws {
     try await testTickExpiresIdleThreads()
     try await testCancelWithSingleRunningThreadCancels()
     try await testCancelAmbiguousListsThreads()
-    try await testAnchoredResetClosesOnlyThatThread()
+    try await testResetAndNewReturnGuidanceWithoutMutatingThreads()
     try await testStatusListsEachRunningThread()
     try await testAnchoredCancelAtIdleThreadDoesNotRedirect()
     try testLegacyKeyedRecoverableStateAndRetiredConfigKeysDecode()
@@ -229,7 +238,7 @@ func testCancelAmbiguousListsThreads() async throws {
     try expect(replies.first?.contains("【beta】") == true, "the ambiguous cancel reply lists the second running thread")
 }
 
-func testAnchoredResetClosesOnlyThatThread() async throws {
+func testResetAndNewReturnGuidanceWithoutMutatingThreads() async throws {
     let paths = testPaths()
     try ensureRuntimeDirectories(paths)
     let stores = RuntimeStores(paths: paths)
@@ -247,6 +256,11 @@ func testAnchoredResetClosesOnlyThatThread() async throws {
             handleId: "+15206099095", service: "iMessage",
             receivedAt: "2026-07-03T11:59:00.000Z", attachments: [],
             threadOriginatorGuid: "sent-blog"
+        ),
+        MessageItem(
+            rowId: 2, guid: "new-2", text: "/new",
+            handleId: "+15206099095", service: "iMessage",
+            receivedAt: "2026-07-03T11:59:01.000Z", attachments: []
         )
     ])
     let sink = AggregatorCapturingReplySink()
@@ -262,14 +276,15 @@ func testAnchoredResetClosesOnlyThatThread() async throws {
     try await service.initialize()
     _ = try await service.tick()
     let final = try stores.state.load()
-    try expect(final.thread(forKey: "blog")?.closedAt != nil, "an anchored /reset closes the anchored thread")
-    try expect(final.thread(forKey: "docs")?.closedAt == nil, "the other live thread is untouched by an anchored /reset")
-    let replies = try await waitForAggregatorReplies(sink, count: 1)
-    try expect(replies.first?.contains("【blog】") == true, "the reset confirmation names the closed thread")
-    try expect(replies.first?.contains("Started a fresh Codex session for the next message.") == true, "the reset confirmation keeps the legacy voice")
+    try expect(final.thread(forKey: "blog")?.closedAt == nil, "an anchored /reset does not close its target")
+    try expect(final.thread(forKey: "docs")?.closedAt == nil, "/new leaves every existing thread untouched")
+    try expect(final.threads?.count == 2, "control guidance never creates a slice task")
+    let replies = try await waitForAggregatorReplies(sink, count: 2)
+    try expect(replies.allSatisfy { $0.contains("no longer creates or closes a Codex task") }, "both legacy commands explain the fixed-slice model")
+    try expect(replies.allSatisfy { $0.contains("describe the separate work naturally") }, "guidance tells the sender how to request separate work")
 }
 
-func testInlineReplyRoutesToAnchoredThread() async throws {
+func testInlineReplyRoutesToReceiptTimeSliceWithQuotedContext() async throws {
     let paths = testPaths()
     try ensureRuntimeDirectories(paths)
     let stores = RuntimeStores(paths: paths)
@@ -293,7 +308,9 @@ func testInlineReplyRoutesToAnchoredThread() async throws {
         rowId: 1, guid: "reply-1", text: "continue with the sticky header",
         handleId: "+15206099095", service: "iMessage",
         receivedAt: "2026-07-03T11:59:00.000Z", attachments: [],
-        threadOriginatorGuid: "bridge-sent-1"
+        threadOriginatorGuid: "bridge-sent-1",
+        repliedToText: "The earlier automation or bridge response",
+        repliedToIsFromMe: true
     )
     let source = AggregatorQueueMessageSource(messages: [inbound])
     let sink = AggregatorCapturingReplySink()
@@ -310,21 +327,23 @@ func testInlineReplyRoutesToAnchoredThread() async throws {
     try await service.initialize()
     _ = try await service.tick()
     let final = try await waitForAggregatorState(stores) { state in
-        state.thread(forKey: "blog")?.activeJob == nil && state.thread(forKey: "blog")?.codexThreadId == "sess-blog-2"
+        state.thread(forKey: "slice-2026-07-03-day")?.activeJob == nil
+            && state.thread(forKey: "slice-2026-07-03-day")?.codexThreadId == "sess-blog-2"
     }
     let invocations = backend.invocationsSnapshot()
-    try expect(invocations.count == 1, "anchored reply runs exactly one codex job")
-    try expect(invocations.first?.sessionId == "sess-blog", "anchored batch resumes the blog thread's codex session")
-    try expect(final.threads?.count == 1, "anchored reply reuses the blog thread instead of creating a new one")
-    let blog = final.thread(forKey: "blog")
-    try expect(blog?.threadStatus == .idle, "blog thread returns to idle after the job completes")
-    try expect((blog?.lastActivityAt ?? "") > "2026-07-03T00:00:00.000Z", "blog thread activity is stamped by the job")
+    try expect(invocations.count == 1, "inline reply runs exactly one codex job")
+    try expect(invocations.first?.sessionId == nil, "ordinary reply does not resume its anchored legacy thread")
+    try expect(invocations.first?.promptText.contains("The earlier automation or bridge response") == true, "inline reply retains quoted target context")
+    try expect(final.threads?.count == 2, "inline reply creates the deterministic slice beside the untouched anchor")
+    let slice = final.thread(forKey: "slice-2026-07-03-day")
+    try expect(slice?.threadStatus == .idle, "slice thread returns to idle after the job completes")
+    try expect(slice?.displayName == "July 3 (Day)", "slice gets its exact fixed title")
+    try expect(slice?.timeSliceId == "slice-2026-07-03-day", "slice identity is persisted separately from its title")
     let replies = try await waitForAggregatorReplies(sink, count: 1)
-    try expect(replies.first?.contains("anchored reply done") == true, "anchored job replies with the codex response")
-    try expect(replies.allSatisfy { !$0.contains("【") }, "single live thread replies stay untagged")
+    try expect(replies.first?.contains("anchored reply done") == true, "slice job replies with the codex response")
 }
 
-func testUnanchoredPromptSticksToLiveThread() async throws {
+func testUnanchoredPromptCreatesFixedReceiptTimeSlice() async throws {
     let paths = testPaths()
     try ensureRuntimeDirectories(paths)
     let stores = RuntimeStores(paths: paths)
@@ -364,20 +383,145 @@ func testUnanchoredPromptSticksToLiveThread() async throws {
     try await service.initialize()
     _ = try await service.tick()
     let final = try await waitForAggregatorState(stores) { state in
-        state.thread(forKey: "blog")?.activeJob == nil
-            && state.thread(forKey: "blog")?.codexThreadId == "sess-new"
+        state.thread(forKey: "slice-2026-07-03-day")?.activeJob == nil
+            && state.thread(forKey: "slice-2026-07-03-day")?.codexThreadId == "sess-new"
     }
-    try expect(final.threads?.count == 1, "sticky continuity keeps a single line of conversation instead of forking")
-    try expect(final.thread(forKey: "fix-the-sticky-header") == nil, "no slug thread is created while a live thread exists")
-    try expect(backend.invocationsSnapshot().first?.sessionId == "sess-blog", "the unanchored prompt resumes the live thread's codex session")
+    let slice = final.thread(forKey: "slice-2026-07-03-day")
+    try expect(final.threads?.count == 2, "receipt-time routing leaves a legacy conversation untouched and creates the slice")
+    try expect(slice?.displayName == "July 3 (Day)", "visible title is the exact Day label")
+    try expect(slice?.cwd == config.codex.cwd, "slice snapshots the configured Codex project directory")
+    try expect(slice?.expiresAt == "2026-07-03T22:00:00.000Z", "slice expiry is the fixed 6pm New York boundary")
+    try expect(backend.invocationsSnapshot().first?.sessionId == nil, "the first slice prompt starts a new Codex task")
+    try expect(backend.invocationsSnapshot().first?.threadName == "July 3 (Day)", "slice request enforces the visible title")
+    try expect(backend.invocationsSnapshot().first?.threadNamePolicy == .enforce, "slice request opts into enforced naming")
     let replies = try await waitForAggregatorReplies(sink, count: 1)
-    try expect(replies.first == "header fixed", "the reply stays untagged while a single thread is live")
+    try expect(replies.first?.contains("header fixed") == true, "slice returns the Codex response")
 }
 
-/// Sticky continuity never targets pinned automation threads: with only an
-/// automation thread live, an unanchored message opens a fresh thread
-/// instead of resuming the automation's own Codex session.
-func testStickyContinuityExcludesPinnedAutomationThreads() async throws {
+func testSliceIdentitySurvivesLegacyKeyCollisionAndReusesUuid() async throws {
+    let paths = testPaths()
+    try ensureRuntimeDirectories(paths)
+    let stores = RuntimeStores(paths: paths)
+    var config = defaultBridgeConfig(paths: paths)
+    config.allowedSender = "+15206099095"
+    config.batchWindowMs = 1
+    try stores.config.save(config)
+    let deterministicId = "slice-2026-07-03-day"
+    var legacyCollision = BridgeThread.forTesting(key: deterministicId)
+    legacyCollision.cwd = config.codex.cwd
+    legacyCollision.codexThreadId = "legacy-collision-session"
+    var seeded = defaultBridgeState()
+    seeded.upsertThread(legacyCollision)
+    try stores.state.save(seeded)
+    let source = AggregatorStagedMessageSource(stages: [
+        [MessageItem(
+            rowId: 1, guid: "collision-1", text: "first slice turn",
+            handleId: "+15206099095", service: "iMessage",
+            receivedAt: "2026-07-03T11:58:00.000Z", attachments: []
+        )],
+        [MessageItem(
+            rowId: 2, guid: "collision-2", text: "second slice turn",
+            handleId: "+15206099095", service: "iMessage",
+            receivedAt: "2026-07-03T11:59:00.000Z", attachments: []
+        )]
+    ])
+    let backend = AggregatorRecordingCodexBackend(response: "done", sessionIdToReturn: "sess-slice")
+    let fixedNow = DateCodec.parse("2026-07-03T12:00:00.000Z")!
+    let service = BridgeService(
+        paths: paths,
+        stores: stores,
+        makeSource: { _ in source },
+        makeReplySink: { _ in AggregatorCapturingReplySink() },
+        makeCodex: { _ in backend },
+        now: { fixedNow }
+    )
+    try await service.initialize()
+
+    _ = try await service.tick()
+    let first = try await waitForAggregatorState(stores) { state in
+        state.thread(forKey: "slice-2026-07-03-day-2")?.activeJob == nil
+            && backend.invocationsSnapshot().count == 1
+    }
+    try expect(first.thread(forKey: deterministicId)?.timeSliceId == nil, "a colliding legacy record is never repurposed as a slice")
+    try expect(first.thread(forKey: deterministicId)?.codexThreadId == "legacy-collision-session", "the colliding legacy UUID remains untouched")
+    try expect(first.thread(forKey: "slice-2026-07-03-day-2")?.timeSliceId == deterministicId, "the suffixed registry record persists deterministic slice identity")
+    try expect(backend.invocationsSnapshot().first?.sessionId == nil, "the new slice does not resume the colliding legacy UUID")
+
+    _ = try await service.tick()
+    _ = try await waitForAggregatorState(stores) { state in
+        backend.invocationsSnapshot().count == 2
+            && state.thread(forKey: "slice-2026-07-03-day-2")?.activeJob == nil
+    }
+    try expect(backend.invocationsSnapshot().last?.sessionId == "sess-slice", "later work finds the slice by timeSliceId and reuses its exact UUID")
+}
+
+func testCollidingSliceBatchesCanonicalizeBeforeQueueGating() async throws {
+    let paths = testPaths()
+    try ensureRuntimeDirectories(paths)
+    let stores = RuntimeStores(paths: paths)
+    var config = defaultBridgeConfig(paths: paths)
+    config.allowedSender = "+15206099095"
+    config.batchWindowMs = 1
+    try stores.config.save(config)
+    let deterministicId = "slice-2026-07-03-day"
+    var legacyCollision = BridgeThread.forTesting(key: deterministicId)
+    legacyCollision.cwd = config.codex.cwd
+    legacyCollision.codexThreadId = "legacy-collision-session"
+    var seeded = defaultBridgeState()
+    seeded.upsertThread(legacyCollision)
+    try stores.state.save(seeded)
+
+    // The second Message finalizes the first batch, then /status finalizes the
+    // second one. Both slice batches reach the job queue before lazy creation.
+    let source = AggregatorQueueMessageSource(messages: [
+        MessageItem(
+            rowId: 1, guid: "queued-collision-1", text: "first queued slice turn",
+            handleId: "+15206099095", service: "iMessage",
+            receivedAt: "2026-07-03T11:00:00.000Z", attachments: []
+        ),
+        MessageItem(
+            rowId: 2, guid: "queued-collision-2", text: "second queued slice turn",
+            handleId: "+15206099095", service: "iMessage",
+            receivedAt: "2026-07-03T11:30:00.000Z", attachments: []
+        ),
+        MessageItem(
+            rowId: 3, guid: "queued-collision-status", text: "/status",
+            handleId: "+15206099095", service: "iMessage",
+            receivedAt: "2026-07-03T11:30:01.000Z", attachments: []
+        )
+    ])
+    let backend = AggregatorRecordingCodexBackend(response: "done", sessionIdToReturn: "sess-slice", gated: true)
+    let fixedNow = DateCodec.parse("2026-07-03T12:00:00.000Z")!
+    let service = BridgeService(
+        paths: paths,
+        stores: stores,
+        makeSource: { _ in source },
+        makeReplySink: { _ in AggregatorCapturingReplySink() },
+        makeCodex: { _ in backend },
+        now: { fixedNow }
+    )
+    try await service.initialize()
+
+    _ = try await service.tick()
+    try await waitForAggregatorInvocations(backend, count: 1)
+    let running = try stores.state.load()
+    try expect(backend.invocationsSnapshot().count == 1, "canonical queue gating starts only the first colliding slice batch")
+    try expect(running.thread(forKey: "slice-2026-07-03-day-2")?.activeJob?.promptPreview == "first queued slice turn", "the first batch remains the slice's sole active job")
+
+    backend.release()
+    _ = try await waitForAggregatorState(stores) { state in
+        state.thread(forKey: "slice-2026-07-03-day-2")?.activeJob == nil
+    }
+    _ = try await service.tick()
+    _ = try await waitForAggregatorState(stores) { state in
+        backend.invocationsSnapshot().count == 2
+            && state.thread(forKey: "slice-2026-07-03-day-2")?.activeJob == nil
+    }
+    try expect(backend.invocationsSnapshot().last?.sessionId == "sess-slice", "the second pre-creation batch waits and then resumes the first batch's UUID")
+}
+
+/// Receipt-time conversation slices never target pinned automation threads.
+func testReceiptTimeSliceExcludesPinnedAutomationThreads() async throws {
     let paths = testPaths()
     try ensureRuntimeDirectories(paths)
     let stores = RuntimeStores(paths: paths)
@@ -413,19 +557,165 @@ func testStickyContinuityExcludesPinnedAutomationThreads() async throws {
 
     _ = try await service.tick()
     let final = try await waitForAggregatorState(stores) { state in
-        state.thread(forKey: "fix-the-sticky-header") != nil
-            && state.thread(forKey: "fix-the-sticky-header")?.activeJob == nil
+        state.thread(forKey: "slice-2026-07-03-day") != nil
+            && state.thread(forKey: "slice-2026-07-03-day")?.activeJob == nil
     }
     try expect(backend.invocationsSnapshot().first?.sessionId == nil, "the new thread never resumes the automation's heartbeat session")
     try expect(final.thread(forKey: "morning-digest")?.activeJob == nil, "the pinned automation thread never receives the batch")
     try expect(final.threads?.count == 2, "an unanchored message beside only a pinned thread opens a fresh thread")
 }
 
-/// Sticky continuity routes an unanchored batch into a RUNNING thread: the
-/// items land in that thread's keyed pending batch (no second concurrent
-/// job), the sender gets exactly one queued ack, and the batch runs after
-/// the job finishes.
-func testStickyContinueAtRunningThreadQueuesAndAcksOnce() async throws {
+func testNotesToSelfRoutesToStablePinnedThread() async throws {
+    let paths = testPaths()
+    try ensureRuntimeDirectories(paths)
+    let stores = RuntimeStores(paths: paths)
+    var config = defaultBridgeConfig(paths: paths)
+    config.allowedSender = "+15206099095"
+    config.batchWindowMs = 1
+    try stores.config.save(config)
+    let attachmentPath = paths.tmpDir.appendingPathComponent("bog-sketch.txt")
+    try Data("bog".utf8).write(to: attachmentPath)
+    let source = AggregatorStagedMessageSource(stages: [
+        [MessageItem(
+            rowId: 1, guid: "note-1", text: "Note to self: bog pattern library",
+            handleId: "+15206099095", service: "iMessage",
+            receivedAt: "2026-07-03T11:58:00.000Z",
+            attachments: [AttachmentRef(
+                attachmentId: 1, transferName: "bog-sketch.txt", mimeType: "text/plain",
+                uti: nil, absolutePath: attachmentPath.path, kind: "other", exists: true
+            )]
+        )],
+        [MessageItem(
+            rowId: 2, guid: "note-2", text: "NOTES TO SELF: bogkits",
+            handleId: "+15206099095", service: "iMessage",
+            receivedAt: "2026-07-03T11:59:00.000Z", attachments: []
+        )],
+        [MessageItem(
+            rowId: 3, guid: "plain-3", text: "Develop the sticky header",
+            handleId: "+15206099095", service: "iMessage",
+            receivedAt: "2026-07-03T11:59:30.000Z", attachments: []
+        )]
+    ])
+    let sink = AggregatorCapturingReplySink()
+    let backend = AggregatorRecordingCodexBackend(response: "captured", sessionIdToReturn: "sess-notes")
+    let fixedNow = DateCodec.parse("2026-07-03T12:00:00.000Z")!
+    let service = BridgeService(
+        paths: paths,
+        stores: stores,
+        makeSource: { _ in source },
+        makeReplySink: { _ in sink },
+        makeCodex: { _ in backend },
+        now: { fixedNow }
+    )
+    try await service.initialize()
+
+    _ = try await service.tick()
+    _ = try await waitForAggregatorState(stores) { state in
+        backend.invocationsSnapshot().count == 1 && state.runningThreads().isEmpty
+    }
+    _ = try await service.tick()
+    _ = try await waitForAggregatorState(stores) { state in
+        backend.invocationsSnapshot().count == 2 && state.runningThreads().isEmpty
+    }
+    _ = try await service.tick()
+    let final = try await waitForAggregatorState(stores) { state in
+        backend.invocationsSnapshot().count == 3 && state.runningThreads().isEmpty
+    }
+
+    let notes = final.thread(forKey: "notes-to-self")
+    try expect(notes?.displayName == "Notes to Self", "notes use the durable display name")
+    try expect(notes?.pinned == true, "notes thread is pinned")
+    try expect(notes?.timeSliceId == nil, "notes never become a Day/Night slice")
+    try expect(notes?.expiresAt == nil, "notes thread has no expiry")
+    try expect(notes?.cwd == config.codex.cwd, "notes use the configured Moss cwd")
+    try expect(final.threads?.filter { $0.key == "notes-to-self" }.count == 1, "repeated notes converge on one registry record")
+    try expect(backend.invocationsSnapshot()[1].sessionId == "sess-notes", "later notes resume the exact notes UUID")
+    try expect(final.thread(forKey: "slice-2026-07-03-day") != nil, "ordinary messages still use the receipt-time Day slice")
+    let firstPrompt = backend.invocationsSnapshot()[0].promptText
+    try expect(firstPrompt.contains("Note to self: bog pattern library"), "the complete prefixed note is preserved")
+    try expect(firstPrompt.contains(attachmentPath.path), "the note preserves its attachment path")
+    try expect(sink.repliesSnapshot().prefix(2).allSatisfy { $0 == "Noted." }, "successful notes receive only the exact acknowledgment")
+}
+
+func testFailedNotesToSelfCaptureDoesNotAcknowledgeSuccess() async throws {
+    let paths = testPaths()
+    try ensureRuntimeDirectories(paths)
+    let stores = RuntimeStores(paths: paths)
+    var config = defaultBridgeConfig(paths: paths)
+    config.allowedSender = "+15206099095"
+    config.batchWindowMs = 1
+    try stores.config.save(config)
+    let source = AggregatorQueueMessageSource(messages: [MessageItem(
+        rowId: 1, guid: "failed-note-1", text: "Note to self: backend failure",
+        handleId: "+15206099095", service: "iMessage",
+        receivedAt: "2026-07-03T11:59:00.000Z", attachments: []
+    )])
+    let sink = AggregatorCapturingReplySink()
+    let fixedNow = DateCodec.parse("2026-07-03T12:00:00.000Z")!
+    let service = BridgeService(
+        paths: paths,
+        stores: stores,
+        makeSource: { _ in source },
+        makeReplySink: { _ in sink },
+        makeCodex: { _ in AggregatorFailingCodexBackend() },
+        now: { fixedNow }
+    )
+    try await service.initialize()
+
+    _ = try await service.tick()
+    let final = try await waitForAggregatorState(stores) { state in
+        state.thread(forKey: "notes-to-self")?.threadStatus == .failed
+            && state.runningThreads().isEmpty
+    }
+    let replies = sink.repliesSnapshot()
+    try expect(final.thread(forKey: "notes-to-self")?.pinned == true, "failed capture keeps the durable destination")
+    try expect(!replies.contains("Noted."), "failed capture never acknowledges success")
+    try expect(replies.contains { $0.contains("I hit an error while working on that") }, "failed capture uses normal error reporting")
+}
+
+func testConcurrentFirstNotesShareOneDestination() async throws {
+    let paths = testPaths()
+    try ensureRuntimeDirectories(paths)
+    let stores = RuntimeStores(paths: paths)
+    var config = defaultBridgeConfig(paths: paths)
+    config.allowedSender = "+15206099095"
+    config.batchWindowMs = 1
+    try stores.config.save(config)
+    let source = AggregatorStagedMessageSource(stages: [
+        [MessageItem(rowId: 1, guid: "concurrent-note-1", text: "Note to self: first", handleId: "+15206099095", service: "iMessage", receivedAt: "2026-07-03T11:58:00.000Z", attachments: [])],
+        [MessageItem(rowId: 2, guid: "concurrent-note-2", text: "Note to self: second", handleId: "+15206099095", service: "iMessage", receivedAt: "2026-07-03T11:59:00.000Z", attachments: [])]
+    ])
+    let backend = AggregatorRecordingCodexBackend(response: "captured", sessionIdToReturn: "sess-concurrent-notes", gated: true)
+    let fixedNow = DateCodec.parse("2026-07-03T12:00:00.000Z")!
+    let service = BridgeService(
+        paths: paths,
+        stores: stores,
+        makeSource: { _ in source },
+        makeReplySink: { _ in AggregatorCapturingReplySink() },
+        makeCodex: { _ in backend },
+        now: { fixedNow }
+    )
+    try await service.initialize()
+
+    _ = try await service.tick()
+    try await waitForAggregatorInvocations(backend, count: 1)
+    _ = try await service.tick()
+    try expect(backend.invocationsSnapshot().count == 1, "a second first-note candidate waits behind the reserved destination")
+    let running = try stores.state.load()
+    try expect(running.threads?.filter { $0.key == "notes-to-self" }.count == 1, "concurrent first notes create one registry record")
+
+    backend.release()
+    _ = try await waitForAggregatorState(stores) { $0.runningThreads().isEmpty }
+    _ = try await service.tick()
+    _ = try await waitForAggregatorState(stores) { state in
+        backend.invocationsSnapshot().count == 2 && state.runningThreads().isEmpty
+    }
+    try expect(backend.invocationsSnapshot().last?.sessionId == "sess-concurrent-notes", "the queued note resumes the first note's UUID")
+}
+
+/// A second batch in the same RUNNING slice gets one queued ack and runs after
+/// the current turn; a different slice may run concurrently.
+func testSameSliceAtRunningThreadQueuesAndAcksOnce() async throws {
     let paths = testPaths()
     try ensureRuntimeDirectories(paths)
     let stores = RuntimeStores(paths: paths)
@@ -434,12 +724,16 @@ func testStickyContinueAtRunningThreadQueuesAndAcksOnce() async throws {
     config.batchWindowMs = 1
     try stores.config.save(config)
     var seeded = defaultBridgeState()
-    var blog = BridgeThread.forTesting(key: "blog")
+    var blog = BridgeThread.forTesting(key: "slice-2026-07-03-day")
+    blog.displayName = "July 3 (Day)"
+    blog.timeSliceId = "slice-2026-07-03-day"
+    blog.cwd = config.codex.cwd
+    blog.expiresAt = "2026-07-03T22:00:00.000Z"
     blog.codexThreadId = "sess-blog"
     seeded.upsertThread(blog)
     // A second live thread so taggedText actually prefixes 【blog】.
     seeded.upsertThread(BridgeThread.forTesting(key: "other"))
-    seeded.appendSentMessageRef(SentMessageRef(guid: "blog-guid", threadKey: "blog", sentAt: "2026-07-03T11:58:00.000Z", kind: .reply))
+    seeded.appendSentMessageRef(SentMessageRef(guid: "blog-guid", threadKey: blog.key, sentAt: "2026-07-03T11:58:00.000Z", kind: .reply))
     try stores.state.save(seeded)
     let source = AggregatorStagedMessageSource(stages: [
         [MessageItem(
@@ -471,15 +765,12 @@ func testStickyContinueAtRunningThreadQueuesAndAcksOnce() async throws {
     try await waitForAggregatorInvocations(backend, count: 1)
 
     _ = try await service.tick()
-    let queued = try await waitForAggregatorState(stores) { state in
-        state.pendingBatches?.contains { batch in
-            batch.threadKey == "blog" && batch.items.contains { $0.text == "also update the header" }
-        } == true
-    }
-    try expect(queued.thread(forKey: "blog")?.activeJob != nil, "the running job is untouched by the re-queued batch")
+    let queued = try stores.state.load()
+    try expect(queued.thread(forKey: blog.key)?.activeJob != nil, "the running slice job is untouched by the queued batch")
+    try expect(queued.pendingBatches?.isEmpty != false, "the finalized follow-up lives in the in-memory job queue while its slice is running")
     let acks = sink.repliesSnapshot().filter { $0.contains(steeringQueuedAckText) }
     try expect(acks.count == 1, "the re-queued batch acks exactly once, got \(acks.count)")
-    try expect(acks.first == "【blog】 \(steeringQueuedAckText)", "the ack is tagged with the running thread's name")
+    try expect(acks.first?.contains(steeringQueuedAckText) == true, "the ack describes same-slice queueing")
 
     // Another tick before release: the finalized batch stays gated behind
     // the running job — no second invocation yet.
@@ -488,18 +779,209 @@ func testStickyContinueAtRunningThreadQueuesAndAcksOnce() async throws {
 
     backend.release()
     _ = try await waitForAggregatorState(stores) { state in
-        state.thread(forKey: "blog")?.activeJob == nil
+        state.thread(forKey: blog.key)?.activeJob == nil
     }
     _ = try await service.tick()
     let final = try await waitForAggregatorState(stores) { state in
-        backend.invocationsSnapshot().count == 2 && state.thread(forKey: "blog")?.activeJob == nil
+        backend.invocationsSnapshot().count == 2 && state.thread(forKey: blog.key)?.activeJob == nil
     }
     let queuedJob = backend.invocationsSnapshot().last
     try expect(queuedJob?.promptText.contains("also update the header") == true, "the queued batch runs after the job finishes and carries the routed text")
     try expect(queuedJob?.sessionId == "sess-blog-2", "the queued batch resumes blog's updated Codex session")
     try expect(final.threads?.count == 2, "no new thread is created by continue-at-running routing")
     try expect(sink.repliesSnapshot().filter { $0.contains(steeringQueuedAckText) }.count == 1, "running the queued batch never re-acks")
-    try expect(final.thread(forKey: "blog")?.summary == "also update the header", "completion of the queued batch refreshes the summary")
+    try expect(final.thread(forKey: blog.key)?.summary == "also update the header", "completion of the queued batch refreshes the summary")
+}
+
+func testBoundarySplitStartsNewSliceWhileOldSliceRuns() async throws {
+    let paths = testPaths()
+    try ensureRuntimeDirectories(paths)
+    let stores = RuntimeStores(paths: paths)
+    var config = defaultBridgeConfig(paths: paths)
+    config.allowedSender = "+15206099095"
+    config.batchWindowMs = 1
+    try stores.config.save(config)
+    let source = AggregatorStagedMessageSource(stages: [
+        [MessageItem(
+            rowId: 1, guid: "night-1", text: "finish the overnight task",
+            handleId: "+15206099095", service: "iMessage",
+            receivedAt: "2026-07-03T09:59:59.000Z", attachments: []
+        )],
+        [MessageItem(
+            rowId: 2, guid: "day-2", text: "start the daytime task",
+            handleId: "+15206099095", service: "iMessage",
+            receivedAt: "2026-07-03T10:00:00.000Z", attachments: []
+        )]
+    ])
+    let backend = AggregatorRecordingCodexBackend(response: "done", sessionIdToReturn: "sess-boundary", gated: true)
+    let fixedNow = DateCodec.parse("2026-07-03T10:00:01.000Z")!
+    let service = BridgeService(
+        paths: paths,
+        stores: stores,
+        makeSource: { _ in source },
+        makeReplySink: { _ in AggregatorCapturingReplySink() },
+        makeCodex: { _ in backend },
+        now: { fixedNow }
+    )
+    try await service.initialize()
+
+    _ = try await service.tick()
+    try await waitForAggregatorInvocations(backend, count: 1)
+    _ = try await service.tick()
+    try await waitForAggregatorInvocations(backend, count: 2)
+
+    let overlapping = try stores.state.load()
+    let nightKey = "slice-2026-07-02-night"
+    let dayKey = "slice-2026-07-03-day"
+    try expect(overlapping.thread(forKey: nightKey)?.activeJob != nil, "pre-boundary work keeps running in the Night task")
+    try expect(overlapping.thread(forKey: dayKey)?.activeJob != nil, "the first post-boundary Message starts the Day task immediately")
+    try expect(backend.invocationsSnapshot().allSatisfy { $0.sessionId == nil }, "both lazily-created boundary tasks start without title discovery or reuse")
+
+    backend.release()
+    let final = try await waitForAggregatorState(stores) { state in
+        state.thread(forKey: nightKey)?.activeJob == nil && state.thread(forKey: dayKey)?.activeJob == nil
+    }
+    try expect(final.thread(forKey: nightKey)?.closedAt != nil, "the historical Night slice closes after its in-flight work finishes")
+    try expect(final.thread(forKey: dayKey)?.closedAt == nil, "the current Day slice remains open")
+}
+
+func testDelayedHistoricalMessageResumesAndReclosesSlice() async throws {
+    let paths = testPaths()
+    try ensureRuntimeDirectories(paths)
+    let stores = RuntimeStores(paths: paths)
+    var config = defaultBridgeConfig(paths: paths)
+    config.allowedSender = "+15206099095"
+    config.batchWindowMs = 1
+    try stores.config.save(config)
+    var seeded = defaultBridgeState()
+    seeded.upsertThread(BridgeThread(
+        key: "slice-2026-07-02-night",
+        displayName: "July 2 (Night)",
+        recipient: "+15206099095",
+        service: "iMessage",
+        cwd: config.codex.cwd,
+        codexThreadId: "sess-historical",
+        timeSliceId: "slice-2026-07-02-night",
+        createdAt: "2026-07-03T01:00:00.000Z",
+        lastActivityAt: "2026-07-03T02:00:00.000Z",
+        expiresAt: "2026-07-03T10:00:00.000Z",
+        closedAt: "2026-07-03T10:00:00.000Z"
+    ))
+    try stores.state.save(seeded)
+    let source = AggregatorQueueMessageSource(messages: [MessageItem(
+        rowId: 8, guid: "delayed-8", text: "this arrived late but belongs overnight",
+        handleId: "+15206099095", service: "iMessage",
+        receivedAt: "2026-07-03T09:30:00.000Z", attachments: []
+    )])
+    let backend = AggregatorRecordingCodexBackend(response: "historical done", sessionIdToReturn: "sess-historical")
+    let fixedNow = DateCodec.parse("2026-07-03T12:00:00.000Z")!
+    let service = BridgeService(
+        paths: paths,
+        stores: stores,
+        makeSource: { _ in source },
+        makeReplySink: { _ in AggregatorCapturingReplySink() },
+        makeCodex: { _ in backend },
+        now: { fixedNow }
+    )
+    try await service.initialize()
+    _ = try await service.tick()
+
+    let final = try await waitForAggregatorState(stores) { state in
+        state.thread(forKey: "slice-2026-07-02-night")?.activeJob == nil
+            && backend.invocationsSnapshot().count == 1
+    }
+    try expect(backend.invocationsSnapshot().first?.sessionId == "sess-historical", "delayed work resumes the exact persisted historical UUID")
+    try expect(final.thread(forKey: "slice-2026-07-02-night")?.expiresAt == "2026-07-03T10:00:00.000Z", "successful delayed work cannot extend fixed expiry")
+    try expect(final.thread(forKey: "slice-2026-07-02-night")?.closedAt != nil, "historical task closes again immediately after completion")
+}
+
+func testInvalidReceiptTimestampFallsBackToProcessingTime() async throws {
+    let paths = testPaths()
+    try ensureRuntimeDirectories(paths)
+    let stores = RuntimeStores(paths: paths)
+    var config = defaultBridgeConfig(paths: paths)
+    config.allowedSender = "+15206099095"
+    config.batchWindowMs = 1
+    try stores.config.save(config)
+    let source = AggregatorQueueMessageSource(messages: [
+        MessageItem(
+            rowId: 3, guid: "invalid-time-3", text: "route me anyway",
+            handleId: "+15206099095", service: "iMessage",
+            receivedAt: "definitely-not-an-iso-date", attachments: []
+        ),
+        MessageItem(
+            rowId: 4, guid: "status-after-invalid-4", text: "/status",
+            handleId: "+15206099095", service: "iMessage",
+            receivedAt: "2026-07-03T12:00:00.000Z", attachments: []
+        )
+    ])
+    let backend = AggregatorRecordingCodexBackend(response: "fallback done", sessionIdToReturn: "sess-fallback")
+    let fixedNow = DateCodec.parse("2026-07-03T12:00:00.000Z")!
+    let service = BridgeService(
+        paths: paths,
+        stores: stores,
+        makeSource: { _ in source },
+        makeReplySink: { _ in AggregatorCapturingReplySink() },
+        makeCodex: { _ in backend },
+        now: { fixedNow }
+    )
+    try await service.initialize()
+    _ = try await service.tick()
+    _ = try await waitForAggregatorState(stores) { state in
+        state.thread(forKey: "slice-2026-07-03-day")?.activeJob == nil
+            && backend.invocationsSnapshot().count == 1
+    }
+    let logURL = paths.logsDir.appendingPathComponent("swift-helper.log")
+    let log = (try? String(contentsOf: logURL, encoding: .utf8)) ?? ""
+    try expect(log.contains("invalid receivedAt timestamp"), "invalid receipt timestamps emit a helper warning")
+    try expect(log.contains("invalid-time-3"), "timestamp warning identifies the affected Message")
+}
+
+func testStartupCutoverClosesOnlyMismatchedConversationalThreads() async throws {
+    let paths = testPaths()
+    try ensureRuntimeDirectories(paths)
+    let stores = RuntimeStores(paths: paths)
+    let oldCwd = paths.projectRoot.appendingPathComponent("Codex Misc")
+    let mossCwd = paths.projectRoot.appendingPathComponent("Moss")
+    try FileManager.default.createDirectory(at: oldCwd, withIntermediateDirectories: true)
+    try FileManager.default.createDirectory(at: mossCwd, withIntermediateDirectories: true)
+    var config = defaultBridgeConfig(paths: paths)
+    config.allowedSender = "+15206099095"
+    config.codex.cwd = mossCwd.path
+    try stores.config.save(config)
+
+    var seeded = defaultBridgeState()
+    var oldOpen = BridgeThread.forTesting(key: "old-open")
+    oldOpen.cwd = oldCwd.path
+    var matching = BridgeThread.forTesting(key: "matching")
+    matching.cwd = mossCwd.path
+    var pinned = BridgeThread.forTesting(key: "automation")
+    pinned.cwd = oldCwd.path
+    pinned.pinned = true
+    var historical = BridgeThread.forTesting(key: "historical")
+    historical.cwd = oldCwd.path
+    historical.closedAt = "2026-07-01T00:00:00.000Z"
+    var legacyNoCwd = BridgeThread.forTesting(key: "legacy-no-cwd")
+    legacyNoCwd.cwd = nil
+    for thread in [oldOpen, matching, pinned, historical, legacyNoCwd] { seeded.upsertThread(thread) }
+    try stores.state.save(seeded)
+    let fixedNow = DateCodec.parse("2026-07-03T12:00:00.000Z")!
+    let service = BridgeService(
+        paths: paths,
+        stores: stores,
+        makeSource: { _ in AggregatorEmptyMessageSource() },
+        makeReplySink: { _ in AggregatorCapturingReplySink() },
+        makeCodex: { _ in AggregatorUnusedCodexBackend() },
+        now: { fixedNow }
+    )
+    try await service.initialize()
+
+    let final = try stores.state.load()
+    try expect(final.thread(forKey: "old-open")?.closedAt == DateCodec.iso(fixedNow), "cutover closes an open conversational record bound to the old cwd")
+    try expect(final.thread(forKey: "matching")?.closedAt == nil, "cutover keeps an open conversation already bound to configured cwd")
+    try expect(final.thread(forKey: "automation")?.closedAt == nil, "cutover leaves pinned automation records untouched")
+    try expect(final.thread(forKey: "historical")?.closedAt == "2026-07-01T00:00:00.000Z", "cutover preserves an existing historical tombstone")
+    try expect(final.thread(forKey: "legacy-no-cwd")?.closedAt == nil, "cutover does not guess about a legacy record with no saved cwd")
 }
 
 func testSingleLiveThreadOmitsTag() async throws {
@@ -820,14 +1302,24 @@ func testStatusListsEachRunningThread() async throws {
     try expect(singleText.contains("Threads: 1 live (1 running)"), "single-running-thread /status still appends the compact registry summary")
 }
 
-private func waitForAggregatorState(_ stores: RuntimeStores, timeout: TimeInterval = 10, condition: (BridgeState) -> Bool) async throws -> BridgeState {
+private func waitForAggregatorState(
+    _ stores: RuntimeStores,
+    timeout: TimeInterval = 10,
+    file: StaticString = #fileID,
+    line: UInt = #line,
+    condition: (BridgeState) -> Bool
+) async throws -> BridgeState {
     let deadline = Date().addingTimeInterval(timeout)
+    var latest = try stores.state.load()
     while Date() < deadline {
-        let state = try stores.state.load()
-        if condition(state) { return state }
+        latest = try stores.state.load()
+        if condition(latest) { return latest }
         try await Task.sleep(nanoseconds: 20_000_000)
     }
-    throw TestFailure(description: "Timed out waiting for bridge state condition")
+    let threadSummary = (latest.threads ?? []).map {
+        "\($0.key){slice=\($0.timeSliceId ?? "nil"),job=\($0.activeJob?.jobId ?? "nil"),closed=\($0.closedAt ?? "nil")}"
+    }.joined(separator: ", ")
+    throw TestFailure(description: "Timed out waiting for bridge state condition at \(file):\(line); threads=[\(threadSummary)]")
 }
 
 private func waitForAggregatorReplies(_ sink: AggregatorCapturingReplySink, count: Int, timeout: TimeInterval = 10) async throws -> [String] {
@@ -897,8 +1389,8 @@ func testMessageSourceReadsReplyAndTapbackColumns() async throws {
     VALUES (10, 'guid-10', 'plain message', 0, 1000000009, 'iMessage', 1);
     INSERT INTO message (ROWID, guid, text, is_from_me, date, service, handle_id, thread_originator_guid)
     VALUES (11, 'guid-11', 'continue with the sticky header', 0, 1000000010, 'iMessage', 1, 'bridge-sent-1');
-    INSERT INTO message (ROWID, guid, text, is_from_me, date, service, handle_id, associated_message_guid, associated_message_type)
-    VALUES (12, 'guid-12', '', 0, 1000000011, 'iMessage', 1, 'p:0/bridge-sent-1', 2001);
+    INSERT INTO message (ROWID, guid, text, is_from_me, date, service, handle_id, associated_message_guid, associated_message_type, associated_message_emoji)
+    VALUES (12, 'guid-12', '', 0, 1000000011, 'iMessage', 1, 'p:0/bridge-sent-1', 2006, '🕊️');
     INSERT INTO message (ROWID, guid, text, is_from_me, date, service, handle_id, associated_message_type)
     VALUES (13, 'guid-13', 'normal message with explicit zero type', 0, 1000000012, 'iMessage', 1, 0);
     """)
@@ -911,7 +1403,8 @@ func testMessageSourceReadsReplyAndTapbackColumns() async throws {
     let reply = messages.first { $0.guid == "guid-11" }
     try expect(reply?.threadOriginatorGuid == "bridge-sent-1", "inline reply carries its originator guid")
     let tapback = messages.first { $0.guid == "guid-12" }
-    try expect(tapback?.associatedMessageType == 2001, "tapback type is read")
+    try expect(tapback?.associatedMessageType == 2006, "custom emoji tapback type is read")
+    try expect(tapback?.associatedMessageEmoji == "🕊️", "custom tapback emoji is read")
     try expect(normalizedAssociatedMessageGuid(tapback?.associatedMessageGuid) == "bridge-sent-1", "p:0/ prefix is stripped")
     try expect(messages.first { $0.guid == "guid-10" }?.threadOriginatorGuid == nil, "plain message has no originator")
 }
@@ -1109,6 +1602,8 @@ private final class AggregatorRecordingCodexBackend: CodexBackend, @unchecked Se
     struct Invocation {
         var sessionId: String?
         var promptText: String
+        var threadName: String?
+        var threadNamePolicy: ThreadNamePolicy
     }
 
     private let lock = NSLock()
@@ -1148,7 +1643,12 @@ private final class AggregatorRecordingCodexBackend: CodexBackend, @unchecked Se
     }
 
     func invoke(_ request: PromptRequest, sessionId: String?, onEvent: (@Sendable (CodexStreamEvent) -> Void)?) async throws -> CodexResponse {
-        record(Invocation(sessionId: sessionId, promptText: request.promptText))
+        record(Invocation(
+            sessionId: sessionId,
+            promptText: request.promptText,
+            threadName: request.threadName,
+            threadNamePolicy: request.threadNamePolicy
+        ))
         while !isReleased() {
             try await Task.sleep(nanoseconds: 20_000_000)
         }
@@ -1159,6 +1659,12 @@ private final class AggregatorRecordingCodexBackend: CodexBackend, @unchecked Se
 private final class AggregatorUnusedCodexBackend: CodexBackend {
     func invoke(_ request: PromptRequest, sessionId: String?, onEvent: (@Sendable (CodexStreamEvent) -> Void)?) async throws -> CodexResponse {
         CodexResponse(text: "unused", sessionId: "thread-aggregator", stdout: "", stderr: "", args: [], outputPath: "")
+    }
+}
+
+private final class AggregatorFailingCodexBackend: CodexBackend {
+    func invoke(_ request: PromptRequest, sessionId: String?, onEvent: (@Sendable (CodexStreamEvent) -> Void)?) async throws -> CodexResponse {
+        throw NSError(domain: "NotesToSelfTest", code: 1, userInfo: [NSLocalizedDescriptionKey: "capture failed"])
     }
 }
 

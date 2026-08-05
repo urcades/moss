@@ -20,8 +20,7 @@ struct CodexMsgCtlSwift {
           codexmsgctl-swift stop [--remove-plist]
           codexmsgctl-swift repair [--dry-run] [--no-replay] [--max-replay N]
           codexmsgctl-swift status
-          codexmsgctl-swift configure --safety standard|permissive|preserve
-          codexmsgctl-swift configure --preserve-safety
+          codexmsgctl-swift configure [--safety standard|permissive|preserve] [--preserve-safety] [--codex-cwd PATH]
           codexmsgctl-swift doctor [--probe-computer-use]
           codexmsgctl-swift gates [--strict]
           codexmsgctl-swift trusted-gates [--runbook] [--recipient HANDLE] [--service iMessage|SMS]
@@ -36,13 +35,16 @@ struct CodexMsgCtlSwift {
     private static func configureUsage() {
         print("""
         Usage:
-          codexmsgctl-swift configure --safety standard|permissive|preserve
-          codexmsgctl-swift configure --preserve-safety
+          codexmsgctl-swift configure [--safety standard|permissive|preserve] [--preserve-safety] [--codex-cwd PATH]
 
         Safety profiles:
           standard    Restricted outgoing attachments and broker auto-clicking off.
           permissive  Full outgoing attachment access and broad broker auto-clicking on.
           preserve    Create/migrate config without changing existing safety fields.
+
+        Codex working directory:
+          --codex-cwd PATH  Use an existing absolute directory. With no safety option,
+                            existing safety settings are preserved.
         """)
     }
 
@@ -882,15 +884,12 @@ struct CodexMsgCtlSwift {
             configureUsage()
             return
         }
-        let profile = try configureSafetyProfile(parsed)
-        try ensureRuntimeDirectories(paths)
-        var config = (try? stores.config.load()) ?? defaultBridgeConfig(paths: paths)
-        migrateTrustedSenders(&config)
-        applySafetyProfile(profile, to: &config)
-        try validateConfig(config)
-        try stores.config.save(config)
+        let result = try applyConfigureCommand(parsed, paths: paths, stores: stores)
+        let profile = result.safetyProfile
+        let config = result.config
         print("Config updated: \(paths.configPath.path)")
         print("Safety profile: \(profile.rawValue)")
+        print("Codex cwd: \(config.codex.cwd)")
         print("Outgoing attachments: \(config.effectiveOutgoingAttachmentMode), roots: \(config.effectiveOutgoingAttachmentRoots.joined(separator: ", ")), extensions: \(config.effectiveOutgoingAttachmentExtensions.joined(separator: ", "))")
         let broker = config.effectivePermissionBroker
         print("Permission broker auto-clicking: \(broker.enabled ? "on" : "off"), mode: \(broker.mode)")
@@ -908,19 +907,6 @@ struct CodexMsgCtlSwift {
             maxReplay: maxReplay,
             reloadLaunchAgents: !parsed.has("--dry-run")
         )
-    }
-
-    private static func configureSafetyProfile(_ parsed: ParsedArgs) throws -> SafetyProfile {
-        if parsed.has("--preserve-safety") {
-            return .preserve
-        }
-        if let value = parsed.value("--safety") {
-            guard let profile = SafetyProfile(rawValue: value) else {
-                throw StoreError.validation("Unknown safety profile: \(value)")
-            }
-            return profile
-        }
-        return .standard
     }
 
     private static func runBrokerCommand(_ args: [String], paths: RuntimePaths) async throws {

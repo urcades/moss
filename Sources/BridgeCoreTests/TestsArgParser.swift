@@ -8,6 +8,10 @@ func runArgParserTests() throws {
     try testArgParserIntValueParsesAndRejectsNonNumeric()
     try testArgParserSmokeRecipientAndServiceOptions()
     try testArgParserConfigureSafetyValuePassthrough()
+    try testArgParserConfigureCodexCwdValuePassthrough()
+    try testConfigureCodexCwdPersistsAndPreservesSafety()
+    try testConfigureCodexCwdRejectsInvalidPathsWithoutSaving()
+    try testDoctorReportsCodexCwdValidity()
     try testArgParserCollectsPositionalsInOrder()
     try testArgParserRejectsUnexpectedPositional()
     try testArgParserKeepsFirstOccurrenceOfDuplicateOption()
@@ -153,6 +157,90 @@ func testArgParserConfigureSafetyValuePassthrough() throws {
     }
     let unknownProfile = try parseCommandArgs(["--safety", "danger"], spec: CodexMsgCtlSpec.configure)
     try expect(unknownProfile.value("--safety") == "danger", "configure passes unrecognized --safety value through for call-site validation")
+}
+
+func testArgParserConfigureCodexCwdValuePassthrough() throws {
+    let parsed = try parseCommandArgs(
+        ["--codex-cwd", "/Users/moss/Developer/Moss", "--preserve-safety"],
+        spec: CodexMsgCtlSpec.configure
+    )
+    try expect(parsed.value("--codex-cwd") == "/Users/moss/Developer/Moss", "configure parses --codex-cwd path")
+    try expect(parsed.has("--preserve-safety"), "configure combines --codex-cwd with --preserve-safety")
+
+    let missingValue = argParserFailureMessage(["--codex-cwd"], CodexMsgCtlSpec.configure)
+    try expect(missingValue?.contains("--codex-cwd") == true, "configure --codex-cwd without a value is rejected")
+}
+
+func testConfigureCodexCwdPersistsAndPreservesSafety() throws {
+    let paths = testPaths()
+    try ensureRuntimeDirectories(paths)
+    let stores = RuntimeStores(paths: paths)
+    let target = paths.projectRoot.appendingPathComponent("Moss")
+    try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+
+    var original = defaultBridgeConfig(paths: paths)
+    applySafetyProfile(.permissive, to: &original)
+    try stores.config.save(original)
+
+    let cwdOnly = try parseCommandArgs(["--codex-cwd", target.path], spec: CodexMsgCtlSpec.configure)
+    let result = try applyConfigureCommand(cwdOnly, paths: paths, stores: stores)
+    let saved = try stores.config.load()
+    try expect(result.safetyProfile == .preserve, "cwd-only configure defaults to preserving existing safety settings")
+    try expect(saved.codex.cwd == target.path, "configure saves the requested Codex cwd")
+    try expect(saved.effectiveOutgoingAttachmentMode == original.effectiveOutgoingAttachmentMode, "cwd-only configure preserves outgoing attachment mode")
+    try expect(saved.effectiveOutgoingAttachmentRoots == original.effectiveOutgoingAttachmentRoots, "cwd-only configure preserves outgoing attachment roots")
+    try expect(saved.effectivePermissionBroker == original.effectivePermissionBroker, "cwd-only configure preserves permission broker settings")
+
+    let approved = try parseCommandArgs(
+        ["--codex-cwd", target.path, "--preserve-safety"],
+        spec: CodexMsgCtlSpec.configure
+    )
+    let approvedResult = try applyConfigureCommand(approved, paths: paths, stores: stores)
+    try expect(approvedResult.safetyProfile == .preserve, "approved deployment command honors --preserve-safety")
+    try expect(approvedResult.config.codex.cwd == target.path, "approved deployment command keeps the requested cwd")
+}
+
+func testConfigureCodexCwdRejectsInvalidPathsWithoutSaving() throws {
+    let paths = testPaths()
+    try ensureRuntimeDirectories(paths)
+    let stores = RuntimeStores(paths: paths)
+    var original = defaultBridgeConfig(paths: paths)
+    applySafetyProfile(.permissive, to: &original)
+    try stores.config.save(original)
+
+    let regularFile = paths.tmpDir.appendingPathComponent("not-a-directory")
+    try Data("file".utf8).write(to: regularFile)
+    let cases = [
+        ("relative/path", "absolute"),
+        (paths.projectRoot.appendingPathComponent("missing").path, "does not exist"),
+        (regularFile.path, "not a directory")
+    ]
+    for (candidate, expectedDetail) in cases {
+        let parsed = try parseCommandArgs(["--codex-cwd", candidate], spec: CodexMsgCtlSpec.configure)
+        do {
+            _ = try applyConfigureCommand(parsed, paths: paths, stores: stores)
+            try expect(false, "invalid Codex cwd should be rejected: \(candidate)")
+        } catch let error as StoreError {
+            try expect(error.description.contains(expectedDetail), "invalid cwd error explains \(expectedDetail)")
+        }
+        let unchanged = try stores.config.load()
+        try expect(unchanged == original, "invalid cwd does not save or otherwise mutate config")
+    }
+}
+
+func testDoctorReportsCodexCwdValidity() throws {
+    let paths = testPaths()
+    try ensureRuntimeDirectories(paths)
+    let directory = paths.projectRoot.appendingPathComponent("Moss")
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let file = paths.tmpDir.appendingPathComponent("not-a-cwd")
+    try Data("file".utf8).write(to: file)
+
+    let valid = codexCwdDoctorCheck(directory.path)
+    try expect(valid.ok && valid.detail == directory.path, "Doctor accepts and reports an existing absolute Codex cwd")
+    try expect(!codexCwdDoctorCheck("relative/path").ok, "Doctor rejects a relative Codex cwd")
+    try expect(!codexCwdDoctorCheck(paths.projectRoot.appendingPathComponent("missing").path).ok, "Doctor reports a missing Codex cwd")
+    try expect(!codexCwdDoctorCheck(file.path).ok, "Doctor rejects a regular file as Codex cwd")
 }
 
 func testArgParserCollectsPositionalsInOrder() throws {

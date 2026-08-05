@@ -24,7 +24,8 @@ swift run codexmsgctl-swift configure --help
 swift run codexmsgctl-swift doctor
 ```
 
-All commands should complete successfully. Doctor may report missing macOS
+Confirm the configure help includes `--codex-cwd PATH`. All commands should
+complete successfully. Doctor may report missing macOS
 permissions on a fresh machine; grant the requested permissions and rerun Doctor
 before cutting a release.
 
@@ -50,14 +51,16 @@ brew test urcades/moss/moss
 5. Add a test sender.
 6. Remove the test sender, or replace it with the real trusted sender.
 7. Close the Trusted Senders window and confirm the menu-bar app stays alive.
-8. Confirm the selected safety profile in config:
+8. Configure the portable Codex working-directory setting for this deployment
+   while preserving its selected safety profile:
 
 ```sh
-swift run codexmsgctl-swift configure --preserve-safety
+swift run codexmsgctl-swift configure --preserve-safety --codex-cwd /Users/moss/Developer/Moss
 ```
 
-For `standard`, outgoing attachments should be `restricted` and permission
-broker auto-clicking should be `off`.
+The installed/Homebrew equivalent is `mossctl configure`. Confirm the status
+output reports that exact Codex cwd. For `standard`, outgoing attachments should
+remain `restricted` and permission broker auto-clicking should remain `off`.
 
 9. Confirm status reports the trusted sender list:
 
@@ -66,21 +69,37 @@ swift run codexmsgctl-swift status
 ```
 
 10. Send `/status` from a trusted sender and confirm the bridge replies.
-11. Send a normal prompt from a trusted sender and confirm Codex replies.
-12. Quit and reopen the menu-bar app.
-13. Run Doctor again and confirm the bridge is still healthy.
-14. Confirm helper and broker LaunchAgents remain loaded:
+11. Send a normal prompt and confirm Codex replies from a task under the Moss
+    project (`cwd=/Users/moss/Developer/Moss`). Confirm its title is exactly the
+    current `America/New_York` slice: `MMMM d (Day)` from 6:00 AM through
+    5:59:59 PM, or `MMMM d (Night)` from 6:00 PM through 5:59:59 AM using the
+    date on which the Night slice began.
+12. Send a second normal prompt in the same slice and confirm it resumes the
+    same task instead of creating another one.
+13. Send `/new` and `/reset`; confirm each returns guidance to request separate
+    work naturally, neither creates or closes a Codex task, and the next
+    ordinary prompt still routes to the current receipt-time slice.
+14. Reply to an automation delivery. Confirm the human reply runs in the
+    current Day/Night task with the delivery available as context, while the
+    automation's execution session and title remain unchanged.
+15. Rely on the deterministic test suite for delayed historical receipt-time
+    routing, invalid-timestamp processing-time fallback plus helper-log warning,
+    and 6:00 AM/6:00 PM overlap; a release smoke should not require waiting at a
+    wall-clock boundary or injecting malformed Messages data.
+16. Quit and reopen the menu-bar app.
+17. Run Doctor again and confirm the bridge is still healthy.
+18. Confirm helper and broker LaunchAgents remain loaded:
 
 ```sh
 launchctl print "gui/$(id -u)/com.moss.MessagesCodexBridge.Helper"
 launchctl print "gui/$(id -u)/com.moss.MessagesCodexBridge.PermissionBroker"
 ```
 
-15. After a logout/login or restart, confirm the helper is still loaded and
+19. After a logout/login or restart, confirm the helper is still loaded and
     `/status` still works.
-16. Confirm uninstall instructions in `docs/UNINSTALL.md` match the installed
+20. Confirm uninstall instructions in `docs/UNINSTALL.md` match the installed
     files and LaunchAgent labels.
-17. Confirm the app bundle contains `MessagesCodexBridge.icns` and Info.plist
+21. Confirm the app bundle contains `MessagesCodexBridge.icns` and Info.plist
     includes `CFBundleIconFile`.
 
 ## Release Steps

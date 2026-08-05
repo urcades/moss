@@ -1540,7 +1540,7 @@ struct BridgeCoreFocusedTests {
         state = try await waitForState(stores, timeout: 3) { state in
             state.pendingInteractiveCallback == nil && noThreadHasActiveJob(state)
         }
-        try expect(state.primarySessionThread?.codexThreadId == "thread-callback", "app-server callback smoke preserves Codex thread id")
+        try expect(state.threads?.contains { $0.codexThreadId == "thread-callback" } == true, "app-server callback smoke preserves Codex thread id even when its historical receipt-time slice recloses")
         let smokeResult = state.liveSmokeResults?.first { $0.name == "messages-app-server-callback" }
         try expect(smokeResult?.status == "passed", "app-server callback smoke persists final pass status")
         try expect(smokeResult?.threadId == "thread-callback", "app-server callback smoke persists thread id")
@@ -2872,6 +2872,21 @@ struct BridgeCoreFocusedTests {
         ::inbox-item{title="Morning digest" summary="Review highlights"}
         """
         try expect(sanitizedAutomationMessage(text) == "Morning Digest\nBring an umbrella.", "automation forwarding strips Codex-only directives")
+
+        let heartbeatText = """
+        Morning Digest
+        Bring an umbrella.
+
+        <heartbeat>
+          <automation_id>morning-news-and-weather-digest</automation_id>
+          <decision>NOTIFY</decision>
+          <message>Morning digest delivered.</message>
+        </heartbeat>
+        """
+        try expect(
+            sanitizedAutomationMessage(heartbeatText) == "Morning Digest\nBring an umbrella.",
+            "automation forwarding strips a terminal heartbeat control envelope"
+        )
     }
 
     private static func testSmsUrlRecipientNormalizesPhoneNumbers() throws {
@@ -3425,7 +3440,7 @@ struct BridgeCoreFocusedTests {
         }
         try expect(state.pendingInteractiveCallback == nil, "completed callback clears pending callback state")
         try expect(noThreadHasActiveJob(state), "completed callback turn clears active job")
-        try expect(state.primarySessionThread?.codexThreadId == "thread-callback", "callback turn preserves Codex thread id")
+        try expect(state.threads?.contains { $0.codexThreadId == "thread-callback" } == true, "callback turn preserves Codex thread id even when its historical receipt-time slice recloses")
     }
 
     private static func testAppServerBackendNamesNewThreadFromPrompt() async throws {
@@ -3650,7 +3665,7 @@ struct BridgeCoreFocusedTests {
         // task (see BridgeService.runActiveCodexJob), so poll for the
         // cleared state rather than asserting immediately after the reply.
         let state = try await waitForState(stores, timeout: 3) { noThreadHasActiveJob($0) }
-        try expect(state.primarySessionThread?.codexThreadId == "thread-progress", "progress test keeps app-server thread id")
+        try expect(state.threads?.contains { $0.codexThreadId == "thread-progress" } == true, "progress test keeps app-server thread id on its fixed historical slice")
         try expect(noThreadHasActiveJob(state), "progress test clears completed active job")
     }
 
@@ -4298,7 +4313,7 @@ struct BridgeCoreFocusedTests {
         try expect(request?.promptText.contains("Can we create a new automation?") == true, "automation-looking request reaches Codex unchanged")
         try expect(request?.promptText.contains("Bridge routing guard:") == false, "automation-looking request has no routing guard")
         try expect(!FileManager.default.fileExists(atPath: paths.codexAutomationsDir.appendingPathComponent("morning-news-and-weather-digest/automation.toml").path), "normal message flow does not create native automation files")
-        try expect(state.primarySessionThread?.codexThreadId == "thread-smoke", "normal Codex job mutates Codex session")
+        try expect(state.threads?.contains { $0.codexThreadId == "thread-smoke" } == true, "normal Codex job persists its Codex thread id on the receipt-time slice")
         try expect(state.automationCreationStatus == nil, "normal message flow does not record automation creation status")
         try expect((state.automationRoutes ?? []).isEmpty, "normal message flow does not create automation routes")
     }
@@ -4703,17 +4718,16 @@ struct BridgeCoreFocusedTests {
         try await service.tick()
 
         let state = try stores.state.load()
-        // The command finalizes the pending batch into the job queue; sticky
-        // continuity routes it to the running main thread, where it is
-        // re-queued (keyed pending batch) behind the running job with one
-        // queued ack.
-        try expect(state.pendingBatches?.count == 1, "ordinary active-job text re-queues as exactly one keyed pending batch")
-        try expect(state.pendingBatches?.first?.threadKey == "main", "the re-queued batch is keyed to the running main thread")
-        try expect((state.threads ?? []).count == 1, "no second thread starts while the job runs")
+        // The command finalizes the pending batch into the job queue. Fixed
+        // receipt-time routing creates its own slice, which may run beside a
+        // legacy active task under the existing concurrency ceiling.
+        try expect(state.pendingBatches?.isEmpty != false, "ordinary active-job text leaves no sticky re-queued batch")
+        try expect(state.thread(forKey: "slice-2026-05-08-night") != nil, "ordinary text creates its deterministic receipt-time slice")
+        try expect((state.threads ?? []).count == 2, "the slice starts independently while the legacy job runs")
         try expect(state.thread(forKey: "main")?.activeJob?.jobId == "job-1", "running job is untouched by the queued follow-up")
         let replies = await sink.repliesSnapshot()
-        try expect(replies.count == 2, "queued ack plus status command cut through the active job")
-        try expect(replies.contains { $0.text.contains(steeringQueuedAckText) }, "the re-queued follow-up acks once")
+        try expect(replies.contains { $0.text.contains("Codex bridge status:") }, "status command cuts through the active job")
+        try expect(!replies.contains { $0.text.contains(steeringQueuedAckText) }, "an independent slice does not emit a same-thread queue ack")
         let reply = try expectReply(replies.first { $0.text.contains("Codex bridge status:") })
         try expect(reply.text.contains("Codex bridge status:"), "status reply header")
         try expect(reply.text.contains("Active job: running"), "status reply active job")
@@ -5236,7 +5250,8 @@ func makeSmokeMessagesDb(paths: RuntimePaths) throws -> URL {
       handle_id INTEGER,
       thread_originator_guid TEXT,
       associated_message_guid TEXT,
-      associated_message_type INTEGER
+      associated_message_type INTEGER,
+      associated_message_emoji TEXT
     );
     CREATE TABLE handle (
       ROWID INTEGER PRIMARY KEY,

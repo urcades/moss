@@ -13,9 +13,9 @@ public enum BridgeConstants {
     public static let defaultChunkSize = 1_200
     public static let defaultTimeoutMs = 15 * 60 * 1_000
     public static let defaultSessionTtlMs = 4 * 60 * 60 * 1_000
-    /// 12 hours: the primary thread's idle lifetime under sticky continuity —
-    /// unanchored messages keep continuing it all day; a fresh thread starts
-    /// only after this long a quiet gap (or via /new).
+    /// Legacy 12-hour thread TTL retained for decoding and non-slice records.
+    /// Fixed Day/Night conversation tasks ignore it and persist their civil
+    /// boundary in `BridgeThread.expiresAt`.
     public static let defaultThreadTtlMs = 12 * 60 * 60 * 1_000
     public static let defaultLongTaskProgressIntervalMs = 30_000
     public static let defaultPermissionBrokerScanIntervalMs = 500
@@ -59,6 +59,7 @@ public struct CodexConfig: Codable, Equatable, Sendable {
     public var cwd: String
     public var model: String?
     public var reasoningEffort: String?
+    public var serviceTier: String?
     public var stylePrompt: String?
     public var sandboxPolicy: String?
     public var approvalPolicy: String?
@@ -415,6 +416,8 @@ public struct MessageItem: Codable, Equatable, Sendable {
     public var threadOriginatorGuid: String?
     public var associatedMessageGuid: String?
     public var associatedMessageType: Int?
+    /// Custom reaction glyph stored by Messages for type 2006/3006.
+    public var associatedMessageEmoji: String?
     /// Text of the message a swipe-reply targets, resolved at intake from
     /// `thread_originator_guid`. Carries the focus signal into the prompt even
     /// when the target is not a bridge-indexed send (agent-sent messages, or
@@ -435,6 +438,7 @@ public struct MessageItem: Codable, Equatable, Sendable {
         threadOriginatorGuid: String? = nil,
         associatedMessageGuid: String? = nil,
         associatedMessageType: Int? = nil,
+        associatedMessageEmoji: String? = nil,
         repliedToText: String? = nil,
         repliedToIsFromMe: Bool? = nil
     ) {
@@ -448,6 +452,7 @@ public struct MessageItem: Codable, Equatable, Sendable {
         self.threadOriginatorGuid = threadOriginatorGuid
         self.associatedMessageGuid = associatedMessageGuid
         self.associatedMessageType = associatedMessageType
+        self.associatedMessageEmoji = associatedMessageEmoji
         self.repliedToText = repliedToText
         self.repliedToIsFromMe = repliedToIsFromMe
     }
@@ -748,15 +753,22 @@ public struct BridgeState: Codable, Equatable, Sendable {
     }
 }
 
+public enum ThreadNamePolicy: Equatable, Sendable {
+    case newThreadOnly
+    case enforce
+}
+
 public struct PromptRequest: Equatable, Sendable {
     public var promptText: String
     public var attachments: [AttachmentRef]
     public var threadName: String?
+    public var threadNamePolicy: ThreadNamePolicy
 
-    public init(promptText: String, attachments: [AttachmentRef], threadName: String? = nil) {
+    public init(promptText: String, attachments: [AttachmentRef], threadName: String? = nil, threadNamePolicy: ThreadNamePolicy = .newThreadOnly) {
         self.promptText = promptText
         self.attachments = attachments
         self.threadName = threadName
+        self.threadNamePolicy = threadNamePolicy
     }
 }
 
