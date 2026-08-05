@@ -5,6 +5,8 @@ import Foundation
 struct MessagesCodexBridgeHelper {
     static func main() async {
         let paths = RuntimePaths.current()
+        let metrics = RuntimeMetricsRecorder(role: .helper, snapshotDirectory: paths.runtimeMetricsDir)
+        RuntimeMetricsRegistry.configure(metrics)
         let logURL = paths.logsDir.appendingPathComponent("swift-helper.log")
         try? FileManager.default.createDirectory(at: paths.logsDir, withIntermediateDirectories: true)
         append("Helper starting.", to: logURL)

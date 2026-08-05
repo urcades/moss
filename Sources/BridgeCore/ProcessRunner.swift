@@ -36,15 +36,22 @@ public typealias ProcessOutputHandler = @Sendable (_ stream: ProcessOutputStream
 public typealias ProcessStartHandler = @Sendable (_ processIdentifier: Int32) -> Void
 
 public final class ProcessRunner: @unchecked Sendable {
-    public init() {}
+    private let metrics: any RuntimeMetricsRecording
+
+    public init(metrics: any RuntimeMetricsRecording = RuntimeMetricsRegistry.current) {
+        self.metrics = metrics
+    }
 
     public func run(_ executable: String, _ arguments: [String], cwd: String? = nil, stdin: String? = nil, timeoutMs: Int? = nil, outputInspector: ProcessOutputInspector? = nil, outputHandler: ProcessOutputHandler? = nil, onStart: ProcessStartHandler? = nil) async throws -> ProcessResult {
-        try await Task.detached {
-            try Self.runBlocking(executable, arguments, cwd: cwd, stdin: stdin, timeoutMs: timeoutMs, outputInspector: outputInspector, outputHandler: outputHandler, onStart: onStart)
+        if URL(fileURLWithPath: executable).lastPathComponent == "sqlite3" {
+            metrics.recordSQLiteQuery(mode: .cli)
+        }
+        return try await Task.detached {
+            try Self.runBlocking(executable, arguments, cwd: cwd, stdin: stdin, timeoutMs: timeoutMs, outputInspector: outputInspector, outputHandler: outputHandler, onStart: onStart, metrics: self.metrics)
         }.value
     }
 
-    private static func runBlocking(_ executable: String, _ arguments: [String], cwd: String?, stdin: String?, timeoutMs: Int?, outputInspector: ProcessOutputInspector?, outputHandler: ProcessOutputHandler?, onStart: ProcessStartHandler?) throws -> ProcessResult {
+    private static func runBlocking(_ executable: String, _ arguments: [String], cwd: String?, stdin: String?, timeoutMs: Int?, outputInspector: ProcessOutputInspector?, outputHandler: ProcessOutputHandler?, onStart: ProcessStartHandler?, metrics: any RuntimeMetricsRecording) throws -> ProcessResult {
         let process = Process()
         if executable.contains("/") {
             process.executableURL = URL(fileURLWithPath: executable)
@@ -100,6 +107,7 @@ public final class ProcessRunner: @unchecked Sendable {
             stderrPipe.fileHandleForReading.readabilityHandler = nil
             throw ProcessRunnerError.failedToStart("Failed to start \(executable): \(error.localizedDescription)")
         }
+        metrics.recordProcessLaunch()
         onStart?(process.processIdentifier)
 
         if let stdin, let inputPipe {
@@ -130,8 +138,10 @@ public final class ProcessRunner: @unchecked Sendable {
         }
 
         let result = ProcessResult(stdout: output.stdout(), stderr: output.stderr(), exitCode: process.terminationStatus)
+        metrics.recordProcessOutput(stdoutBytes: output.stdoutByteCount(), stderrBytes: output.stderrByteCount())
 
         if timedOut.get() {
+            metrics.recordProcessTimeout()
             throw ProcessRunnerError.timedOut("\(executable) timed out after \(timeoutMs ?? 0)ms")
         }
 
@@ -150,13 +160,21 @@ public final class ProcessRunner: @unchecked Sendable {
     /// Unlike `run`, a non-zero exit is not an error — callers inspect the
     /// output (or use `runSyncResult` when the exit code matters).
     public func runSync(_ executable: String, _ arguments: [String], timeoutMs: Int? = 10_000) throws -> String {
-        try Self.runSyncResult(executable, arguments, timeoutMs: timeoutMs).stdout
+        if URL(fileURLWithPath: executable).lastPathComponent == "sqlite3" {
+            metrics.recordSQLiteQuery(mode: .cli)
+        }
+        return try Self.runSyncResult(executable, arguments, timeoutMs: timeoutMs, metrics: metrics).stdout
     }
 
     /// Blocking core shared by `runSync` and the process-cleanup command
     /// seam. Returns the trimmed stdout plus exit code; throws only on
     /// launch failure or timeout.
-    static func runSyncResult(_ executable: String, _ arguments: [String], timeoutMs: Int?) throws -> ProcessResult {
+    static func runSyncResult(
+        _ executable: String,
+        _ arguments: [String],
+        timeoutMs: Int?,
+        metrics: any RuntimeMetricsRecording = RuntimeMetricsRegistry.current
+    ) throws -> ProcessResult {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
@@ -165,6 +183,7 @@ public final class ProcessRunner: @unchecked Sendable {
         process.standardError = Pipe()
         let timedOut = AtomicFlag()
         try process.run()
+        metrics.recordProcessLaunch()
         if let timeoutMs, timeoutMs > 0 {
             DispatchQueue.global().asyncAfter(deadline: .now() + .milliseconds(timeoutMs)) {
                 if process.isRunning {
@@ -175,11 +194,14 @@ public final class ProcessRunner: @unchecked Sendable {
         }
         let output = pipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
+        metrics.recordProcessOutput(stdoutBytes: output.count, stderrBytes: 0)
         if timedOut.get() {
+            metrics.recordProcessTimeout()
             throw ProcessRunnerError.timedOut("\(executable) timed out after \(timeoutMs ?? 0)ms")
         }
         let text = String(data: output, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return ProcessResult(stdout: text, stderr: "", exitCode: process.terminationStatus)
+        let result = ProcessResult(stdout: text, stderr: "", exitCode: process.terminationStatus)
+        return result
     }
 }
 
@@ -212,6 +234,18 @@ private final class ProcessOutputBuffer: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return String(data: stderrData, encoding: .utf8) ?? ""
+    }
+
+    func stdoutByteCount() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return stdoutData.count
+    }
+
+    func stderrByteCount() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return stderrData.count
     }
 
     func combined() -> String {

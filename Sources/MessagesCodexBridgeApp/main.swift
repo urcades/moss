@@ -7,6 +7,7 @@ import ServiceManagement
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let paths = RuntimePaths.current()
+    private lazy var metrics = RuntimeMetricsRecorder(role: .app, snapshotDirectory: paths.runtimeMetricsDir)
     private var doctorWindow: NSWindow?
     private var trustedSendersWindow: TrustedSendersWindowController?
     private var appVersion: String {
@@ -14,6 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        RuntimeMetricsRegistry.configure(metrics)
         configureStatusItemButton()
         rebuildMenu()
         Task { await bootstrapQuietly() }
@@ -21,6 +23,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         false
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        metrics.flushForCleanShutdown()
     }
 
     private func configureStatusItemButton() {
@@ -160,7 +166,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let executable = FileManager.default.fileExists(atPath: paths.installedPermissionBrokerExecutablePath.path)
                 ? paths.installedPermissionBrokerExecutablePath.path
                 : paths.builtPermissionBrokerExecutablePath.path
-            _ = try? await ProcessRunner().run(executable, ["--dry-run-scan"])
+            _ = try? await ProcessRunner(metrics: metrics).run(executable, ["--dry-run-scan"])
             await MainActor.run { showPermissionBrokerStatus() }
         }
     }

@@ -27,6 +27,10 @@ public struct RuntimePaths: Equatable, Sendable {
     public var installedPermissionBrokerExecutablePath: URL
     public var defaultMessagesDbPath: URL
 
+    public var runtimeMetricsDir: URL {
+        stateDir.appendingPathComponent("runtime-metrics", isDirectory: true)
+    }
+
     public static func current(projectRoot: URL? = nil, environment: [String: String] = ProcessInfo.processInfo.environment) -> RuntimePaths {
         let home = URL(fileURLWithPath: NSHomeDirectory())
         let root = projectRoot ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath)

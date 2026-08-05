@@ -155,7 +155,13 @@ public func streamPublishRawTextHash(_ text: String) -> String {
     return digest.map { String(format: "%02x", $0) }.joined()
 }
 
-public func writeStreamPublishEvent(message: MessageItem, media: [StreamPublishEventMedia], eventJson: URL, eventId: String? = nil) throws {
+public func writeStreamPublishEvent(
+    message: MessageItem,
+    media: [StreamPublishEventMedia],
+    eventJson: URL,
+    eventId: String? = nil,
+    metrics: any RuntimeMetricsRecording = NoopRuntimeMetricsRecorder.shared
+) throws {
     struct Event: Codable {
         var id: String
         var source: String
@@ -165,6 +171,7 @@ public func writeStreamPublishEvent(message: MessageItem, media: [StreamPublishE
         var media: [StreamPublishEventMedia]
     }
     try FileManager.default.createDirectory(at: eventJson.deletingLastPathComponent(), withIntermediateDirectories: true)
+    let existed = FileManager.default.fileExists(atPath: eventJson.path)
     let event = Event(
         id: eventId ?? message.guid,
         source: "imessage",
@@ -175,6 +182,9 @@ public func writeStreamPublishEvent(message: MessageItem, media: [StreamPublishE
     )
     let data = try JSONEncoder.pretty.encode(event)
     try data.write(to: eventJson, options: .atomic)
+    if !existed {
+        metrics.recordTemporaryFileCreated(bytes: UInt64(data.count))
+    }
 }
 
 public func waitForStableStreamPublishMedia(

@@ -18,6 +18,8 @@ public final class BridgeService: @unchecked Sendable {
     let resolveStreamPublisherNPM: StreamPublishNPMResolver
     let useDefaultCodexBackend: Bool
     let now: () -> Date
+    let metrics: any RuntimeMetricsRecording
+    private let tickUptimeNanoseconds: @Sendable () -> UInt64
     // Internal (not private) so BridgeService+StreamPublish.swift can claim
     // ledger entries and enqueue publish jobs.
     let stateBox: BridgeStateBox
@@ -45,10 +47,12 @@ public final class BridgeService: @unchecked Sendable {
         streamPublisher: @escaping StreamPublisherRunner = runStreamPublisherProcess,
         resolveStreamPublisherNPM: @escaping StreamPublishNPMResolver = resolveStreamPublisherNPMPath,
         useDefaultCodexBackend: Bool = false,
-        now: @escaping () -> Date = Date.init
+        now: @escaping () -> Date = Date.init,
+        metrics: any RuntimeMetricsRecording = RuntimeMetricsRegistry.current,
+        tickUptimeNanoseconds: @escaping @Sendable () -> UInt64 = { DispatchTime.now().uptimeNanoseconds }
     ) {
         self.paths = paths
-        self.stores = stores ?? RuntimeStores(paths: paths)
+        self.stores = stores ?? RuntimeStores(paths: paths, metrics: metrics)
         self.makeSource = makeSource
         self.makeReplySink = makeReplySink
         self.makeCodex = makeCodex
@@ -59,16 +63,22 @@ public final class BridgeService: @unchecked Sendable {
         self.resolveStreamPublisherNPM = resolveStreamPublisherNPM
         self.useDefaultCodexBackend = useDefaultCodexBackend
         self.now = now
+        self.metrics = metrics
+        self.tickUptimeNanoseconds = tickUptimeNanoseconds
         self.stateBox = BridgeStateBox(defaultBridgeState())
     }
 
-    public convenience init(paths: RuntimePaths = .current()) {
+    public convenience init(
+        paths: RuntimePaths = .current(),
+        metrics: any RuntimeMetricsRecording = RuntimeMetricsRegistry.current
+    ) {
         self.init(
             paths: paths,
-            makeSource: { SQLiteMessageSource(dbPath: $0.messagesDbPath, trustedSenders: $0.effectiveTrustedSenders) },
+            makeSource: { SQLiteMessageSource(dbPath: $0.messagesDbPath, trustedSenders: $0.effectiveTrustedSenders, runner: ProcessRunner(metrics: metrics)) },
             makeReplySink: { AppleMessagesReplySink(osascriptCommand: $0.osascriptCommand, chunkSize: $0.chunkSize, messagesDbPath: $0.messagesDbPath) },
             makeCodex: { CodexAppServerBackend(config: $0, paths: paths) },
-            useDefaultCodexBackend: true
+            useDefaultCodexBackend: true,
+            metrics: metrics
         )
     }
 
@@ -107,6 +117,7 @@ public final class BridgeService: @unchecked Sendable {
     }
 
     public func runForever() async throws {
+        defer { metrics.flushForCleanShutdown() }
         try await initialize()
         var idleTicks = 0
         var currentIntervalMs = 0
@@ -130,6 +141,7 @@ public final class BridgeService: @unchecked Sendable {
     public func stop() {
         stopped = true
         cancelAllActiveCodexTasks()
+        metrics.flushForCleanShutdown()
     }
 
     private func registerActiveCodexTask(jobId: String, task: Task<Void, Never>) {
@@ -161,6 +173,13 @@ public final class BridgeService: @unchecked Sendable {
 
     @discardableResult
     public func tick() async throws -> Bool {
+        let tickStartedAt = tickUptimeNanoseconds()
+        var meaningful = false
+        defer {
+            let endedAt = tickUptimeNanoseconds()
+            metrics.recordTick(meaningful: meaningful, durationNanoseconds: endedAt &- tickStartedAt)
+            metrics.flushIfDue()
+        }
         let config = try stores.config.load()
         try await expireAndRecover(config: config)
         let fetchedMessages = try await processInboundMessages(config: config)
@@ -170,7 +189,8 @@ public final class BridgeService: @unchecked Sendable {
         maybeStartCodexSurfaceCheck(config: config)
         try pruneExpiredStreamPublishLedger()
         try saveStateSnapshot()
-        return fetchedMessages || ranQueuedJobs || hasPendingTickWork(stateBox.snapshot())
+        meaningful = fetchedMessages || ranQueuedJobs || hasPendingTickWork(stateBox.snapshot())
+        return meaningful
     }
 
     private func expireAndRecover(config: BridgeConfig) async throws {
@@ -226,6 +246,7 @@ public final class BridgeService: @unchecked Sendable {
             replySink: sink,
             now: now(),
             maximumFilesToRead: 50,
+            metrics: metrics,
             applyStateMutation: applyAutomationStateMutation,
             sendDelivery: { delivery in
                 // Delivery sends anchor to the route's pinned registry thread:
@@ -311,7 +332,12 @@ public final class BridgeService: @unchecked Sendable {
         Task { [weak self] in
             guard let self else { return }
             defer { self.clearCodexSurfaceCheckInFlight() }
-            let outcome = await runCodexSurfaceCheck(codexCommand: config.codex.command, tmpDir: self.paths.tmpDir)
+            let outcome = await runCodexSurfaceCheck(
+                codexCommand: config.codex.command,
+                tmpDir: self.paths.tmpDir,
+                runner: ProcessRunner(metrics: self.metrics),
+                metrics: self.metrics
+            )
             let decision = codexSurfaceCheckDecision(previous: self.state.codexSurfaceCheck, outcome: outcome, now: self.now())
             _ = try? self.mutateStateAndSave { state in
                 state.codexSurfaceCheck = decision.state

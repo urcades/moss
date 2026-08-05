@@ -1,0 +1,382 @@
+import Foundation
+
+public enum RuntimeProcessRole: String, Codable, Hashable, Sendable {
+    case app
+    case helper
+    case broker
+    case cli
+}
+
+public enum RuntimeSQLiteMode: Sendable {
+    case cli
+    case native
+}
+
+public struct RuntimeMetricAggregates: Codable, Equatable, Sendable {
+    public var tickCount: UInt64 = 0
+    public var meaningfulTickCount: UInt64 = 0
+    public var cumulativeTickDurationNanoseconds: UInt64 = 0
+    public var maximumTickDurationNanoseconds: UInt64 = 0
+    public var automationScanCount: UInt64 = 0
+    public var automationFilesEnumerated: UInt64 = 0
+    public var automationFilesOpened: UInt64 = 0
+    public var automationRolloutBytesRead: UInt64 = 0
+    public var stateSaveAttempts: UInt64 = 0
+    public var stateWrites: UInt64 = 0
+    public var stateSkippedUnchangedWrites: UInt64 = 0
+    public var processLaunches: UInt64 = 0
+    public var processTimeouts: UInt64 = 0
+    public var processStdoutBytes: UInt64 = 0
+    public var processStderrBytes: UInt64 = 0
+    public var sqliteCLIQueries: UInt64 = 0
+    public var sqliteNativeQueries: UInt64 = 0
+    public var brokerScans: UInt64 = 0
+    public var brokerNodesVisited: UInt64 = 0
+    public var brokerReceivedEvents: UInt64 = 0
+    public var brokerStatusWriteAttempts: UInt64 = 0
+    public var brokerStatusWrites: UInt64 = 0
+    public var temporaryFilesCreated: UInt64 = 0
+    public var temporaryFilesRemoved: UInt64 = 0
+    public var temporaryFilesCurrent: UInt64 = 0
+    public var temporaryFileBytesCurrent: UInt64 = 0
+
+    public init() {}
+}
+
+public struct RuntimeMetricsSnapshot: Codable, Equatable, Sendable {
+    public var schemaVersion: Int
+    public var processRole: RuntimeProcessRole
+    public var processStartedAt: Date
+    public var generatedAt: Date
+    public var metrics: RuntimeMetricAggregates
+
+    public init(
+        schemaVersion: Int = 1,
+        processRole: RuntimeProcessRole,
+        processStartedAt: Date,
+        generatedAt: Date,
+        metrics: RuntimeMetricAggregates
+    ) {
+        self.schemaVersion = schemaVersion
+        self.processRole = processRole
+        self.processStartedAt = processStartedAt
+        self.generatedAt = generatedAt
+        self.metrics = metrics
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case schemaVersion
+        case processRole
+        case processStartedAt
+        case generatedAt
+        case metrics
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = try container.decode(Int.self, forKey: .schemaVersion)
+        processRole = try container.decode(RuntimeProcessRole.self, forKey: .processRole)
+        let started = try container.decode(String.self, forKey: .processStartedAt)
+        let generated = try container.decode(String.self, forKey: .generatedAt)
+        guard let parsedStarted = DateCodec.parse(started),
+              let parsedGenerated = DateCodec.parse(generated) else {
+            throw DecodingError.dataCorruptedError(
+                forKey: .generatedAt,
+                in: container,
+                debugDescription: "Runtime metrics timestamps must be ISO 8601."
+            )
+        }
+        processStartedAt = parsedStarted
+        generatedAt = parsedGenerated
+        metrics = try container.decode(RuntimeMetricAggregates.self, forKey: .metrics)
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(schemaVersion, forKey: .schemaVersion)
+        try container.encode(processRole, forKey: .processRole)
+        try container.encode(DateCodec.iso(processStartedAt), forKey: .processStartedAt)
+        try container.encode(DateCodec.iso(generatedAt), forKey: .generatedAt)
+        try container.encode(metrics, forKey: .metrics)
+    }
+}
+
+public protocol RuntimeMetricsRecording: Sendable {
+    func recordTick(meaningful: Bool, durationNanoseconds: UInt64)
+    func recordAutomationScan(filesEnumerated: Int, filesOpened: Int, rolloutBytesRead: UInt64)
+    func recordStateSaveAttempt()
+    func recordStateWrite()
+    func recordStateSaveSkippedUnchanged()
+    func recordProcessLaunch()
+    func recordProcessTimeout()
+    func recordProcessOutput(stdoutBytes: Int, stderrBytes: Int)
+    func recordSQLiteQuery(mode: RuntimeSQLiteMode)
+    func recordBrokerScan(nodesVisited: Int, receivedEvents: Int, statusWriteAttempts: Int, statusWrites: Int)
+    func recordTemporaryFileCreated(bytes: UInt64)
+    func recordTemporaryFileRemoved(bytes: UInt64)
+    func flushIfDue()
+    func flushForCleanShutdown()
+}
+
+public extension RuntimeMetricsRecording {
+    func recordBrokerScan(
+        nodesVisited: Int,
+        receivedEvents: Int = 0,
+        statusWriteAttempts: Int = 0,
+        statusWrites: Int = 0
+    ) {
+        recordBrokerScan(
+            nodesVisited: nodesVisited,
+            receivedEvents: receivedEvents,
+            statusWriteAttempts: statusWriteAttempts,
+            statusWrites: statusWrites
+        )
+    }
+}
+
+public final class NoopRuntimeMetricsRecorder: RuntimeMetricsRecording, @unchecked Sendable {
+    public static let shared = NoopRuntimeMetricsRecorder()
+    private init() {}
+
+    @inline(__always) public func recordTick(meaningful: Bool, durationNanoseconds: UInt64) {}
+    @inline(__always) public func recordAutomationScan(filesEnumerated: Int, filesOpened: Int, rolloutBytesRead: UInt64) {}
+    @inline(__always) public func recordStateSaveAttempt() {}
+    @inline(__always) public func recordStateWrite() {}
+    @inline(__always) public func recordStateSaveSkippedUnchanged() {}
+    @inline(__always) public func recordProcessLaunch() {}
+    @inline(__always) public func recordProcessTimeout() {}
+    @inline(__always) public func recordProcessOutput(stdoutBytes: Int, stderrBytes: Int) {}
+    @inline(__always) public func recordSQLiteQuery(mode: RuntimeSQLiteMode) {}
+    @inline(__always) public func recordBrokerScan(nodesVisited: Int, receivedEvents: Int, statusWriteAttempts: Int, statusWrites: Int) {}
+    @inline(__always) public func recordTemporaryFileCreated(bytes: UInt64) {}
+    @inline(__always) public func recordTemporaryFileRemoved(bytes: UInt64) {}
+    @inline(__always) public func flushIfDue() {}
+    @inline(__always) public func flushForCleanShutdown() {}
+}
+
+/// Process-local composition seam. It remains a no-op until an executable
+/// selects its role and installs a recorder during startup.
+public enum RuntimeMetricsRegistry {
+    private static let storage = RuntimeMetricsRegistryStorage()
+
+    public static var current: any RuntimeMetricsRecording {
+        storage.current()
+    }
+
+    public static func configure(_ recorder: any RuntimeMetricsRecording) {
+        storage.configure(recorder)
+    }
+}
+
+private final class RuntimeMetricsRegistryStorage: @unchecked Sendable {
+    private let lock = NSLock()
+    private var recorder: any RuntimeMetricsRecording = NoopRuntimeMetricsRecorder.shared
+
+    func current() -> any RuntimeMetricsRecording {
+        lock.lock()
+        defer { lock.unlock() }
+        return recorder
+    }
+
+    func configure(_ recorder: any RuntimeMetricsRecording) {
+        lock.lock()
+        self.recorder = recorder
+        lock.unlock()
+    }
+}
+
+public typealias RuntimeMetricsSnapshotWriter = @Sendable (_ data: Data, _ destination: URL) throws -> Void
+
+public final class RuntimeMetricsRecorder: RuntimeMetricsRecording, @unchecked Sendable {
+    public static let persistenceInterval: TimeInterval = 300
+
+    private let role: RuntimeProcessRole
+    private let processStartedAt: Date
+    private let destination: URL
+    private let now: @Sendable () -> Date
+    private let writer: RuntimeMetricsSnapshotWriter
+    private let interval: TimeInterval
+    private let lock = NSLock()
+    private let flushLock = NSLock()
+    private var aggregates = RuntimeMetricAggregates()
+    private var lastFlushAttemptAt: Date
+
+    public init(
+        role: RuntimeProcessRole,
+        snapshotDirectory: URL,
+        processIdentifier: Int32 = ProcessInfo.processInfo.processIdentifier,
+        processStartedAt: Date? = nil,
+        now: @escaping @Sendable () -> Date = Date.init,
+        persistenceInterval: TimeInterval = RuntimeMetricsRecorder.persistenceInterval,
+        writer: @escaping RuntimeMetricsSnapshotWriter = RuntimeMetricsRecorder.atomicSnapshotWriter
+    ) {
+        let startedAt = processStartedAt ?? now()
+        self.role = role
+        self.processStartedAt = startedAt
+        self.destination = snapshotDirectory.appendingPathComponent("\(role.rawValue)-\(processIdentifier).json")
+        self.now = now
+        self.writer = writer
+        self.interval = persistenceInterval
+        self.lastFlushAttemptAt = startedAt
+    }
+
+    @inline(__always)
+    public func recordTick(meaningful: Bool, durationNanoseconds: UInt64) {
+        mutate { metrics in
+            metrics.tickCount &+= 1
+            if meaningful { metrics.meaningfulTickCount &+= 1 }
+            metrics.cumulativeTickDurationNanoseconds &+= durationNanoseconds
+            metrics.maximumTickDurationNanoseconds = max(metrics.maximumTickDurationNanoseconds, durationNanoseconds)
+        }
+    }
+
+    public func recordAutomationScan(filesEnumerated: Int, filesOpened: Int, rolloutBytesRead: UInt64) {
+        mutate { metrics in
+            metrics.automationScanCount &+= 1
+            metrics.automationFilesEnumerated &+= nonnegative(filesEnumerated)
+            metrics.automationFilesOpened &+= nonnegative(filesOpened)
+            metrics.automationRolloutBytesRead &+= rolloutBytesRead
+        }
+    }
+
+    public func recordStateSaveAttempt() { mutate { $0.stateSaveAttempts &+= 1 } }
+    public func recordStateWrite() { mutate { $0.stateWrites &+= 1 } }
+    public func recordStateSaveSkippedUnchanged() { mutate { $0.stateSkippedUnchangedWrites &+= 1 } }
+    public func recordProcessLaunch() { mutate { $0.processLaunches &+= 1 } }
+    public func recordProcessTimeout() { mutate { $0.processTimeouts &+= 1 } }
+
+    public func recordProcessOutput(stdoutBytes: Int, stderrBytes: Int) {
+        mutate { metrics in
+            metrics.processStdoutBytes &+= nonnegative(stdoutBytes)
+            metrics.processStderrBytes &+= nonnegative(stderrBytes)
+        }
+    }
+
+    public func recordSQLiteQuery(mode: RuntimeSQLiteMode) {
+        mutate { metrics in
+            switch mode {
+            case .cli: metrics.sqliteCLIQueries &+= 1
+            case .native: metrics.sqliteNativeQueries &+= 1
+            }
+        }
+    }
+
+    public func recordBrokerScan(nodesVisited: Int, receivedEvents: Int, statusWriteAttempts: Int, statusWrites: Int) {
+        mutate { metrics in
+            metrics.brokerScans &+= 1
+            metrics.brokerNodesVisited &+= nonnegative(nodesVisited)
+            metrics.brokerReceivedEvents &+= nonnegative(receivedEvents)
+            metrics.brokerStatusWriteAttempts &+= nonnegative(statusWriteAttempts)
+            metrics.brokerStatusWrites &+= nonnegative(statusWrites)
+        }
+    }
+
+    public func recordTemporaryFileCreated(bytes: UInt64) {
+        mutate { metrics in
+            metrics.temporaryFilesCreated &+= 1
+            metrics.temporaryFilesCurrent &+= 1
+            metrics.temporaryFileBytesCurrent &+= bytes
+        }
+    }
+
+    public func recordTemporaryFileRemoved(bytes: UInt64) {
+        mutate { metrics in
+            metrics.temporaryFilesRemoved &+= 1
+            if metrics.temporaryFilesCurrent > 0 { metrics.temporaryFilesCurrent -= 1 }
+            metrics.temporaryFileBytesCurrent = metrics.temporaryFileBytesCurrent > bytes
+                ? metrics.temporaryFileBytesCurrent - bytes
+                : 0
+        }
+    }
+
+    public func snapshot() -> RuntimeMetricsSnapshot {
+        let generatedAt = now()
+        lock.lock()
+        let metrics = aggregates
+        lock.unlock()
+        return RuntimeMetricsSnapshot(
+            processRole: role,
+            processStartedAt: processStartedAt,
+            generatedAt: generatedAt,
+            metrics: metrics
+        )
+    }
+
+    public func flushIfDue() {
+        flush(force: false)
+    }
+
+    public func flushForCleanShutdown() {
+        flush(force: true)
+    }
+
+    public static func atomicSnapshotWriter(_ data: Data, _ destination: URL) throws {
+        let fileManager = FileManager.default
+        let directory = destination.deletingLastPathComponent()
+        try fileManager.createDirectory(
+            at: directory,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        try fileManager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+        let temporary = directory.appendingPathComponent(".runtime-metrics-\(UUID().uuidString).tmp")
+        defer { try? fileManager.removeItem(at: temporary) }
+        try data.write(to: temporary, options: .atomic)
+        try fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: temporary.path)
+        if fileManager.fileExists(atPath: destination.path) {
+            _ = try fileManager.replaceItemAt(destination, withItemAt: temporary)
+        } else {
+            try fileManager.moveItem(at: temporary, to: destination)
+        }
+        try fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: destination.path)
+    }
+
+    @inline(__always)
+    private func mutate(_ body: (inout RuntimeMetricAggregates) -> Void) {
+        lock.lock()
+        body(&aggregates)
+        lock.unlock()
+    }
+
+    private func flush(force: Bool) {
+        flushLock.lock()
+        defer { flushLock.unlock() }
+        let generatedAt = now()
+        lock.lock()
+        guard force || generatedAt.timeIntervalSince(lastFlushAttemptAt) >= interval else {
+            lock.unlock()
+            return
+        }
+        lastFlushAttemptAt = generatedAt
+        let metrics = aggregates
+        lock.unlock()
+
+        let snapshot = RuntimeMetricsSnapshot(
+            processRole: role,
+            processStartedAt: processStartedAt,
+            generatedAt: generatedAt,
+            metrics: metrics
+        )
+        if let data = try? JSONEncoder.runtimeMetrics.encode(snapshot) {
+            do {
+                try writer(data, destination)
+            } catch {
+                // Metrics are diagnostic only. Bridge work must continue.
+            }
+        }
+    }
+}
+
+private extension JSONEncoder {
+    static var runtimeMetrics: JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        encoder.dateEncodingStrategy = .iso8601
+        return encoder
+    }
+}
+
+@inline(__always)
+private func nonnegative(_ value: Int) -> UInt64 {
+    UInt64(max(0, value))
+}

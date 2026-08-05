@@ -167,7 +167,13 @@ extension BridgeService {
         }
 
         do {
-            try writeStreamPublishEvent(message: message, media: media, eventJson: URL(fileURLWithPath: eventJsonPath), eventId: record.eventId ?? message.guid)
+            try writeStreamPublishEvent(
+                message: message,
+                media: media,
+                eventJson: URL(fileURLWithPath: eventJsonPath),
+                eventId: record.eventId ?? message.guid,
+                metrics: metrics
+            )
         } catch {
             try await failStreamPublish(message: message, phase: "event_json", reason: String(describing: error), processResult: nil, replySink: replySink)
             return
@@ -190,7 +196,13 @@ extension BridgeService {
             record.eventJsonPath = eventJsonPath
             record.resultJsonPath = resultJsonPath
         }
+        let resultURL = URL(fileURLWithPath: resultJsonPath)
+        let resultExisted = FileManager.default.fileExists(atPath: resultJsonPath)
         let processResult = await streamPublisher(invocation)
+        if !resultExisted,
+           let size = (try? resultURL.resourceValues(forKeys: [.fileSizeKey]))?.fileSize {
+            metrics.recordTemporaryFileCreated(bytes: UInt64(max(0, size)))
+        }
         let summary = parseStreamPublishResult(resultJsonPath: resultJsonPath, processResult: processResult)
         if summary.success, let publicUrl = summary.publicUrl {
             let finishedAt = DateCodec.iso(now())

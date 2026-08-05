@@ -7,9 +7,12 @@ import Foundation
 struct MessagesCodexPermissionBroker {
     static func main() async {
         let paths = RuntimePaths.current()
+        let metrics = RuntimeMetricsRecorder(role: .broker, snapshotDirectory: paths.runtimeMetricsDir)
+        RuntimeMetricsRegistry.configure(metrics)
+        defer { metrics.flushForCleanShutdown() }
         let stores = RuntimeStores(paths: paths)
         let config = ((try? stores.config.load()) ?? defaultBridgeConfig(paths: paths)).effectivePermissionBroker
-        let broker = PermissionBroker(paths: paths, config: config)
+        let broker = PermissionBroker(paths: paths, config: config, metrics: metrics)
 
         if CommandLine.arguments.contains("--dry-run-scan") {
             broker.scan(dryRun: true)
@@ -26,15 +29,18 @@ struct MessagesCodexPermissionBroker {
 private final class PermissionBroker {
     private let paths: RuntimePaths
     private let config: PermissionBrokerConfig
+    private let metrics: any RuntimeMetricsRecording
     private var recentActions: [String: Date] = [:]
     private var lastKnownAccessibilityTrusted: Bool?
 
-    init(paths: RuntimePaths, config: PermissionBrokerConfig) {
+    init(paths: RuntimePaths, config: PermissionBrokerConfig, metrics: any RuntimeMetricsRecording) {
         self.paths = paths
         self.config = config
+        self.metrics = metrics
     }
 
     func runForever() async {
+        defer { metrics.flushForCleanShutdown() }
         while true {
             autoreleasepool {
                 scan(dryRun: false)
@@ -44,6 +50,26 @@ private final class PermissionBroker {
     }
 
     func scan(dryRun: Bool) {
+        var nodesVisited = 0
+        var statusWriteAttempts = 0
+        var statusWrites = 0
+        defer {
+            metrics.recordBrokerScan(
+                nodesVisited: nodesVisited,
+                statusWriteAttempts: statusWriteAttempts,
+                statusWrites: statusWrites
+            )
+            metrics.flushIfDue()
+        }
+        func persistStatus(_ status: PermissionBrokerStatus) {
+            statusWriteAttempts += 1
+            do {
+                try writePermissionBrokerStatus(status, paths: paths)
+                statusWrites += 1
+            } catch {
+                // Broker status is diagnostic; the scan continues.
+            }
+        }
         let trusted = checkAccessibilityTrust()
         var status = PermissionBrokerStatus(
             running: true,
@@ -56,14 +82,14 @@ private final class PermissionBroker {
             processId: getpid()
         )
         guard trusted else {
-            try? writePermissionBrokerStatus(status, paths: paths)
+            persistStatus(status)
             return
         }
 
-        let candidates = collectPrompts()
+        let candidates = collectPrompts(nodesVisited: &nodesVisited)
         if candidates.isEmpty {
             status.lastSummary = "No permission prompts visible."
-            try? writePermissionBrokerStatus(status, paths: paths)
+            persistStatus(status)
             return
         }
 
@@ -108,7 +134,7 @@ private final class PermissionBroker {
             try? appendPermissionBrokerEvent(event, paths: paths)
             status.lastEventId = event.eventId
             status.lastSummary = "\(event.kind): \(event.ownerName) \(event.windowTitle) \(event.actionResult)"
-            try? writePermissionBrokerStatus(status, paths: paths)
+            persistStatus(status)
 
             if decision.shouldClick { break }
         }
@@ -145,7 +171,7 @@ private final class PermissionBroker {
         return recentActions[fingerprint] != nil
     }
 
-    private func collectPrompts() -> [PromptCandidate] {
+    private func collectPrompts(nodesVisited: inout Int) -> [PromptCandidate] {
         NSWorkspace.shared.runningApplications.flatMap { app -> [PromptCandidate] in
             guard !app.isTerminated else { return [] }
             let ownerBundleId = app.bundleIdentifier
@@ -155,16 +181,16 @@ private final class PermissionBroker {
             let axApp = AXUIElementCreateApplication(app.processIdentifier)
             let windows = axArray(axApp, kAXWindowsAttribute)
             return windows.compactMap { window in
-                promptCandidate(window: window, ownerName: ownerName, ownerBundleId: ownerBundleId)
+                promptCandidate(window: window, ownerName: ownerName, ownerBundleId: ownerBundleId, nodesVisited: &nodesVisited)
             }
         }
     }
 
-    private func promptCandidate(window: AXUIElement, ownerName: String, ownerBundleId: String?) -> PromptCandidate? {
+    private func promptCandidate(window: AXUIElement, ownerName: String, ownerBundleId: String?, nodesVisited: inout Int) -> PromptCandidate? {
         let role = axString(window, kAXRoleAttribute)
         let subrole = axString(window, kAXSubroleAttribute)
         let title = axString(window, kAXTitleAttribute)
-        let texts = collectTexts(window)
+        let texts = collectTexts(window, nodesVisited: &nodesVisited)
         let buttons = collectButtons(window)
         let promptText = texts
             .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
@@ -198,15 +224,16 @@ private struct AXButton {
     var element: AXUIElement
 }
 
-private func collectTexts(_ element: AXUIElement, depth: Int = 0) -> [String] {
+private func collectTexts(_ element: AXUIElement, depth: Int = 0, nodesVisited: inout Int) -> [String] {
     guard depth < 7 else { return [] }
+    nodesVisited += 1
     var texts: [String] = []
     for attr in [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute, kAXHelpAttribute] {
         let value = axString(element, attr)
         if !value.isEmpty { texts.append(value) }
     }
     for child in axArray(element, kAXChildrenAttribute) {
-        texts += collectTexts(child, depth: depth + 1)
+        texts += collectTexts(child, depth: depth + 1, nodesVisited: &nodesVisited)
     }
     return texts
 }

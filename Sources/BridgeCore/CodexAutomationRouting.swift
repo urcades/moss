@@ -165,6 +165,7 @@ public func forwardCompletedAutomationRunsOnce(
     replySink: any ReplySink,
     now: Date = Date(),
     maximumFilesToRead: Int? = 25,
+    metrics: any RuntimeMetricsRecording = NoopRuntimeMetricsRecorder.shared,
     applyStateMutation: BridgeStateMutationApplier? = nil,
     sendDelivery: ((CodexAutomationDelivery) async throws -> Void)? = nil
 ) async throws -> CodexAutomationForwardingResult {
@@ -176,7 +177,8 @@ public func forwardCompletedAutomationRunsOnce(
     let scan = completedCodexAutomationRunScan(
         in: paths.codexSessionsDir,
         routes: routes,
-        options: CodexAutomationScanOptions(maximumFilesToRead: maximumFilesToRead)
+        options: CodexAutomationScanOptions(maximumFilesToRead: maximumFilesToRead),
+        metrics: metrics
     )
     guard !scan.runs.isEmpty else {
         return CodexAutomationForwardingResult(scan: scan, forwardedCount: 0)
@@ -366,9 +368,15 @@ public func adoptOutOfBandAutomationRoutes(
     return adopted
 }
 
-public func completedCodexAutomationRunScan(in sessionsDir: URL, routes: [CodexAutomationRoute], options: CodexAutomationScanOptions? = nil) -> CodexAutomationScanResult {
+public func completedCodexAutomationRunScan(
+    in sessionsDir: URL,
+    routes: [CodexAutomationRoute],
+    options: CodexAutomationScanOptions? = nil,
+    metrics: any RuntimeMetricsRecording = NoopRuntimeMetricsRecorder.shared
+) -> CodexAutomationScanResult {
     let routeIds = Set(routes.map(\.automationId))
     guard !routeIds.isEmpty else {
+        metrics.recordAutomationScan(filesEnumerated: 0, filesOpened: 0, rolloutBytesRead: 0)
         return CodexAutomationScanResult(runs: [], candidateFileCount: 0, skippedFileCount: 0, readFileCount: 0)
     }
     var scanOptions = options ?? CodexAutomationScanOptions()
@@ -393,11 +401,21 @@ public func completedCodexAutomationRunScan(in sessionsDir: URL, routes: [CodexA
     }
 
     var runs: [CodexAutomationRunResult] = []
+    var filesOpened = 0
+    var rolloutBytesRead: UInt64 = 0
     for file in filesToRead {
-        if let run = completedCodexAutomationRun(in: file, routeIds: routeIds) {
+        if let run = completedCodexAutomationRun(in: file, routeIds: routeIds, onRead: { byteCount in
+            filesOpened += 1
+            rolloutBytesRead &+= UInt64(byteCount)
+        }) {
             runs.append(run)
         }
     }
+    metrics.recordAutomationScan(
+        filesEnumerated: files.count,
+        filesOpened: filesOpened,
+        rolloutBytesRead: rolloutBytesRead
+    )
     return CodexAutomationScanResult(
         runs: runs.sorted { $0.completedAt ?? "" < $1.completedAt ?? "" },
         candidateFileCount: files.count,
@@ -407,6 +425,14 @@ public func completedCodexAutomationRunScan(in sessionsDir: URL, routes: [CodexA
 }
 
 public func completedCodexAutomationRun(in file: URL, routeIds: Set<String>) -> CodexAutomationRunResult? {
+    completedCodexAutomationRun(in: file, routeIds: routeIds, onRead: { _ in })
+}
+
+private func completedCodexAutomationRun(
+    in file: URL,
+    routeIds: Set<String>,
+    onRead: (Int) -> Void
+) -> CodexAutomationRunResult? {
     guard let handle = try? FileHandle(forReadingFrom: file) else { return nil }
     defer { try? handle.close() }
 
@@ -415,6 +441,7 @@ public func completedCodexAutomationRun(in file: URL, routeIds: Set<String>) -> 
     var runs: [CodexAutomationRunResult] = []
 
     let data = handle.readDataToEndOfFile()
+    onRead(data.count)
     guard let text = String(data: data, encoding: .utf8) else { return nil }
     for line in text.split(separator: "\n", omittingEmptySubsequences: true) {
         guard let object = parseJSONObjectLine(String(line)) else { continue }

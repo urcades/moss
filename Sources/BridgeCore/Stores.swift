@@ -11,7 +11,7 @@ public enum StoreError: Error, CustomStringConvertible {
 }
 
 public func ensureRuntimeDirectories(_ paths: RuntimePaths) throws {
-    for url in [paths.appSupportDir, paths.stateDir, paths.tmpDir, paths.logsDir, paths.permissionBrokerDir] {
+    for url in [paths.appSupportDir, paths.stateDir, paths.tmpDir, paths.logsDir, paths.permissionBrokerDir, paths.runtimeMetricsDir] {
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
     }
 }
@@ -225,11 +225,17 @@ public final class JSONFileStore<Value: Codable>: @unchecked Sendable {
     private let url: URL
     private let defaultValue: () -> Value
     private let writeLock: NSRecursiveLock
+    private let metrics: any RuntimeMetricsRecording
 
-    public init(url: URL, defaultValue: @escaping () -> Value) {
+    public init(
+        url: URL,
+        defaultValue: @escaping () -> Value,
+        metrics: any RuntimeMetricsRecording = RuntimeMetricsRegistry.current
+    ) {
         self.url = url
         self.defaultValue = defaultValue
         self.writeLock = JSONFileWriteLocks.lock(for: url)
+        self.metrics = metrics
     }
 
     public func load() throws -> Value {
@@ -247,6 +253,8 @@ public final class JSONFileStore<Value: Codable>: @unchecked Sendable {
     }
 
     public func save(_ value: Value) throws {
+        let recordsStateSave = value is BridgeState
+        if recordsStateSave { metrics.recordStateSaveAttempt() }
         writeLock.lock()
         defer { writeLock.unlock() }
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -265,6 +273,7 @@ public final class JSONFileStore<Value: Codable>: @unchecked Sendable {
         } else {
             try FileManager.default.moveItem(at: tmp, to: url)
         }
+        if recordsStateSave { metrics.recordStateWrite() }
     }
 
     @discardableResult
@@ -668,10 +677,13 @@ public final class RuntimeStores {
     public let config: JSONFileStore<BridgeConfig>
     public let state: JSONFileStore<BridgeState>
 
-    public init(paths: RuntimePaths) {
+    public init(
+        paths: RuntimePaths,
+        metrics: any RuntimeMetricsRecording = RuntimeMetricsRegistry.current
+    ) {
         self.paths = paths
         self.config = JSONFileStore(url: paths.configPath) { defaultBridgeConfig(paths: paths) }
-        self.state = JSONFileStore(url: paths.statePath) { defaultBridgeState() }
+        self.state = JSONFileStore(url: paths.statePath, defaultValue: { defaultBridgeState() }, metrics: metrics)
     }
 }
 

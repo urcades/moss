@@ -52,7 +52,10 @@ struct CodexMsgCtlSwift {
         let command = args.first ?? "help"
         let rest = Array(args.dropFirst())
         let paths = RuntimePaths.current()
-        let stores = RuntimeStores(paths: paths)
+        let metrics = RuntimeMetricsRecorder(role: .cli, snapshotDirectory: paths.runtimeMetricsDir)
+        RuntimeMetricsRegistry.configure(metrics)
+        defer { metrics.flushForCleanShutdown() }
+        let stores = RuntimeStores(paths: paths, metrics: metrics)
 
         switch command {
         case "help", "--help", "-h":
