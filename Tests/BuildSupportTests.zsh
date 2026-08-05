@@ -48,4 +48,25 @@ print -r -- "changed" > "$GIT_ROOT/tracked.txt"
 bridge_load_git_metadata "$GIT_ROOT"
 [[ "$BRIDGE_GIT_DIRTY" == "true" ]]
 
+SELECTED_DEVELOPER="$TEST_ROOT/SelectedDeveloper"
+mkdir -p "$SELECTED_DEVELOPER/Library/Developer/usr/lib"
+touch "$SELECTED_DEVELOPER/Library/Developer/usr/lib/lib_TestingInterop.dylib"
+if ! package_dump="$(BRIDGE_DEVELOPER_DIR="$SELECTED_DEVELOPER" swift package dump-package 2>&1)"; then
+  print -u2 -- "$package_dump"
+  exit 1
+fi
+expected_interop_path="$SELECTED_DEVELOPER/Library/Developer/usr/lib"
+if [[ "$package_dump" != *"$expected_interop_path"* ]]; then
+  print -u2 -- "expected package linker settings to use selected developer path $expected_interop_path"
+  exit 1
+fi
+if [[ "$package_dump" == *"/Library/Developer/CommandLineTools/Library/Developer/usr/lib"* ]]; then
+  print -u2 -- "package linker settings still contain the hard-coded Command Line Tools path"
+  exit 1
+fi
+
+toolchain_output="$("$ROOT/BuildSupport/check-toolchain.zsh")"
+[[ "$toolchain_output" == *"Selected developer directory: $(xcode-select -p)"* ]]
+[[ "$toolchain_output" == *"Swift Testing discovery preflight passed."* ]]
+
 print -r -- "BuildSupport tests passed."
