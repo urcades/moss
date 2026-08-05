@@ -54,10 +54,10 @@ struct CodexMsgCtlSwift {
         let paths = RuntimePaths.current()
         let metrics = RuntimeMetricsRecorder(role: .cli, snapshotDirectory: paths.runtimeMetricsDir)
         RuntimeMetricsRegistry.configure(metrics)
-        defer { metrics.flushForCleanShutdown() }
         let stores = RuntimeStores(paths: paths, metrics: metrics)
 
-        switch command {
+        try await runCLIRuntimeMetricsLifecycle(metrics: metrics) {
+            switch command {
         case "help", "--help", "-h":
             usage()
         case "install":
@@ -226,6 +226,7 @@ struct CodexMsgCtlSwift {
             try await runBrokerCommand(rest, paths: paths)
         default:
             throw StoreError.validation("Unknown command: \(command)")
+            }
         }
     }
 

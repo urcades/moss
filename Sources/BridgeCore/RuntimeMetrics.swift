@@ -115,6 +115,8 @@ public protocol RuntimeMetricsRecording: Sendable {
     func recordTemporaryFileCreated(bytes: UInt64)
     func recordTemporaryFileReplaced(previousBytes: UInt64, newBytes: UInt64)
     func recordTemporaryFileRemoved(bytes: UInt64)
+    func recordTemporaryFileWrite(identity: String, previousBytes: UInt64?, newBytes: UInt64)
+    func recordTemporaryFileRemoval(identity: String, lastKnownBytes: UInt64)
     func flushIfDue()
     func flushForCleanShutdown()
 }
@@ -132,6 +134,18 @@ public extension RuntimeMetricsRecording {
             statusWriteAttempts: statusWriteAttempts,
             statusWrites: statusWrites
         )
+    }
+
+    func recordTemporaryFileWrite(identity: String, previousBytes: UInt64?, newBytes: UInt64) {
+        if let previousBytes {
+            recordTemporaryFileReplaced(previousBytes: previousBytes, newBytes: newBytes)
+        } else {
+            recordTemporaryFileCreated(bytes: newBytes)
+        }
+    }
+
+    func recordTemporaryFileRemoval(identity: String, lastKnownBytes: UInt64) {
+        recordTemporaryFileRemoved(bytes: lastKnownBytes)
     }
 }
 
@@ -201,6 +215,7 @@ public final class RuntimeMetricsRecorder: RuntimeMetricsRecording, @unchecked S
     private let lock = NSLock()
     private let flushLock = NSLock()
     private var aggregates = RuntimeMetricAggregates()
+    private var observedTemporaryFiles: [String: UInt64] = [:]
     private var lastFlushAttemptAt: Date
 
     public init(
@@ -298,6 +313,38 @@ public final class RuntimeMetricsRecorder: RuntimeMetricsRecording, @unchecked S
                 ? metrics.temporaryFileBytesCurrent - bytes
                 : 0
         }
+    }
+
+    public func recordTemporaryFileWrite(identity: String, previousBytes: UInt64?, newBytes: UInt64) {
+        lock.lock()
+        if let observedBytes = observedTemporaryFiles[identity] {
+            aggregates.temporaryFileBytesCurrent = aggregates.temporaryFileBytesCurrent >= observedBytes
+                ? aggregates.temporaryFileBytesCurrent - observedBytes
+                : 0
+            aggregates.temporaryFileBytesCurrent &+= newBytes
+        } else {
+            if previousBytes == nil {
+                aggregates.temporaryFilesCreated &+= 1
+            }
+            aggregates.temporaryFilesCurrent &+= 1
+            aggregates.temporaryFileBytesCurrent &+= newBytes
+        }
+        observedTemporaryFiles[identity] = newBytes
+        lock.unlock()
+    }
+
+    public func recordTemporaryFileRemoval(identity: String, lastKnownBytes: UInt64) {
+        lock.lock()
+        guard let observedBytes = observedTemporaryFiles.removeValue(forKey: identity) else {
+            lock.unlock()
+            return
+        }
+        aggregates.temporaryFilesRemoved &+= 1
+        if aggregates.temporaryFilesCurrent > 0 { aggregates.temporaryFilesCurrent -= 1 }
+        aggregates.temporaryFileBytesCurrent = aggregates.temporaryFileBytesCurrent > observedBytes
+            ? aggregates.temporaryFileBytesCurrent - observedBytes
+            : 0
+        lock.unlock()
     }
 
     public func snapshot() -> RuntimeMetricsSnapshot {
@@ -419,7 +466,11 @@ public func recordBridgeOwnedTemporaryFilesCreated(
     metrics: any RuntimeMetricsRecording
 ) {
     for file in files {
-        metrics.recordTemporaryFileCreated(bytes: file.bytes)
+        metrics.recordTemporaryFileWrite(
+            identity: file.url.path,
+            previousBytes: nil,
+            newBytes: file.bytes
+        )
     }
 }
 
@@ -444,11 +495,11 @@ public func recordBridgeOwnedTemporaryFileWrite(
     metrics: any RuntimeMetricsRecording
 ) {
     guard let newBytes = bridgeOwnedTemporaryFileSize(at: url) else { return }
-    if let previousBytes {
-        metrics.recordTemporaryFileReplaced(previousBytes: previousBytes, newBytes: newBytes)
-    } else {
-        metrics.recordTemporaryFileCreated(bytes: newBytes)
-    }
+    metrics.recordTemporaryFileWrite(
+        identity: url.path,
+        previousBytes: previousBytes,
+        newBytes: newBytes
+    )
 }
 
 /// A failed deletion leaves the file present and therefore leaves gauges
@@ -459,5 +510,8 @@ public func recordBridgeOwnedTemporaryFileRemovalIfConfirmed(
     metrics: any RuntimeMetricsRecording
 ) {
     guard !FileManager.default.fileExists(atPath: url.path) else { return }
-    metrics.recordTemporaryFileRemoved(bytes: previousBytes)
+    metrics.recordTemporaryFileRemoval(
+        identity: url.path,
+        lastKnownBytes: previousBytes
+    )
 }

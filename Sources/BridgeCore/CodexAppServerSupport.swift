@@ -1433,13 +1433,19 @@ public func cachedCodexCapabilities(
     command: String,
     runner: ProcessRunner = ProcessRunner(),
     paths: RuntimePaths = .current(),
+    metrics: any RuntimeMetricsRecording = RuntimeMetricsRegistry.current,
     ttlMs: Int = 300_000,
     now: Date = Date()
 ) async -> CodexCapabilitySnapshot {
     if let cached = loadCachedCodexCapabilities(paths: paths, now: now, ttlMs: ttlMs) {
         return cached
     }
-    let capabilities = await probeCodexCapabilities(command: command, runner: runner, paths: paths)
+    let capabilities = await probeCodexCapabilities(
+        command: command,
+        runner: runner,
+        paths: paths,
+        metrics: metrics
+    )
     let cachedAt = DateCodec.iso(now)
     saveCachedCodexCapabilities(CodexCapabilityCacheEntry(cachedAt: cachedAt, capabilities: capabilities), paths: paths)
     return CodexCapabilitySnapshot(capabilities: capabilities, cachedAt: cachedAt, refreshed: true, cacheAgeSeconds: 0)
@@ -1449,6 +1455,7 @@ public func cachedCodexCapabilitiesBestEffort(
     command: String,
     runner: ProcessRunner = ProcessRunner(),
     paths: RuntimePaths = .current(),
+    metrics: any RuntimeMetricsRecording = RuntimeMetricsRegistry.current,
     ttlMs: Int = Int.max,
     refreshTimeoutMs: Int = 10_000,
     now: Date = Date()
@@ -1457,11 +1464,23 @@ public func cachedCodexCapabilitiesBestEffort(
         return cached
     }
     return await codexAsyncTimeout(nanoseconds: UInt64(max(1, refreshTimeoutMs)) * 1_000_000) {
-        await cachedCodexCapabilities(command: command, runner: runner, paths: paths, ttlMs: 0, now: now)
+        await cachedCodexCapabilities(
+            command: command,
+            runner: runner,
+            paths: paths,
+            metrics: metrics,
+            ttlMs: 0,
+            now: now
+        )
     }
 }
 
-public func probeCodexCapabilities(command: String, runner: ProcessRunner = ProcessRunner(), paths: RuntimePaths = .current()) async -> CodexCapabilities {
+public func probeCodexCapabilities(
+    command: String,
+    runner: ProcessRunner = ProcessRunner(),
+    paths: RuntimePaths = .current(),
+    metrics: any RuntimeMetricsRecording = RuntimeMetricsRegistry.current
+) async -> CodexCapabilities {
     var version: String?
     var warnings: [String] = []
 
@@ -1481,7 +1500,7 @@ public func probeCodexCapabilities(command: String, runner: ProcessRunner = Proc
         command: command,
         runner: runner,
         paths: paths,
-        metrics: RuntimeMetricsRegistry.current
+        metrics: metrics
     )
     var inventory: CodexToolInventory?
 

@@ -2,8 +2,14 @@ import Darwin
 import Foundation
 
 public final class RuntimeTerminationController: @unchecked Sendable {
+    private struct Waiter {
+        let continuation: CheckedContinuation<Bool, Never>
+        let timer: DispatchSourceTimer
+    }
+
     private let lock = NSLock()
     private var requested = false
+    private var waiters: [UUID: Waiter] = [:]
 
     public init() {}
 
@@ -15,26 +21,80 @@ public final class RuntimeTerminationController: @unchecked Sendable {
 
     public func requestTermination() {
         lock.lock()
+        guard !requested else {
+            lock.unlock()
+            return
+        }
         requested = true
+        let pending = Array(waiters.values)
+        waiters.removeAll()
         lock.unlock()
+        for waiter in pending {
+            waiter.timer.cancel()
+            waiter.continuation.resume(returning: true)
+        }
+    }
+
+    /// Suspends without polling until termination, timeout, or task
+    /// cancellation. Every race removes one waiter under the lock before its
+    /// timer is cancelled and its continuation is resumed.
+    public func waitForTermination(timeoutNanoseconds: UInt64) async -> Bool {
+        let id = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let timer = DispatchSource.makeTimerSource(queue: .global(qos: .utility))
+                timer.setEventHandler { [weak self] in
+                    self?.resolveWaiter(id: id, terminated: false)
+                }
+
+                lock.lock()
+                if requested {
+                    lock.unlock()
+                    timer.cancel()
+                    timer.resume()
+                    continuation.resume(returning: true)
+                    return
+                }
+                waiters[id] = Waiter(continuation: continuation, timer: timer)
+                lock.unlock()
+
+                let interval = Int(min(timeoutNanoseconds, UInt64(Int.max)))
+                timer.schedule(deadline: .now() + .nanoseconds(interval))
+                timer.resume()
+                if Task.isCancelled {
+                    resolveWaiter(id: id, terminated: false)
+                }
+            }
+        } onCancel: {
+            self.resolveWaiter(id: id, terminated: false)
+        }
+    }
+
+    private func resolveWaiter(id: UUID, terminated: Bool) {
+        lock.lock()
+        guard let waiter = waiters.removeValue(forKey: id) else {
+            lock.unlock()
+            return
+        }
+        lock.unlock()
+        waiter.timer.cancel()
+        waiter.continuation.resume(returning: terminated)
     }
 }
-
-public typealias RuntimeLoopSleep = (_ nanoseconds: UInt64) async throws -> Void
 
 /// Runs a long-lived process loop until an explicit termination request,
 /// iteration-directed stop, or task cancellation. Cancellation is an orderly
 /// exit; all other iteration failures escape to the executable boundary.
 public func runOrderlyRuntimeLoop(
     termination: RuntimeTerminationController,
-    sleep: RuntimeLoopSleep = { try await Task.sleep(nanoseconds: $0) },
     iteration: () async throws -> UInt64?
 ) async throws {
     while !termination.isTerminationRequested && !Task.isCancelled {
         do {
             guard let delay = try await iteration() else { return }
             guard !termination.isTerminationRequested && !Task.isCancelled else { return }
-            try await sleep(delay)
+            let terminated = await termination.waitForTermination(timeoutNanoseconds: delay)
+            guard !terminated && !Task.isCancelled else { return }
         } catch is CancellationError {
             return
         }
@@ -52,6 +112,17 @@ public func runRuntimeMetricsLifecycle<Result>(
     let result = try await operation()
     metrics.flushForCleanShutdown()
     return result
+}
+
+/// CLI composition seam: a command snapshot is forced only after dispatch
+/// returns successfully. A thrown command remains a failed process run.
+@discardableResult
+@MainActor
+public func runCLIRuntimeMetricsLifecycle<Result>(
+    metrics: any RuntimeMetricsRecording,
+    dispatch: () async throws -> Result
+) async rethrows -> Result {
+    try await runRuntimeMetricsLifecycle(metrics: metrics, operation: dispatch)
 }
 
 /// Measures the same tick operation used by `BridgeService`. The aggregate
