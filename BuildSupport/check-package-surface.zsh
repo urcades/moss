@@ -16,6 +16,11 @@ fi
 actual_products=""
 for index in {0..3}; do
   name="$(/usr/bin/plutil -extract "products.$index.name" raw -o - "$PACKAGE_DUMP")"
+  kind="$(/usr/bin/plutil -extract "products.$index.type" raw -o - "$PACKAGE_DUMP")"
+  if [[ "$kind" != "executable" ]]; then
+    print -u2 -- "package product $name must be executable, found $kind"
+    exit 1
+  fi
   if [[ -n "$actual_products" ]]; then
     actual_products+=$'\n'
   fi
@@ -38,6 +43,11 @@ for (( index = 0; index < target_count; index += 1 )); do
   name="$(/usr/bin/plutil -extract "targets.$index.name" raw -o - "$PACKAGE_DUMP")"
   if [[ "$name" == "BridgeCore" ]]; then
     (( bridge_core_targets += 1 ))
+    kind="$(/usr/bin/plutil -extract "targets.$index.type" raw -o - "$PACKAGE_DUMP")"
+    if [[ "$kind" != "regular" ]]; then
+      print -u2 -- "BridgeCore must be a regular target, found $kind"
+      exit 1
+    fi
   fi
   if [[ "$name" == "BridgeCoreSelfTest" ]]; then
     (( self_test_targets += 1 ))
@@ -48,7 +58,7 @@ if (( bridge_core_targets != 1 || self_test_targets != 0 )); then
   exit 1
 fi
 
-if grep -R -n -E --include='*.swift' '^[[:space:]]*public([[:space:]]|$)' "$ROOT/Sources/BridgeCore"; then
+if grep -R -n -E --include='*.swift' '(^|[[:space:]])public([[:space:]]|\()' "$ROOT/Sources/BridgeCore"; then
   print -u2 -- "BridgeCore still contains public declarations"
   exit 1
 fi

@@ -17,6 +17,7 @@ package final class BridgeService: @unchecked Sendable {
     let streamPublisher: StreamPublisherRunner
     let resolveStreamPublisherNPM: StreamPublishNPMResolver
     let useDefaultCodexBackend: Bool
+    private let appServerImageConversion: AppServerImageConversion?
     let now: () -> Date
     let metrics: any RuntimeMetricsRecording
     private let tickUptimeNanoseconds: @Sendable () -> UInt64
@@ -47,6 +48,7 @@ package final class BridgeService: @unchecked Sendable {
         streamPublisher: @escaping StreamPublisherRunner = runStreamPublisherProcess,
         resolveStreamPublisherNPM: @escaping StreamPublishNPMResolver = resolveStreamPublisherNPMPath,
         useDefaultCodexBackend: Bool = false,
+        appServerImageConversion: AppServerImageConversion? = nil,
         now: @escaping () -> Date = Date.init,
         metrics: any RuntimeMetricsRecording = RuntimeMetricsRegistry.current,
         tickUptimeNanoseconds: @escaping @Sendable () -> UInt64 = { DispatchTime.now().uptimeNanoseconds }
@@ -62,6 +64,7 @@ package final class BridgeService: @unchecked Sendable {
         self.streamPublisher = streamPublisher
         self.resolveStreamPublisherNPM = resolveStreamPublisherNPM
         self.useDefaultCodexBackend = useDefaultCodexBackend
+        self.appServerImageConversion = appServerImageConversion
         self.now = now
         self.metrics = metrics
         self.tickUptimeNanoseconds = tickUptimeNanoseconds
@@ -1620,7 +1623,10 @@ package final class BridgeService: @unchecked Sendable {
         if appServerSupportedLocalImagePath(latest.path) {
             return
         }
-        guard let convertedPath = try await appServerCompatibleImagePath(latest.path) else { return }
+        guard let convertedPath = try await appServerCompatibleImagePath(
+            latest.path,
+            conversion: appServerImageConversion
+        ) else { return }
         appendRecentMediaRef(RecentMediaRef(
             direction: latest.direction,
             rowId: latest.rowId,

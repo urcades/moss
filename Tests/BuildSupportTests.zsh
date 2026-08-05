@@ -71,4 +71,76 @@ toolchain_output="$("$ROOT/BuildSupport/check-toolchain.zsh")"
 
 "$ROOT/BuildSupport/check-package-surface.zsh"
 
+make_package_surface_fixture() {
+  local fixture_root="$1"
+  local app_product_kind="$2"
+  local bridge_target_kind="$3"
+  local app_product
+  local bridge_target
+  if [[ "$app_product_kind" == "library" ]]; then
+    app_product='.library(name: "MessagesCodexBridgeApp", targets: ["MessagesCodexBridgeApp"])'
+  else
+    app_product='.executable(name: "MessagesCodexBridgeApp", targets: ["MessagesCodexBridgeApp"])'
+  fi
+  if [[ "$bridge_target_kind" == "executable" ]]; then
+    bridge_target='.executableTarget(name: "BridgeCore")'
+  else
+    bridge_target='.target(name: "BridgeCore")'
+  fi
+
+  mkdir -p "$fixture_root/BuildSupport" "$fixture_root/Sources/BridgeCore"
+  cp "$ROOT/BuildSupport/check-package-surface.zsh" "$fixture_root/BuildSupport/check-package-surface.zsh"
+  chmod +x "$fixture_root/BuildSupport/check-package-surface.zsh"
+  cat > "$fixture_root/Package.swift" <<EOF
+// swift-tools-version: 6.0
+import PackageDescription
+
+let package = Package(
+    name: "PackageSurfaceFixture",
+    products: [
+        $app_product,
+        .executable(name: "MessagesCodexBridgeHelper", targets: ["MessagesCodexBridgeHelper"]),
+        .executable(name: "MessagesCodexPermissionBroker", targets: ["MessagesCodexPermissionBroker"]),
+        .executable(name: "codexmsgctl-swift", targets: ["codexmsgctl-swift"]),
+    ],
+    targets: [
+        $bridge_target,
+        .target(name: "MessagesCodexBridgeApp"),
+        .executableTarget(name: "MessagesCodexBridgeHelper"),
+        .executableTarget(name: "MessagesCodexPermissionBroker"),
+        .executableTarget(name: "codexmsgctl-swift"),
+    ]
+)
+EOF
+}
+
+expect_package_surface_failure() {
+  local fixture_root="$1"
+  local expected="$2"
+  local output
+  if output="$("$fixture_root/BuildSupport/check-package-surface.zsh" 2>&1)"; then
+    print -u2 -- "expected package-surface fixture to fail: $fixture_root"
+    exit 1
+  fi
+  if [[ "$output" != *"$expected"* ]]; then
+    print -u2 -- "package-surface fixture failed for the wrong reason: $output"
+    exit 1
+  fi
+}
+
+ANNOTATED_PUBLIC_FIXTURE="$TEST_ROOT/annotated-public"
+make_package_surface_fixture "$ANNOTATED_PUBLIC_FIXTURE" executable regular
+print -r -- '@inline(__always) public func escapedPublicDeclaration() {}' > "$ANNOTATED_PUBLIC_FIXTURE/Sources/BridgeCore/Annotated.swift"
+expect_package_surface_failure "$ANNOTATED_PUBLIC_FIXTURE" "BridgeCore still contains public declarations"
+
+LIBRARY_PRODUCT_FIXTURE="$TEST_ROOT/library-product"
+make_package_surface_fixture "$LIBRARY_PRODUCT_FIXTURE" library regular
+print -r -- 'struct InternalBridgeCoreFixture {}' > "$LIBRARY_PRODUCT_FIXTURE/Sources/BridgeCore/Internal.swift"
+expect_package_surface_failure "$LIBRARY_PRODUCT_FIXTURE" "must be executable"
+
+NONREGULAR_TARGET_FIXTURE="$TEST_ROOT/nonregular-target"
+make_package_surface_fixture "$NONREGULAR_TARGET_FIXTURE" executable executable
+print -r -- 'struct InternalBridgeCoreFixture {}' > "$NONREGULAR_TARGET_FIXTURE/Sources/BridgeCore/Internal.swift"
+expect_package_surface_failure "$NONREGULAR_TARGET_FIXTURE" "must be a regular target"
+
 print -r -- "BuildSupport tests passed."

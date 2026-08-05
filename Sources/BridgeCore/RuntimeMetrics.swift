@@ -153,21 +153,21 @@ package final class NoopRuntimeMetricsRecorder: RuntimeMetricsRecording, @unchec
     package static let shared = NoopRuntimeMetricsRecorder()
     private init() {}
 
-    @inline(__always) public func recordTick(meaningful: Bool, durationNanoseconds: UInt64) {}
-    @inline(__always) public func recordAutomationScan(filesEnumerated: Int, filesOpened: Int, rolloutBytesRead: UInt64) {}
-    @inline(__always) public func recordStateSaveAttempt() {}
-    @inline(__always) public func recordStateWrite() {}
-    @inline(__always) public func recordStateSaveSkippedUnchanged() {}
-    @inline(__always) public func recordProcessLaunch() {}
-    @inline(__always) public func recordProcessTimeout() {}
-    @inline(__always) public func recordProcessOutput(stdoutBytes: Int, stderrBytes: Int) {}
-    @inline(__always) public func recordSQLiteQuery(mode: RuntimeSQLiteMode) {}
-    @inline(__always) public func recordBrokerScan(nodesVisited: Int, receivedEvents: Int, statusWriteAttempts: Int, statusWrites: Int) {}
-    @inline(__always) public func recordTemporaryFileCreated(bytes: UInt64) {}
-    @inline(__always) public func recordTemporaryFileReplaced(previousBytes: UInt64, newBytes: UInt64) {}
-    @inline(__always) public func recordTemporaryFileRemoved(bytes: UInt64) {}
-    @inline(__always) public func flushIfDue() {}
-    @inline(__always) public func flushForCleanShutdown() {}
+    @inline(__always) package func recordTick(meaningful: Bool, durationNanoseconds: UInt64) {}
+    @inline(__always) package func recordAutomationScan(filesEnumerated: Int, filesOpened: Int, rolloutBytesRead: UInt64) {}
+    @inline(__always) package func recordStateSaveAttempt() {}
+    @inline(__always) package func recordStateWrite() {}
+    @inline(__always) package func recordStateSaveSkippedUnchanged() {}
+    @inline(__always) package func recordProcessLaunch() {}
+    @inline(__always) package func recordProcessTimeout() {}
+    @inline(__always) package func recordProcessOutput(stdoutBytes: Int, stderrBytes: Int) {}
+    @inline(__always) package func recordSQLiteQuery(mode: RuntimeSQLiteMode) {}
+    @inline(__always) package func recordBrokerScan(nodesVisited: Int, receivedEvents: Int, statusWriteAttempts: Int, statusWrites: Int) {}
+    @inline(__always) package func recordTemporaryFileCreated(bytes: UInt64) {}
+    @inline(__always) package func recordTemporaryFileReplaced(previousBytes: UInt64, newBytes: UInt64) {}
+    @inline(__always) package func recordTemporaryFileRemoved(bytes: UInt64) {}
+    @inline(__always) package func flushIfDue() {}
+    @inline(__always) package func flushForCleanShutdown() {}
 }
 
 /// Process-local composition seam. It remains a no-op until an executable

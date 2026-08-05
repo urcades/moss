@@ -20,13 +20,34 @@ struct Task3CleanupTests {
     }
 
     @Test
-    func attachmentPathNormalizationPreservesCanonicalPaths() {
+    func attachmentPathNormalizationPreservesEachCallSiteContract() {
         let home = "/Users/fixture"
-        #expect(normalizedAttachmentPath(nil, homeDirectory: home) == nil)
-        #expect(normalizedAttachmentPath("", homeDirectory: home) == nil)
-        #expect(normalizedAttachmentPath("~", homeDirectory: home) == "/Users/fixture")
-        #expect(normalizedAttachmentPath("~/Pictures/../image.png", homeDirectory: home) == "/Users/fixture/image.png")
-        #expect(normalizedAttachmentPath("/private/tmp/../tmp/image.png", homeDirectory: home) == "/private/tmp/image.png")
+        let database = AttachmentPathSemantics.messagesDatabase(homeDirectory: home)
+        let outgoing = AttachmentPathSemantics.outgoingUserInput
+        let cwd = FileManager.default.currentDirectoryPath
+
+        #expect(normalizedAttachmentPath(nil, semantics: database) == nil)
+        #expect(normalizedAttachmentPath("", semantics: database) == nil)
+        #expect(normalizedAttachmentPath(" \t\n", semantics: database) == nil)
+        #expect(normalizedAttachmentPath(nil, semantics: outgoing) == nil)
+        #expect(normalizedAttachmentPath("", semantics: outgoing) == nil)
+        #expect(normalizedAttachmentPath(" \t\n", semantics: outgoing) == nil)
+        #expect(normalizedAttachmentPath("/private/tmp/../tmp/image.png", semantics: database) == "/private/tmp/image.png")
+        #expect(normalizedAttachmentPath("relative/../image.png", semantics: database) == "/image.png")
+        #expect(normalizedAttachmentPath("relative/../image.png", semantics: outgoing) == "\(cwd)/image.png")
+        #expect(normalizedAttachmentPath("~", semantics: database) == home)
+        #expect(normalizedAttachmentPath("~/Pictures/../image.png", semantics: database) == "/Users/fixture/Pictures/../image.png")
+        #expect(normalizedAttachmentPath("~", semantics: outgoing) == NSHomeDirectory())
+        #expect(normalizedAttachmentPath("~/Pictures/../image.png", semantics: outgoing) == NSHomeDirectory() + "/image.png")
+        #expect(normalizedAttachmentPath("~root/Pictures/../image.png", semantics: database) == "/var/root/image.png")
+        #expect(normalizedAttachmentPath("~root/Pictures/../image.png", semantics: outgoing) == "/var/root/image.png")
+        #expect(normalizedAttachmentPath("file:///private/tmp/My%20Image.png", semantics: database) == "/private/tmp/My Image.png")
+        #expect(normalizedAttachmentPath("file://localhost/private/tmp/My%20Image.png", semantics: outgoing) == "/private/tmp/My Image.png")
+        #expect(normalizedAttachmentPath("/private/tmp/100%ready.png", semantics: database) == "/private/tmp/100%ready.png")
+        #expect(normalizedAttachmentPath("/private/tmp/100%25ready.png", semantics: outgoing) == "/private/tmp/100%25ready.png")
+        #expect(normalizedAttachmentPath("https://example.com/image.png", semantics: database) == nil)
+        #expect(normalizedAttachmentPath("file:///private/tmp/bad%ZZ.png", semantics: outgoing) == nil)
+        #expect(normalizedAttachmentPath("file://example.com/private/tmp/image.png", semantics: outgoing) == nil)
     }
 
     @Test
@@ -52,7 +73,29 @@ struct Task3CleanupTests {
 
     @Test
     func representativeLegacyBridgeStateRetainsMigrationCarriersOnRoundTrip() throws {
-        let json = #"{"lastProcessedGuid":"legacy-guid","lastProcessedRowId":41,"pendingBatch":{"handleId":"+15551230000","service":"iMessage","startedAt":"2026-01-01T00:00:00.000Z","deadlineAt":"2026-01-01T00:00:11.000Z","items":[]},"activeJob":{"type":"prompt","receivedAt":"2026-01-01T00:00:00.000Z","promptPreview":"legacy work","status":"running"},"codexSession":{"sessionId":"legacy-session","expiresAt":"2026-01-01T12:00:00.000Z"},"lastRecoverablePromptBatches":[],"someFutureField":"ignored"}"#
+        let json = #"""
+        {
+          "lastProcessedGuid": "legacy-guid",
+          "lastProcessedRowId": 41,
+          "pendingBatch": {"handleId":"+15551230000","service":"iMessage","startedAt":"2026-01-01T00:00:00.000Z","deadlineAt":"2026-01-01T00:00:11.000Z","items":[],"threadKey":"legacy-pending"},
+          "activeJob": {"type":"prompt","receivedAt":"2026-01-01T00:00:00.000Z","promptPreview":"legacy work","status":"running","threadKey":"legacy-thread"},
+          "codexSession": {"sessionId":"legacy-session","startedAt":"2026-01-01T00:00:00.000Z","lastPromptAt":"2026-01-01T00:01:00.000Z","lastCompletedAt":"2026-01-01T00:02:00.000Z","expiresAt":"2026-01-01T12:00:00.000Z","lastErrorAt":"2026-01-01T00:03:00.000Z"},
+          "automationRoutes": [{"automationId":"daily","name":"Daily","recipient":"+15551230000","service":"iMessage","createdAt":"2026-01-01T00:00:00.000Z","threadKey":"daily"}],
+          "lastOutboundSend": {"attemptId":"attempt-1","kind":"text","recipient":"+15551230000","service":"iMessage","status":"sent","startedAt":"2026-01-01T00:00:00.000Z","retryable":false},
+          "recentMediaRefs": [{"direction":"inbound","rowId":42,"handleId":"+15551230000","service":"iMessage","path":"/tmp/legacy.png","kind":"image","createdAt":"2026-01-01T00:00:00.000Z","exists":false}],
+          "liveSmokeResults": [{"name":"app-server","marker":"legacy-marker","status":"passed","detail":"legacy detail","updatedAt":"2026-01-01T00:00:00.000Z"}],
+          "automationCreationStatus": {"automationId":"daily","phase":"complete","updatedAt":"2026-01-01T00:00:00.000Z"},
+          "pendingInteractiveCallback": {"callbackId":"callback-1","method":"item/permissions/requestApproval","recipient":"+15551230000","service":"iMessage","prompt":"Allow?","createdAt":"2026-01-01T00:00:00.000Z","status":"pending","questionGuid":"question-guid"},
+          "lastRecoverablePromptBatch": {"handleId":"+15551230000","service":"iMessage","startedAt":"2026-01-01T00:00:00.000Z","deadlineAt":"2026-01-01T00:00:11.000Z","items":[],"threadKey":"recoverable"},
+          "streamPublishLedger": {"legacy-guid":{"rowId":43,"guid":"legacy-guid","receivedAt":"2026-01-01T00:00:00.000Z","rawTextHash":"abc123","attachmentIds":[],"status":"claimed"}},
+          "threads": [{"key":"legacy-thread","displayName":"Legacy Thread","recipient":"+15551230000","service":"iMessage","cwd":"/tmp","codexThreadId":"codex-thread","timeSliceId":"2026-01-01-day","status":"idle","createdAt":"2026-01-01T00:00:00.000Z","lastActivityAt":"2026-01-01T00:02:00.000Z","pinned":false}],
+          "sentMessageIndex": [{"guid":"sent-guid","threadKey":"legacy-thread","sentAt":"2026-01-01T00:02:00.000Z","kind":"reply"}],
+          "pendingBatches": [{"handleId":"+15551230000","service":"iMessage","startedAt":"2026-01-01T00:00:00.000Z","deadlineAt":"2026-01-01T00:00:11.000Z","items":[],"threadKey":"legacy-thread"}],
+          "lastRecoverablePromptBatches": [{"handleId":"+15551230000","service":"iMessage","startedAt":"2025-12-31T23:59:00.000Z","deadlineAt":"2025-12-31T23:59:11.000Z","items":[],"threadKey":"retired-slot"}],
+          "codexSurfaceCheck": {"lastCheckedAt":"2026-01-01T00:00:00.000Z","lastVerifiedAt":"2026-01-01T00:00:00.000Z","codexVersion":"1.2.3","missingMethods":[],"toleratedMissingMethods":[],"generatorUnavailable":false,"lastOutcomeKind":"verified"},
+          "someFutureField": "ignored"
+        }
+        """#
         let state = try JSONDecoder().decode(BridgeState.self, from: Data(json.utf8))
         #expect(state.lastProcessedGuid == "legacy-guid")
         #expect(state.lastProcessedRowId == 41)
@@ -60,14 +103,30 @@ struct Task3CleanupTests {
         #expect(state.activeJob?.status == "running")
         #expect(state.codexSession.sessionId == "legacy-session")
         #expect(state.codexSession.expiresAt == "2026-01-01T12:00:00.000Z")
-        #expect(state.lastRecoverablePromptBatches == [])
+        #expect(state.automationRoutes?.first?.automationId == "daily")
+        #expect(state.lastOutboundSend?.attemptId == "attempt-1")
+        #expect(state.recentMediaRefs?.first?.rowId == 42)
+        #expect(state.liveSmokeResults?.first?.marker == "legacy-marker")
+        #expect(state.automationCreationStatus?.phase == "complete")
+        #expect(state.pendingInteractiveCallback?.questionGuid == "question-guid")
+        #expect(state.lastRecoverablePromptBatch?.threadKey == "recoverable")
+        #expect(state.streamPublishLedger?["legacy-guid"]?.rowId == 43)
+        #expect(state.threads?.first?.timeSliceId == "2026-01-01-day")
+        #expect(state.sentMessageIndex?.first?.guid == "sent-guid")
+        #expect(state.pendingBatches?.first?.threadKey == "legacy-thread")
+        #expect(state.lastRecoverablePromptBatches?.first?.threadKey == "retired-slot")
+        #expect(state.codexSurfaceCheck?.lastOutcomeKind == "verified")
 
         let encoded = try JSONEncoder().encode(state)
         let object = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
-        #expect(object.keys.contains("pendingBatch"))
-        #expect(object.keys.contains("activeJob"))
-        #expect(object.keys.contains("codexSession"))
-        #expect(object.keys.contains("lastRecoverablePromptBatches"))
+        let expectedKeys: Set<String> = [
+            "lastProcessedGuid", "lastProcessedRowId", "pendingBatch", "activeJob", "codexSession",
+            "automationRoutes", "lastOutboundSend", "recentMediaRefs", "liveSmokeResults",
+            "automationCreationStatus", "pendingInteractiveCallback", "lastRecoverablePromptBatch",
+            "streamPublishLedger", "threads", "sentMessageIndex", "pendingBatches",
+            "lastRecoverablePromptBatches", "codexSurfaceCheck",
+        ]
+        #expect(Set(object.keys) == expectedKeys)
     }
 
     @Test

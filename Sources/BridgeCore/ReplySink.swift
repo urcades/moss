@@ -479,7 +479,7 @@ private func earliestAttachmentExtensionEnd(in text: String, after start: String
 }
 
 private func validOutgoingAttachmentPath(_ rawPath: String, mode: String, roots: [String], extensions: [String]) -> String? {
-    guard let path = normalizedAttachmentPath(rawPath) else { return nil }
+    guard let path = normalizedAttachmentPath(rawPath, semantics: .outgoingUserInput) else { return nil }
     let url = URL(fileURLWithPath: path)
     guard outgoingAttachmentPathIsAllowed(url.path, mode: mode, roots: roots),
           allowedOutgoingAttachmentExtension(url.pathExtension, extensions: extensions) else { return nil }
@@ -492,7 +492,7 @@ private func outgoingAttachmentPathIsAllowed(_ path: String, mode: String, roots
     if mode.localizedCaseInsensitiveCompare("fullAccess") == .orderedSame || mode.localizedCaseInsensitiveCompare("permissive") == .orderedSame {
         return path.hasPrefix("/")
     }
-    return roots.compactMap { normalizedAttachmentPath($0) }.contains { root in
+    return roots.compactMap { normalizedAttachmentPath($0, semantics: .outgoingUserInput) }.contains { root in
         path == root || path.hasPrefix(root.hasSuffix("/") ? root : root + "/")
     }
 }

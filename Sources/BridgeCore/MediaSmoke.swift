@@ -206,7 +206,10 @@ package func latestTrustedInboundImageMediaRef(
     guard !output.isEmpty else { return nil }
     let rows = try JSONDecoder().decode([SQLiteRow].self, from: Data(output.utf8))
     for row in rows {
-        let originalPath = normalizedAttachmentPath(row.string("filename"), homeDirectory: homeDir)
+        let originalPath = normalizedAttachmentPath(
+            row.string("filename"),
+            semantics: .messagesDatabase(homeDirectory: homeDir)
+        )
         let kind = classifyAttachment(mimeType: row.string("mimeType"), uti: row.string("uti"), absolutePath: originalPath)
         guard kind == "image", let originalPath, FileManager.default.fileExists(atPath: originalPath) else { continue }
         guard let path = try await appServerCompatibleImagePath(originalPath, runner: runner) else { continue }
@@ -229,7 +232,13 @@ internal func appServerSupportedLocalImagePath(_ path: String) -> Bool {
     ["jpg", "jpeg", "png", "gif"].contains(URL(fileURLWithPath: path).pathExtension.lowercased())
 }
 
-internal func appServerCompatibleImagePath(_ path: String, runner: ProcessRunner = ProcessRunner()) async throws -> String? {
+package typealias AppServerImageConversion = @Sendable (_ inputPath: String, _ outputPath: String) async throws -> Void
+
+internal func appServerCompatibleImagePath(
+    _ path: String,
+    runner: ProcessRunner = ProcessRunner(),
+    conversion: AppServerImageConversion? = nil
+) async throws -> String? {
     guard FileManager.default.fileExists(atPath: path) else { return nil }
     if appServerSupportedLocalImagePath(path) { return path }
     let ext = URL(fileURLWithPath: path).pathExtension.lowercased()
@@ -237,7 +246,11 @@ internal func appServerCompatibleImagePath(_ path: String, runner: ProcessRunner
     let directory = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("MessagesCodexBridgeInboundMedia", isDirectory: true)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     let output = directory.appendingPathComponent("\(UUID().uuidString).jpg")
-    _ = try await runner.run("/usr/bin/sips", ["-s", "format", "jpeg", "-s", "formatOptions", "90", "-Z", "2400", path, "--out", output.path], timeoutMs: 20_000)
+    if let conversion {
+        try await conversion(path, output.path)
+    } else {
+        _ = try await runner.run("/usr/bin/sips", ["-s", "format", "jpeg", "-s", "formatOptions", "90", "-Z", "2400", path, "--out", output.path], timeoutMs: 20_000)
+    }
     guard FileManager.default.fileExists(atPath: output.path) else { return nil }
     return output.path
 }

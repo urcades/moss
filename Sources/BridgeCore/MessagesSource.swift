@@ -149,7 +149,10 @@ package final class SQLiteMessageSource: MessageSource {
 
     private func attachment(from row: SQLiteRow) -> AttachmentRef? {
         guard let id = row.int64("attachmentId") else { return nil }
-        let absolutePath = normalizedAttachmentPath(row.string("filename"), homeDirectory: homeDir)
+        let absolutePath = normalizedAttachmentPath(
+            row.string("filename"),
+            semantics: .messagesDatabase(homeDirectory: homeDir)
+        )
         let exists = absolutePath.map { FileManager.default.fileExists(atPath: $0) } ?? false
         let name = row.string("transferName") ?? absolutePath.map { URL(fileURLWithPath: $0).lastPathComponent }
         return AttachmentRef(
