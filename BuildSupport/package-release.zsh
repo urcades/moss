@@ -2,8 +2,9 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+source "$ROOT/BuildSupport/release-metadata.zsh"
 CONFIGURATION="${CONFIGURATION:-release}"
-VERSION="${VERSION:-}"
+REQUESTED_VERSION="${VERSION:-}"
 SIGN_IDENTITY="${SIGN_IDENTITY:-}"
 NOTARY_PROFILE="${NOTARY_PROFILE:-}"
 DIST_DIR="$ROOT/.build/dist"
@@ -17,7 +18,7 @@ Usage:
 Environment:
   SIGN_IDENTITY     Required Developer ID Application signing identity.
   NOTARY_PROFILE    Required notarytool keychain profile name.
-  VERSION           Optional release version. Defaults to app Info.plist version.
+  VERSION           Optional release version. Must match the built app Info.plist version.
   CONFIGURATION     Optional Swift build configuration. Defaults to release.
 USAGE
 }
@@ -42,9 +43,9 @@ cd "$ROOT"
 echo "Building release app with Developer ID signing..."
 CONFIGURATION="$CONFIGURATION" SIGN_IDENTITY="$SIGN_IDENTITY" HARDENED_RUNTIME=1 "$ROOT/BuildSupport/build-app.zsh"
 
-if [[ -z "$VERSION" ]]; then
-  VERSION="$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Contents/Info.plist")"
-fi
+BUNDLE_VERSION="$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$APP/Contents/Info.plist")"
+bridge_validate_artifact_version "$REQUESTED_VERSION" "$BUNDLE_VERSION"
+VERSION="$BUNDLE_VERSION"
 
 mkdir -p "$DIST_DIR"
 SUBMIT_ZIP="$DIST_DIR/MessagesCodexBridge-$VERSION-submit.zip"

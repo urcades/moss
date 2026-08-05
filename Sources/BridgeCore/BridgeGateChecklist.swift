@@ -61,9 +61,9 @@ public func bridgeGateChecklistText(context: BridgeGateChecklistContext) -> Stri
     - Live smoke evidence: \(liveSmokeResultsStatusText(context.liveSmokeResults))
 
     Deterministic local gates:
-    - swift run BridgeCoreTests
-    - swift run BridgeCoreSelfTest
+    - swift test list
     - swift test
+    - swift run BridgeCoreSelfTest
     - swift run codexmsgctl-swift doctor --probe-computer-use
     - swift run codexmsgctl-swift trusted-gates
     - swift run codexmsgctl-swift gates --strict

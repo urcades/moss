@@ -83,9 +83,9 @@ Last refreshed: 2026-05-22 against installed Codex CLI 0.133.0 and installed app
 
 Before claiming bridge reliability work is complete, run:
 
-- `swift run BridgeCoreTests`
-- `swift run BridgeCoreSelfTest`
+- `swift test list`
 - `swift test`
+- `swift run BridgeCoreSelfTest`
 - `swift run codexmsgctl-swift doctor --probe-computer-use`
 - `swift run codexmsgctl-swift smoke text`
 - `swift run codexmsgctl-swift smoke attachment`

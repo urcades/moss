@@ -614,15 +614,20 @@ public func runtimeDiagnosticChecks(paths: RuntimePaths = .current()) -> [Doctor
         DoctorCheck(name: "Installed helper signing", ok: true, detail: codeSigningSummary(at: installedHelperBundlePath(paths: paths))),
         DoctorCheck(name: "Installed permission broker signing", ok: true, detail: codeSigningSummary(at: installedPermissionBrokerBundlePath(paths: paths)))
     ] + [
-        runtimeExecutableIdentityCheck(
-            name: "Helper built-vs-installed identity",
-            built: paths.builtHelperExecutablePath,
-            installed: paths.installedHelperExecutablePath
+        runtimeBundleIdentityCheck(
+            name: "App built-vs-installed identity",
+            built: paths.builtAppPath,
+            installed: paths.installedAppPath
         ),
-        runtimeExecutableIdentityCheck(
+        runtimeBundleIdentityCheck(
+            name: "Helper built-vs-installed identity",
+            built: builtHelperBundlePath(paths: paths),
+            installed: installedHelperBundlePath(paths: paths)
+        ),
+        runtimeBundleIdentityCheck(
             name: "Permission broker built-vs-installed identity",
-            built: paths.builtPermissionBrokerExecutablePath,
-            installed: paths.installedPermissionBrokerExecutablePath
+            built: builtPermissionBrokerBundlePath(paths: paths),
+            installed: installedPermissionBrokerBundlePath(paths: paths)
         )
     ]
 }
@@ -654,6 +659,118 @@ public func runtimeExecutableIdentityCheck(name: String, built: URL, installed: 
     }
 }
 
+public struct BundleReleaseIdentity: Equatable, Sendable {
+    public var version: String?
+    public var build: String?
+    public var gitRevision: String?
+    public var gitDirty: String?
+    public var executableSHA256: String?
+    public var signingIdentity: String?
+
+    public init(
+        version: String?,
+        build: String?,
+        gitRevision: String?,
+        gitDirty: String?,
+        executableSHA256: String?,
+        signingIdentity: String?
+    ) {
+        self.version = version
+        self.build = build
+        self.gitRevision = gitRevision
+        self.gitDirty = gitDirty
+        self.executableSHA256 = executableSHA256
+        self.signingIdentity = signingIdentity
+    }
+}
+
+public func runtimeBundleIdentityComparisonCheck(
+    name: String,
+    built: BundleReleaseIdentity,
+    installed: BundleReleaseIdentity
+) -> DoctorCheck {
+    let fields: [(String, String?, String?)] = [
+        ("version", built.version, installed.version),
+        ("build", built.build, installed.build),
+        ("revision", built.gitRevision, installed.gitRevision),
+        ("dirty", built.gitDirty, installed.gitDirty),
+        ("sha256", built.executableSHA256, installed.executableSHA256),
+        ("signing", built.signingIdentity, installed.signingIdentity)
+    ]
+    let mismatches = fields.compactMap { field, builtValue, installedValue in
+        builtValue == installedValue ? nil : field
+    }
+    let result = mismatches.isEmpty ? "match" : "mismatch: \(mismatches.joined(separator: ", "))"
+    return DoctorCheck(
+        name: name,
+        ok: mismatches.isEmpty,
+        detail: "\(result); built {\(bundleReleaseIdentitySummary(built))}; installed {\(bundleReleaseIdentitySummary(installed))}"
+    )
+}
+
+public func runtimeBundleIdentityCheck(name: String, built: URL, installed: URL) -> DoctorCheck {
+    let fm = FileManager.default
+    guard fm.fileExists(atPath: installed.path) else {
+        return DoctorCheck(name: name, ok: false, detail: "Installed bundle missing at \(installed.path)")
+    }
+    guard fm.fileExists(atPath: built.path) else {
+        return DoctorCheck(name: name, ok: true, detail: "Not comparable: built bundle missing at \(built.path)")
+    }
+    return runtimeBundleIdentityComparisonCheck(
+        name: name,
+        built: bundleReleaseIdentity(at: built),
+        installed: bundleReleaseIdentity(at: installed)
+    )
+}
+
+public func bundleReleaseIdentity(at bundleURL: URL) -> BundleReleaseIdentity {
+    let infoPath = bundleURL.appendingPathComponent("Contents/Info.plist")
+    let info = NSDictionary(contentsOf: infoPath) as? [String: Any]
+    let executableName = info?["CFBundleExecutable"] as? String
+    let executableURL = executableName.map {
+        bundleURL.appendingPathComponent("Contents/MacOS").appendingPathComponent($0)
+    }
+    return BundleReleaseIdentity(
+        version: info?["CFBundleShortVersionString"] as? String,
+        build: info?["CFBundleVersion"] as? String,
+        gitRevision: info?["BridgeGitRevision"] as? String,
+        gitDirty: info?["BridgeGitDirty"] as? String,
+        executableSHA256: executableURL.flatMap(executableSHA256(at:)),
+        signingIdentity: FileManager.default.fileExists(atPath: bundleURL.path) ? codeSigningSummary(at: bundleURL) : nil
+    )
+}
+
+private func bundleReleaseIdentitySummary(_ identity: BundleReleaseIdentity) -> String {
+    func value(_ candidate: String?) -> String { candidate ?? "missing" }
+    return [
+        "version=\(value(identity.version))",
+        "build=\(value(identity.build))",
+        "revision=\(value(identity.gitRevision))",
+        "dirty=\(value(identity.gitDirty))",
+        "sha256=\(value(identity.executableSHA256))",
+        "signing=\(value(identity.signingIdentity))"
+    ].joined(separator: ", ")
+}
+
+private func executableSHA256(at url: URL) -> String? {
+    guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+    let process = Process()
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/shasum")
+    process.arguments = ["-a", "256", url.path]
+    let pipe = Pipe()
+    process.standardOutput = pipe
+    process.standardError = Pipe()
+    do {
+        try process.run()
+        process.waitUntilExit()
+    } catch {
+        return nil
+    }
+    guard process.terminationStatus == 0 else { return nil }
+    let output = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+    return output.split(whereSeparator: \.isWhitespace).first.map(String.init)
+}
+
 private func fileModificationSummary(_ url: URL) -> String {
     guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
           let date = attrs[.modificationDate] as? Date else {
@@ -666,8 +783,16 @@ public func installedHelperBundlePath(paths: RuntimePaths) -> URL {
     paths.installedAppPath.appendingPathComponent("Contents/Library/LoginItems/MessagesCodexBridgeHelper.app")
 }
 
+public func builtHelperBundlePath(paths: RuntimePaths) -> URL {
+    paths.builtAppPath.appendingPathComponent("Contents/Library/LoginItems/MessagesCodexBridgeHelper.app")
+}
+
 public func installedPermissionBrokerBundlePath(paths: RuntimePaths) -> URL {
     paths.installedAppPath.appendingPathComponent("Contents/Library/LoginItems/MessagesCodexPermissionBroker.app")
+}
+
+public func builtPermissionBrokerBundlePath(paths: RuntimePaths) -> URL {
+    paths.builtAppPath.appendingPathComponent("Contents/Library/LoginItems/MessagesCodexPermissionBroker.app")
 }
 
 public func bundleShortVersion(at bundleURL: URL) -> String? {

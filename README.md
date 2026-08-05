@@ -132,7 +132,7 @@ To create the local signing identity first:
 When the menu-bar app opens, its menu header should read:
 
 ```text
-Messages Codex Bridge 0.3.2
+Messages Codex Bridge 0.11.0
 ```
 
 The version shown there is single-sourced from the top-level `VERSION` file in
@@ -271,9 +271,9 @@ Useful development commands:
 
 ```sh
 swift build
+swift test list
 swift test
 swift run BridgeCoreSelfTest
-swift run BridgeCoreTests
 swift run codexmsgctl-swift status
 swift run codexmsgctl-swift configure --safety standard
 swift run codexmsgctl-swift configure --codex-cwd /absolute/path/to/project
@@ -292,9 +292,8 @@ portion can be run in one shot with `./BuildSupport/release-checks.zsh`.
 Bridge hardening follows a four-evidence gate discipline. A behavior gate
 counts as proven only when all four kinds of evidence agree:
 
-1. Deterministic fake-runtime tests (`swift test`, `swift run BridgeCoreTests`,
-   `swift run BridgeCoreSelfTest`) pass without touching real Messages or
-   Codex.
+1. The authoritative discovered and serialized `swift test` suite plus
+   `swift run BridgeCoreSelfTest` pass without touching real Messages or Codex.
 2. Live CLI smoke probes (`swift run codexmsgctl-swift smoke ...`) succeed with
    recorded marker ids, Messages DB row ids, or exact blocker evidence.
 3. Live trusted-Messages evidence shows the same flow working end to end from

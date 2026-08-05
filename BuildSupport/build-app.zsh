@@ -2,18 +2,12 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+source "$ROOT/BuildSupport/release-metadata.zsh"
 
-# Single source of truth for the marketing version is the top-level VERSION file.
-if [[ ! -f "$ROOT/VERSION" ]]; then
-  echo "error: version file not found at $ROOT/VERSION" >&2
-  exit 1
-fi
-APP_VERSION="$(tr -d '[:space:]' < "$ROOT/VERSION")"
-if [[ -z "$APP_VERSION" ]]; then
-  echo "error: version file at $ROOT/VERSION is empty" >&2
-  exit 1
-fi
-APP_BUILD_NUMBER="${APP_BUILD_NUMBER:-5}"
+bridge_load_release_metadata "$ROOT"
+bridge_load_git_metadata "$ROOT"
+APP_VERSION="$BRIDGE_RELEASE_VERSION"
+APP_BUILD_NUMBER="$BRIDGE_RELEASE_BUILD_NUMBER"
 
 CONFIGURATION="${CONFIGURATION:-debug}"
 SIGN_IDENTITY="${SIGN_IDENTITY:-}"
@@ -33,7 +27,9 @@ if [[ -z "$SIGN_IDENTITY" ]]; then
 fi
 
 cd "$ROOT"
-swift build -c "$CONFIGURATION"
+for product in MessagesCodexBridgeApp MessagesCodexBridgeHelper MessagesCodexPermissionBroker; do
+  swift build -c "$CONFIGURATION" --product "$product"
+done
 
 BIN_DIR="$ROOT/.build/$CONFIGURATION"
 rm -rf "$APP"
@@ -55,6 +51,8 @@ fi
 /usr/libexec/PlistBuddy -c "Add :CFBundleIconFile string MessagesCodexBridge" "$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string $APP_VERSION" "$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string $APP_BUILD_NUMBER" "$APP/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Add :BridgeGitRevision string $BRIDGE_GIT_REVISION" "$APP/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Add :BridgeGitDirty string $BRIDGE_GIT_DIRTY" "$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Add :LSUIElement bool true" "$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Add :NSAppleEventsUsageDescription string Messages Codex Bridge sends Apple Events to Messages and Codex Computer Use at your request." "$APP/Contents/Info.plist"
 
@@ -65,6 +63,8 @@ fi
 /usr/libexec/PlistBuddy -c "Add :CFBundlePackageType string APPL" "$HELPER/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string $APP_VERSION" "$HELPER/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string $APP_BUILD_NUMBER" "$HELPER/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Add :BridgeGitRevision string $BRIDGE_GIT_REVISION" "$HELPER/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Add :BridgeGitDirty string $BRIDGE_GIT_DIRTY" "$HELPER/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Add :LSUIElement bool true" "$HELPER/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Add :NSAppleEventsUsageDescription string Messages Codex Bridge Helper sends Apple Events to Messages and Codex Computer Use at your request." "$HELPER/Contents/Info.plist"
 
@@ -75,6 +75,8 @@ fi
 /usr/libexec/PlistBuddy -c "Add :CFBundlePackageType string APPL" "$BROKER/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Add :CFBundleShortVersionString string $APP_VERSION" "$BROKER/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Add :CFBundleVersion string $APP_BUILD_NUMBER" "$BROKER/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Add :BridgeGitRevision string $BRIDGE_GIT_REVISION" "$BROKER/Contents/Info.plist"
+/usr/libexec/PlistBuddy -c "Add :BridgeGitDirty string $BRIDGE_GIT_DIRTY" "$BROKER/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Add :LSUIElement bool true" "$BROKER/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Add :NSAppleEventsUsageDescription string Messages Codex Permission Broker handles local macOS permission prompts for bridge-triggered Codex automation at your request." "$BROKER/Contents/Info.plist"
 

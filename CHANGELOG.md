@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.11.0
+
+- Made `swift test` the authoritative discovered, serialized BridgeCore test
+  suite while retaining `BridgeCoreSelfTest` as the integration smoke.
+- Added deterministic release identity metadata for version 0.11.0, build 7,
+  Git revision, tracked-worktree dirty state, executable SHA-256, and signing
+  identity across the app, helper, and permission broker.
+- Added toolchain preflight and release packaging checks that reject version
+  mismatches before producing a release artifact.
+
 ## v0.10.1
 
 - Added a durable `Notes to Self` inbox. Messages beginning with

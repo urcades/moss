@@ -227,7 +227,7 @@ Success means the bridge continuously reports what Codex can really do from Mess
 Success means one chat can hold several named Codex threads at once: batches route by inline-reply anchor, replies are tagged 【thread】 only while more than one thread is live, and Doctor/status agree with `state.json` about thread counts.
 
 - Deterministic gates:
-  - `swift run BridgeCoreTests` includes the thread-registry, aggregator-service, and smoke-variant suites (slug generation, registry mutations and legacy mirrors, forward-biased concurrent-save merge, per-destination pending batches, inline-reply anchoring, tagging on/off by live-thread count, per-thread cancel/reset).
+  - `swift test` includes the thread-registry, aggregator-service, and smoke-variant suites (slug generation, registry mutations and legacy mirrors, forward-biased concurrent-save merge, per-destination pending batches, inline-reply anchoring, tagging on/off by live-thread count, per-thread cancel/reset).
   - `/codex smoke reply-anchor` sends a probe on behalf of a fresh thread, indexes the delivery guid in `sentMessageIndex`, and self-verifies that an inline reply anchored to that guid resolves back to the probe thread, reporting `SMOKE reply-anchor OK <threadKey>`; deterministic coverage includes the missing-delivery-guid failure path.
   - Swipe-reply focus context (v0.9.2): intake resolves `thread_originator_guid` to the target message's text (falling back to `attributedBody` decoding for bridge/agent sends) and prompt assembly quotes it bounded to 300 chars; deterministic coverage asserts the quoted line's shape, sender attribution, truncation, and absence on unanchored or blank-target messages.
 - Live gates:
@@ -240,7 +240,7 @@ Success means one chat can hold several named Codex threads at once: batches rou
 Success means tapbacks anchored to bridge-sent messages act with the v1 vocabulary (👍/👎 answer a pending Codex question yes/no, 👎 cancels a running thread's job or queues a rethink on an idle one, ❓ returns that thread's plain-words status), Codex's interactive-callback questions are tagged/indexed and answerable precisely, and anchored texts queued at a running thread get exactly one immediate ack per batch open.
 
 - Deterministic gates:
-  - `swift run BridgeCoreTests` includes the steering suite (tagged/indexed callback question, timeout, and detached-recovery sends with running → waitingForUser → running thread status transitions; 👍/👎 tapback yes/no answers through the real callback path; dislike-cancels-running; dislike-queues-rethink-on-idle; ❓ status replies; unresolvable-target, closed-thread, unlisted-kind, and 3000-band-removal no-ops; once-per-batch-open steering acks at running threads with no ack at idle threads and no double-ack for multi-message batches).
+  - `swift test` includes the steering suite (tagged/indexed callback question, timeout, and detached-recovery sends with running → waitingForUser → running thread status transitions; 👍/👎 tapback yes/no answers through the real callback path; dislike-cancels-running; dislike-queues-rethink-on-idle; ❓ status replies; unresolvable-target, closed-thread, unlisted-kind, and 3000-band-removal no-ops; once-per-batch-open steering acks at running threads with no ack at idle threads and no double-ack for multi-message batches).
   - `/codex smoke tapback` sends an indexed probe on behalf of a fresh thread, synthesizes the ❓ tapback Messages would deliver for the probe guid, runs it through the real `handleTapback` router, and self-verifies the status reply shape, reporting `SMOKE tapback OK <threadKey>`; deterministic coverage includes the missing-delivery-guid failure path and probe-thread cleanup on success and failure paths.
 - Live gates:
   - `/codex smoke tapback` from the trusted number replies `SMOKE tapback OK <threadKey>`.
@@ -267,7 +267,7 @@ design.
 Success means automation runs arrive as first-class thread messages — each route owns a pinned registry thread and delivery sends are tagged and indexed, while human replies carry quoted delivery context into the current Day/Night conversation task — and a silent automation becomes a loud staleness warning instead of a month-long invisible outage.
 
 - Deterministic gates:
-  - `swift run BridgeCoreTests` includes the automation channel suite (first delivery creates the pinned thread once with a stable persisted `route.threadKey` that never re-slugs; a persisted key is honored and revives a closed thread; delivery sends indexed kind `.automation` through the recording path; a human reply routes to its Day/Night conversation task with quoted context while the heartbeat `codexThreadId` stays unchanged; non-heartbeat routes get `codexThreadId` nil; threadKey merge round-trip; the staleness warning fires once and only once with the exact ⚠️ text shape; delivery clears `staleWarnedAt` through the save merge and re-arms the alarm; never-delivered routes measure staleness from `createdAt`; the tick sends the warning once through the recording path; `/status` appends `Automations: N routes (M stale)` and `/codex automations` marks stale routes with ⚠️ and a plain-words age; `automationStaleAfterMs` validation with the 36h effective default).
+  - `swift test` includes the automation channel suite (first delivery creates the pinned thread once with a stable persisted `route.threadKey` that never re-slugs; a persisted key is honored and revives a closed thread; delivery sends indexed kind `.automation` through the recording path; a human reply routes to its Day/Night conversation task with quoted context while the heartbeat `codexThreadId` stays unchanged; non-heartbeat routes get `codexThreadId` nil; threadKey merge round-trip; the staleness warning fires once and only once with the exact ⚠️ text shape; delivery clears `staleWarnedAt` through the save merge and re-arms the alarm; never-delivered routes measure staleness from `createdAt`; the tick sends the warning once through the recording path; `/status` appends `Automations: N routes (M stale)` and `/codex automations` marks stale routes with ⚠️ and a plain-words age; `automationStaleAfterMs` validation with the 36h effective default).
   - At-most-once delivery semantics (persist-watermark-before-send, rollback-for-retry on sink failure, turn-scoped heartbeat watermarks, read-budget mtime bias) remain covered by the automation delivery suite and are unchanged by thread anchoring — the thread upsert rides the same mutation as the watermark advance.
 - Live gates:
   - The next real digest run arrives tagged 【morning-news-and-weather-digest】 and anchored to the pinned automation thread.
@@ -284,7 +284,7 @@ Success means automation runs arrive as first-class thread messages — each rou
 Success means the bridge cannot break silently when Codex updates — the exact consumed protocol surface is drift-verified with a loud early warning — and multitasking is agent-led over durable surfaces (CLI + automation files) instead of new bridge machinery, with out-of-band automations adopted into the chat without a helper restart.
 
 - Deterministic gates:
-  - `swift run BridgeCoreTests` includes the codex-surface suite: the drift alarm fires against a doctored schema fixture (missing methods are diffed and produce the exact ⚠️ warning text once per (missing set, version) episode; a version change re-arms; a verified pass clears the episode; malformed vs missing schema files classify distinctly; generator-unavailable stays silent; transient failures preserve the last verification and keep Doctor OK; the `codexSurfaceCheck` state merge round-trips forward-biased; the 24h cadence fails open on unparseable stamps).
+  - `swift test` includes the codex-surface suite: the drift alarm fires against a doctored schema fixture (missing methods are diffed and produce the exact ⚠️ warning text once per (missing set, version) episode; a version change re-arms; a verified pass clears the episode; malformed vs missing schema files classify distinctly; generator-unavailable stays silent; transient failures preserve the last verification and keep Doctor OK; the `codexSurfaceCheck` state merge round-trips forward-biased; the 24h cadence fails open on unparseable stamps).
   - The frozen consumed surface (28 methods in `CodexConsumedSurface`) is pinned by test so it can only change deliberately, in step with `CodexAppServerSupport.swift`.
   - Orchestration instructions reference only durable surfaces (`codex exec`, `~/.codex/automations`, never `codex_app.*`); the bridge-context digest renders bounded from seeded state and prompt assembly includes it exactly once.
   - The automation channel suite covers out-of-band adoption: an agent-created automation.toml with no route is adopted, announced once, and its completed run forwarded on the SAME tick (state-box write honored); inactive/paused/smoke automations are never adopted.
@@ -299,9 +299,8 @@ Success means the bridge cannot break silently when Codex updates — the exact 
 
 Before this workstream is complete, the installed helper must satisfy:
 
-- `swift run BridgeCoreTests`
-- `swift run BridgeCoreSelfTest`
 - `swift test`
+- `swift run BridgeCoreSelfTest`
 - `swift run codexmsgctl-swift doctor --probe-computer-use`
 - `swift run codexmsgctl-swift gates`
 - `swift run codexmsgctl-swift gates --strict`

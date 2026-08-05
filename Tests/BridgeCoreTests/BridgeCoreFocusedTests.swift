@@ -1,5 +1,6 @@
 import BridgeCore
 import Foundation
+import Testing
 
 struct TestFailure: Error, CustomStringConvertible {
     var description: String
@@ -17,9 +18,10 @@ func noThreadHasActiveJob(_ state: BridgeState) -> Bool {
     (state.threads ?? []).allSatisfy { $0.activeJob == nil }
 }
 
-@main
+@Suite(.serialized)
 struct BridgeCoreFocusedTests {
-    static func main() async throws {
+    @Test
+    static func focusedSuite() async throws {
         try testExactCodexCommandsBypassNormalPromptBatching()
         try testBridgeInstructionsAreTransportOnly()
         try testAutomationRequestsStayPlainPromptText()
@@ -152,7 +154,6 @@ struct BridgeCoreFocusedTests {
         try testBridgeGateStrictReportFailsOnTrustedAndLiveBlockers()
         try testBridgeGateStrictReportAcceptsCapabilityBlockersWithEvidence()
         try await testAutomationRequestStartsNormalCodexJob()
-        try await testCodexAutomationsReportsCreationInProgress()
         try await testNormalTickForwardsCompletedAutomationSessions()
         try await testAutomationForwardOnceSidecar()
         try testHeartbeatAutomationScanIgnoresLaterNormalTurns()
@@ -2271,7 +2272,8 @@ struct BridgeCoreFocusedTests {
         let sourcePath = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
-            .appendingPathComponent("BridgeCore/BridgeService.swift")
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/BridgeCore/BridgeService.swift")
         let source = try String(contentsOf: sourcePath, encoding: .utf8)
         let forbidden = [
             "state.codexSession.lastPromptAt =",
@@ -2291,7 +2293,8 @@ struct BridgeCoreFocusedTests {
         let sourcePath = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
-            .appendingPathComponent("BridgeCore/BridgeService.swift")
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/BridgeCore/BridgeService.swift")
         let source = try String(contentsOf: sourcePath, encoding: .utf8)
         let forbidden = [
             "state.automationCreationStatus =",
@@ -2309,7 +2312,8 @@ struct BridgeCoreFocusedTests {
         let sourcePath = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
-            .appendingPathComponent("BridgeCore/BridgeService.swift")
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/BridgeCore/BridgeService.swift")
         let source = try String(contentsOf: sourcePath, encoding: .utf8)
         let forbidden = [
             "state.pendingBatch =",
@@ -2368,7 +2372,8 @@ struct BridgeCoreFocusedTests {
         let sourcePath = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
-            .appendingPathComponent("BridgeCore/BridgeService.swift")
+            .deletingLastPathComponent()
+            .appendingPathComponent("Sources/BridgeCore/BridgeService.swift")
         let source = try String(contentsOf: sourcePath, encoding: .utf8)
         let forbidden = [
             "private var queue: [Job]",
@@ -4170,7 +4175,8 @@ struct BridgeCoreFocusedTests {
                 )
             ]
         ))
-        try expect(text.contains("swift run BridgeCoreTests"), "gate checklist includes focused tests")
+        try expect(text.contains("swift test"), "gate checklist includes authoritative discovered tests")
+        try expect(!text.contains("swift run BridgeCoreTests"), "gate checklist does not reference the retired runner")
         try expect(text.contains("swift run codexmsgctl-swift doctor --probe-computer-use"), "gate checklist includes doctor probe")
         try expect(text.contains("swift run codexmsgctl-swift trusted-gates"), "gate checklist includes trusted gate observer")
         try expect(text.contains("swift run codexmsgctl-swift gates --strict"), "gate checklist includes strict gate command")

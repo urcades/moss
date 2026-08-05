@@ -13,8 +13,13 @@ let package = Package(
         .executable(name: "MessagesCodexBridgeHelper", targets: ["MessagesCodexBridgeHelper"]),
         .executable(name: "MessagesCodexPermissionBroker", targets: ["MessagesCodexPermissionBroker"]),
         .executable(name: "codexmsgctl-swift", targets: ["codexmsgctl-swift"]),
-        .executable(name: "BridgeCoreSelfTest", targets: ["BridgeCoreSelfTest"]),
-        .executable(name: "BridgeCoreTests", targets: ["BridgeCoreTests"])
+        .executable(name: "BridgeCoreSelfTest", targets: ["BridgeCoreSelfTest"])
+    ],
+    dependencies: [
+        .package(
+            url: "https://github.com/swiftlang/swift-testing.git",
+            revision: "70eff261d7f462cad1fff51e05bcc74aa0b0f420"
+        )
     ],
     targets: [
         .target(name: "BridgeCore"),
@@ -40,13 +45,19 @@ let package = Package(
             name: "BridgeCoreSelfTest",
             dependencies: ["BridgeCore"]
         ),
-        .executableTarget(
-            name: "BridgeCoreTests",
-            dependencies: ["BridgeCore"]
-        ),
         .testTarget(
-            name: "BridgeCoreUnitTests",
-            dependencies: ["BridgeCore"]
+            name: "BridgeCoreTests",
+            dependencies: [
+                "BridgeCore",
+                .product(name: "Testing", package: "swift-testing")
+            ],
+            linkerSettings: [
+                .unsafeFlags([
+                    "-L", "/Library/Developer/CommandLineTools/Library/Developer/usr/lib",
+                    "-Xlinker", "-rpath",
+                    "-Xlinker", "/Library/Developer/CommandLineTools/Library/Developer/usr/lib"
+                ])
+            ]
         )
     ]
 )

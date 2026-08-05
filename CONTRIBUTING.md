@@ -16,16 +16,18 @@ Run these before opening a PR:
 
 ```sh
 zsh -n BuildSupport/*.zsh
+./BuildSupport/check-toolchain.zsh
+swift test list
 swift test
 swift run BridgeCoreSelfTest
-swift run BridgeCoreTests
 ./BuildSupport/build-app.zsh
 swift run codexmsgctl-swift doctor
 ```
 
 `./BuildSupport/release-checks.zsh` runs the automated portion of the release
-checklist (script syntax, version consistency, tests, both runners, app build,
-and a built-app version read-back) with a PASS/FAIL line per step.
+checklist (toolchain and script preflight, version consistency, discovered
+tests, the self-test smoke, app build, and bundle identity read-back) with a
+PASS/FAIL line per step.
 
 Doctor can report missing macOS permissions on a fresh machine. Include that
 context in issues or PRs when relevant.

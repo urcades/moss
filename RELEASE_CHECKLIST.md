@@ -12,10 +12,11 @@ Run from the repository root:
 
 The script runs the automatable checks sequentially with a PASS/FAIL line per
 step and stops at the first failure: `zsh -n` syntax checks for every
-`BuildSupport/*.zsh` script, `./BuildSupport/check-version-consistency.zsh`,
-`swift test`, `swift run BridgeCoreSelfTest`, `swift run BridgeCoreTests`,
-`./BuildSupport/build-app.zsh`, and a PlistBuddy read-back asserting the built
-app's `CFBundleShortVersionString` matches the top-level `VERSION` file.
+`BuildSupport/*.zsh` script, toolchain and BuildSupport behavior preflights,
+`./BuildSupport/check-version-consistency.zsh`, `swift test list`, the
+authoritative `swift test` suite, `swift run BridgeCoreSelfTest`,
+`./BuildSupport/build-app.zsh`, and PlistBuddy read-back of version, build,
+Git revision, and dirty metadata across the app, helper, and broker bundles.
 
 Then run the remaining checks that need a configured machine:
 

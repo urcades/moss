@@ -9,13 +9,15 @@
 # RELEASE_CHECKLIST.md are intentionally not covered here.
 #
 # Steps:
-#   1. zsh -n syntax check for every BuildSupport/*.zsh script
-#   2. ./BuildSupport/check-version-consistency.zsh
-#   3. swift test
-#   4. swift run BridgeCoreSelfTest
-#   5. swift run BridgeCoreTests
-#   6. ./BuildSupport/build-app.zsh
-#   7. PlistBuddy read-back: built app CFBundleShortVersionString == VERSION
+#   1. ./BuildSupport/check-toolchain.zsh
+#   2. zsh -n syntax check for every BuildSupport/*.zsh script
+#   3. zsh Tests/BuildSupportTests.zsh
+#   4. ./BuildSupport/check-version-consistency.zsh
+#   5. swift test list
+#   6. swift test
+#   7. swift run BridgeCoreSelfTest
+#   8. ./BuildSupport/build-app.zsh
+#   9. PlistBuddy read-back of release identity in all three bundles
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -49,29 +51,46 @@ check_script_syntax() {
   done
 }
 
-check_built_app_version() {
-  local expected built plist
-  expected="$(tr -d '[:space:]' < "$ROOT/VERSION")"
-  plist="$ROOT/.build/app/MessagesCodexBridge.app/Contents/Info.plist"
-  if [[ ! -f "$plist" ]]; then
-    echo "built app Info.plist not found at $plist" >&2
-    return 1
-  fi
-  built="$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$plist")"
-  if [[ "$built" != "$expected" ]]; then
-    echo "built app CFBundleShortVersionString is '$built' but VERSION is '$expected'" >&2
-    return 1
-  fi
-  echo "built app CFBundleShortVersionString $built matches VERSION"
+check_built_bundle_identity() {
+  source "$ROOT/BuildSupport/release-metadata.zsh"
+  bridge_load_release_metadata "$ROOT"
+  bridge_load_git_metadata "$ROOT"
+  local bundle plist key expected actual
+  local bundles=(
+    "$ROOT/.build/app/MessagesCodexBridge.app"
+    "$ROOT/.build/app/MessagesCodexBridge.app/Contents/Library/LoginItems/MessagesCodexBridgeHelper.app"
+    "$ROOT/.build/app/MessagesCodexBridge.app/Contents/Library/LoginItems/MessagesCodexPermissionBroker.app"
+  )
+  for bundle in "${bundles[@]}"; do
+    plist="$bundle/Contents/Info.plist"
+    if [[ ! -f "$plist" ]]; then
+      echo "built bundle Info.plist not found at $plist" >&2
+      return 1
+    fi
+    for key expected in \
+      CFBundleShortVersionString "$BRIDGE_RELEASE_VERSION" \
+      CFBundleVersion "$BRIDGE_RELEASE_BUILD_NUMBER" \
+      BridgeGitRevision "$BRIDGE_GIT_REVISION" \
+      BridgeGitDirty "$BRIDGE_GIT_DIRTY"; do
+      actual="$(/usr/libexec/PlistBuddy -c "Print :$key" "$plist")"
+      if [[ "$actual" != "$expected" ]]; then
+        echo "$plist $key is '$actual' but expected '$expected'" >&2
+        return 1
+      fi
+    done
+    echo "release identity OK: $bundle"
+  done
 }
 
+step "Toolchain preflight" "$ROOT/BuildSupport/check-toolchain.zsh"
 step "Script syntax (zsh -n BuildSupport/*.zsh)" check_script_syntax
+step "BuildSupport behavior tests" zsh "$ROOT/Tests/BuildSupportTests.zsh"
 step "Version consistency" "$ROOT/BuildSupport/check-version-consistency.zsh"
+step "Swift test discovery" swift test list
 step "swift test" swift test
 step "swift run BridgeCoreSelfTest" swift run BridgeCoreSelfTest
-step "swift run BridgeCoreTests" swift run BridgeCoreTests
 step "Build app bundle" "$ROOT/BuildSupport/build-app.zsh"
-step "Built app version matches VERSION" check_built_app_version
+step "Built bundle release identity" check_built_bundle_identity
 
 echo ""
 echo "All release checks passed ($STEPS_PASSED steps)."

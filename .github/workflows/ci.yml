@@ -11,20 +11,24 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - name: Check toolchain
+        run: ./BuildSupport/check-toolchain.zsh
       - name: Check scripts
         run: zsh -n BuildSupport/*.zsh
+      - name: Check build support behavior
+        run: zsh Tests/BuildSupportTests.zsh
       - name: Check version consistency
         run: ./BuildSupport/check-version-consistency.zsh
+      - name: List discovered Swift tests
+        run: swift test list
       - name: Swift tests
-        run: swift test
+        run: |
+          set -o pipefail
+          swift test 2>&1 | tee bridge-core-tests.log
       - name: Bridge core self-test
         run: |
           set -o pipefail
           swift run BridgeCoreSelfTest 2>&1 | tee bridge-core-self-test.log
-      - name: Bridge core focused tests
-        run: |
-          set -o pipefail
-          swift run BridgeCoreTests 2>&1 | tee bridge-core-tests.log
       - name: Upload test logs
         if: always()
         uses: actions/upload-artifact@v4
