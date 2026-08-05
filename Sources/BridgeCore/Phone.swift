@@ -1,10 +1,10 @@
 import Foundation
 
-public func digitsOnly(_ value: String) -> String {
+internal func digitsOnly(_ value: String) -> String {
     value.filter(\.isNumber)
 }
 
-public func senderAliases(_ allowedSender: String) -> [String] {
+internal func senderAliases(_ allowedSender: String) -> [String] {
     let digits = digitsOnly(allowedSender)
     guard !digits.isEmpty else { return [] }
     var aliases: [String] = []
@@ -22,7 +22,7 @@ public func senderAliases(_ allowedSender: String) -> [String] {
     return aliases
 }
 
-public func normalizedTrustedSenderIdentity(_ value: String) -> String {
+internal func normalizedTrustedSenderIdentity(_ value: String) -> String {
     let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return "" }
     if trimmed.contains("@") {
@@ -35,7 +35,7 @@ public func normalizedTrustedSenderIdentity(_ value: String) -> String {
     return trimmed.lowercased()
 }
 
-public func trustedSenderComparisonValues(_ sender: String) -> [String] {
+internal func trustedSenderComparisonValues(_ sender: String) -> [String] {
     let trimmed = sender.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty else { return [] }
     let aliases = senderAliases(trimmed)
@@ -45,7 +45,7 @@ public func trustedSenderComparisonValues(_ sender: String) -> [String] {
     return [trimmed.lowercased()]
 }
 
-public func normalizedSQLHandleExpression(_ column: String) -> String {
+internal func normalizedSQLHandleExpression(_ column: String) -> String {
     var expression = "coalesce(\(column), '')"
     for character in ["+", "-", " ", "(", ")", "."] {
         expression = "replace(\(expression), '\(character)', '')"

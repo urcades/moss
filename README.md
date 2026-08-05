@@ -273,7 +273,7 @@ Useful development commands:
 swift build
 swift test list
 swift test
-swift run BridgeCoreSelfTest
+./BuildSupport/check-package-surface.zsh
 swift run codexmsgctl-swift status
 swift run codexmsgctl-swift configure --safety standard
 swift run codexmsgctl-swift configure --codex-cwd /absolute/path/to/project
@@ -292,8 +292,8 @@ portion can be run in one shot with `./BuildSupport/release-checks.zsh`.
 Bridge hardening follows a four-evidence gate discipline. A behavior gate
 counts as proven only when all four kinds of evidence agree:
 
-1. The authoritative discovered and serialized `swift test` suite plus
-   `swift run BridgeCoreSelfTest` pass without touching real Messages or Codex.
+1. The authoritative discovered and serialized `swift test` suite passes
+   without touching real Messages or Codex.
 2. Live CLI smoke probes (`swift run codexmsgctl-swift smoke ...`) succeed with
    recorded marker ids, Messages DB row ids, or exact blocker evidence.
 3. Live trusted-Messages evidence shows the same flow working end to end from

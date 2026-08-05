@@ -29,10 +29,10 @@ import Foundation
 ///   collector can live without, decline-only responders). A soft method
 ///   going missing is "tolerated drift": a Doctor note line and an info
 ///   log, never a text, never a FAIL.
-public enum CodexConsumedSurface {
+package enum CodexConsumedSurface {
     // MARK: Hard surface (missing = ⚠️ text + Doctor FAIL)
 
-    public static let hardClientRequestMethods: [String] = [
+    package static let hardClientRequestMethods: [String] = [
         "initialize",
         "thread/start",
         "thread/resume",
@@ -41,13 +41,13 @@ public enum CodexConsumedSurface {
         "mcpServer/tool/call"
     ]
 
-    public static let hardServerRequestMethods: [String] = [
+    package static let hardServerRequestMethods: [String] = [
         "item/commandExecution/requestApproval",
         "item/fileChange/requestApproval",
         "item/tool/call"
     ]
 
-    public static let hardServerNotificationMethods: [String] = [
+    package static let hardServerNotificationMethods: [String] = [
         "thread/started",
         "turn/started",
         "turn/completed",
@@ -58,7 +58,7 @@ public enum CodexConsumedSurface {
 
     // MARK: Soft surface (missing = Doctor note + info log only)
 
-    public static let softClientRequestMethods: [String] = [
+    package static let softClientRequestMethods: [String] = [
         "thread/name/set",
         "skills/list",
         "plugin/list",
@@ -66,7 +66,7 @@ public enum CodexConsumedSurface {
         "mcpServerStatus/list"
     ]
 
-    public static let softServerRequestMethods: [String] = [
+    package static let softServerRequestMethods: [String] = [
         "execCommandApproval",
         "applyPatchApproval",
         "item/tool/requestUserInput",
@@ -76,33 +76,33 @@ public enum CodexConsumedSurface {
         "attestation/generate"
     ]
 
-    public static let softServerNotificationMethods: [String] = [
+    package static let softServerNotificationMethods: [String] = [
         "item/agentMessage/delta"
     ]
 
     // MARK: Combined views
 
-    public static var clientRequestMethods: [String] {
+    package static var clientRequestMethods: [String] {
         hardClientRequestMethods + softClientRequestMethods
     }
 
-    public static var serverRequestMethods: [String] {
+    package static var serverRequestMethods: [String] {
         hardServerRequestMethods + softServerRequestMethods
     }
 
-    public static var serverNotificationMethods: [String] {
+    package static var serverNotificationMethods: [String] {
         hardServerNotificationMethods + softServerNotificationMethods
     }
 
-    public static var hardMethodCount: Int {
+    package static var hardMethodCount: Int {
         hardClientRequestMethods.count + hardServerRequestMethods.count + hardServerNotificationMethods.count
     }
 
-    public static var softMethodCount: Int {
+    package static var softMethodCount: Int {
         softClientRequestMethods.count + softServerRequestMethods.count + softServerNotificationMethods.count
     }
 
-    public static var requiredMethodCount: Int {
+    package static var requiredMethodCount: Int {
         hardMethodCount + softMethodCount
     }
 }
@@ -111,23 +111,23 @@ public enum CodexConsumedSurface {
 
 /// Methods advertised by one generated schema directory, split by the three
 /// files whose oneOf variants carry `properties.method` const/enum values.
-public struct CodexSchemaSurface: Equatable, Sendable {
-    public var clientRequestMethods: Set<String>
-    public var serverRequestMethods: Set<String>
-    public var serverNotificationMethods: Set<String>
+package struct CodexSchemaSurface: Equatable, Sendable {
+    package var clientRequestMethods: Set<String>
+    package var serverRequestMethods: Set<String>
+    package var serverNotificationMethods: Set<String>
 
-    public init(clientRequestMethods: Set<String>, serverRequestMethods: Set<String>, serverNotificationMethods: Set<String>) {
+    package init(clientRequestMethods: Set<String>, serverRequestMethods: Set<String>, serverNotificationMethods: Set<String>) {
         self.clientRequestMethods = clientRequestMethods
         self.serverRequestMethods = serverRequestMethods
         self.serverNotificationMethods = serverNotificationMethods
     }
 }
 
-public enum CodexSchemaParseError: Error, Equatable, CustomStringConvertible {
+package enum CodexSchemaParseError: Error, Equatable, CustomStringConvertible {
     case missingFile(String)
     case malformed(String)
 
-    public var description: String {
+    package var description: String {
         switch self {
         case .missingFile(let name): return "Schema file \(name) was not generated."
         case .malformed(let name): return "Schema file \(name) is not valid JSON or lists no methods."
@@ -139,7 +139,7 @@ public enum CodexSchemaParseError: Error, Equatable, CustomStringConvertible {
 /// emits each oneOf variant with `properties.method` as either a single
 /// `const` or a one-element `enum`; this walks the whole document and
 /// accepts both, so field reshuffles do not break extraction.
-public func codexSchemaMethods(inFileData data: Data) -> Set<String>? {
+internal func codexSchemaMethods(inFileData data: Data) -> Set<String>? {
     guard let root = try? JSONSerialization.jsonObject(with: data) else { return nil }
     var methods: Set<String> = []
     func walk(_ value: Any) {
@@ -166,7 +166,7 @@ public func codexSchemaMethods(inFileData data: Data) -> Set<String>? {
 
 /// Parses the three schema files the drift check consumes out of a
 /// `generate-json-schema --out` directory.
-public func parseCodexSchemaSurface(directory: URL) throws -> CodexSchemaSurface {
+internal func parseCodexSchemaSurface(directory: URL) throws -> CodexSchemaSurface {
     func methods(_ fileName: String) throws -> Set<String> {
         let url = directory.appendingPathComponent(fileName)
         guard let data = try? Data(contentsOf: url) else {
@@ -186,11 +186,11 @@ public func parseCodexSchemaSurface(directory: URL) throws -> CodexSchemaSurface
 
 /// Missing consumed methods split by classification: `hard` alarms, `soft`
 /// is tolerated drift (Doctor note + info log only).
-public struct CodexConsumedSurfaceDiff: Equatable, Sendable {
-    public var hard: [String]
-    public var soft: [String]
+package struct CodexConsumedSurfaceDiff: Equatable, Sendable {
+    package var hard: [String]
+    package var soft: [String]
 
-    public init(hard: [String], soft: [String]) {
+    package init(hard: [String], soft: [String]) {
         self.hard = hard
         self.soft = soft
     }
@@ -199,7 +199,7 @@ public struct CodexConsumedSurfaceDiff: Equatable, Sendable {
 /// Diffs the frozen consumed surface against an advertised schema surface.
 /// Returns the sorted hard and soft missing sets separately so the alarm
 /// path (⚠️ text + Doctor FAIL) fires only on breakage-level drift.
-public func missingConsumedMethods(in surface: CodexSchemaSurface) -> CodexConsumedSurfaceDiff {
+internal func missingConsumedMethods(in surface: CodexSchemaSurface) -> CodexConsumedSurfaceDiff {
     var hard: [String] = []
     hard += CodexConsumedSurface.hardClientRequestMethods.filter { !surface.clientRequestMethods.contains($0) }
     hard += CodexConsumedSurface.hardServerRequestMethods.filter { !surface.serverRequestMethods.contains($0) }
@@ -213,7 +213,7 @@ public func missingConsumedMethods(in surface: CodexSchemaSurface) -> CodexConsu
 
 // MARK: - Check outcome and persisted state
 
-public enum CodexSurfaceOutcome: Equatable, Sendable {
+package enum CodexSurfaceOutcome: Equatable, Sendable {
     /// Every HARD method is still advertised. `toleratedMissing` carries any
     /// soft methods gone from the schema — noted in Doctor, never alarmed.
     case verified(toleratedMissing: [String], version: String?)
@@ -232,26 +232,26 @@ public enum CodexSurfaceOutcome: Equatable, Sendable {
 /// Persisted drift-check state (`BridgeState.codexSurfaceCheck`).
 /// Concurrent-save merge is forward-biased: the side with the newest
 /// `lastCheckedAt` wins, and `lastVerifiedAt` never regresses.
-public struct CodexSurfaceCheckState: Codable, Equatable, Sendable {
-    public var lastCheckedAt: String
-    public var lastVerifiedAt: String?
-    public var codexVersion: String?
+package struct CodexSurfaceCheckState: Codable, Equatable, Sendable {
+    package var lastCheckedAt: String
+    package var lastVerifiedAt: String?
+    package var codexVersion: String?
     /// HARD methods gone from the schema (the alarm set).
-    public var missingMethods: [String]?
+    package var missingMethods: [String]?
     /// SOFT methods gone from the schema (tolerated drift: Doctor note +
     /// info log, never a text, never a FAIL).
-    public var toleratedMissingMethods: [String]?
-    public var generatorUnavailable: Bool?
-    public var lastFailureDetail: String?
+    package var toleratedMissingMethods: [String]?
+    package var generatorUnavailable: Bool?
+    package var lastFailureDetail: String?
     /// Signature of the last warning actually announced; re-warn only when
     /// the (missing set, version) signature changes.
-    public var lastWarnedSignature: String?
+    package var lastWarnedSignature: String?
     /// Kind of the last check outcome ("verified" | "missing" |
     /// "generation-failed" | "generator-unavailable" | "transient"); lets
     /// the cadence retry transient failures on the short interval.
-    public var lastOutcomeKind: String?
+    package var lastOutcomeKind: String?
 
-    public init(
+    package init(
         lastCheckedAt: String,
         lastVerifiedAt: String? = nil,
         codexVersion: String? = nil,
@@ -276,21 +276,21 @@ public struct CodexSurfaceCheckState: Codable, Equatable, Sendable {
 
 /// The applied result of one check: the new state to persist and, when the
 /// episode is new, the single warning text for the primary recipient.
-public struct CodexSurfaceCheckDecision: Equatable, Sendable {
-    public var state: CodexSurfaceCheckState
-    public var warningText: String?
+package struct CodexSurfaceCheckDecision: Equatable, Sendable {
+    package var state: CodexSurfaceCheckState
+    package var warningText: String?
 
-    public init(state: CodexSurfaceCheckState, warningText: String? = nil) {
+    package init(state: CodexSurfaceCheckState, warningText: String? = nil) {
         self.state = state
         self.warningText = warningText
     }
 }
 
-public func codexSurfaceWarningText(missingMethods: [String], version: String?) -> String {
+internal func codexSurfaceWarningText(missingMethods: [String], version: String?) -> String {
     "⚠️ Codex \(version ?? "(unknown version)") no longer exposes: \(missingMethods.joined(separator: ", ")). The bridge may misbehave — check for a bridge update."
 }
 
-public func codexSurfaceGenerationFailureWarningText(detail: String, version: String?) -> String {
+internal func codexSurfaceGenerationFailureWarningText(detail: String, version: String?) -> String {
     "⚠️ Codex \(version ?? "(unknown version)") schema generation failed in a new way (\(detail)). The bridge can no longer verify its protocol surface — check for a bridge update."
 }
 
@@ -303,7 +303,7 @@ private func codexSurfaceWarnSignature(kind: String, methods: [String], version:
 /// signature (outcome kind + missing set + codex version) must differ from
 /// the last announced one, so an unchanged failure stays silent but a codex
 /// version change (or a different missing set) re-arms the warning.
-public func codexSurfaceCheckDecision(
+internal func codexSurfaceCheckDecision(
     previous: CodexSurfaceCheckState?,
     outcome: CodexSurfaceOutcome,
     now: Date
@@ -388,16 +388,16 @@ public func codexSurfaceCheckDecision(
 }
 
 /// Cadence: run on startup, then at most once per 24h.
-public let codexSurfaceCheckIntervalMs = 24 * 60 * 60 * 1_000
+internal let codexSurfaceCheckIntervalMs = 24 * 60 * 60 * 1_000
 
 /// Retry cadence after a transient failure (spawn/timeout): the check
 /// re-attempts within ~1h instead of consuming the full 24h window, so one
 /// flaky spawn cannot blind the drift alarm for a day. lastCheckedAt still
 /// advances on transient outcomes (simpler than a sentinel stamp); the
 /// short interval below is what keeps the retry prompt.
-public let codexSurfaceCheckTransientRetryIntervalMs = 60 * 60 * 1_000
+internal let codexSurfaceCheckTransientRetryIntervalMs = 60 * 60 * 1_000
 
-public func codexSurfaceCheckIsDue(state: CodexSurfaceCheckState?, now: Date) -> Bool {
+internal func codexSurfaceCheckIsDue(state: CodexSurfaceCheckState?, now: Date) -> Bool {
     guard let checkedAt = DateCodec.parse(state?.lastCheckedAt) else { return true }
     let intervalMs = state?.lastOutcomeKind == "transient"
         ? codexSurfaceCheckTransientRetryIntervalMs
@@ -411,7 +411,7 @@ public func codexSurfaceCheckIsDue(state: CodexSurfaceCheckState?, now: Date) ->
 /// with a bounded timeout, parses the emitted schemas, and classifies the
 /// outcome. Every failure degrades to an outcome value — never a throw — so
 /// callers can stay fire-and-forget.
-public func runCodexSurfaceCheck(
+internal func runCodexSurfaceCheck(
     codexCommand: String,
     tmpDir: URL,
     runner: ProcessRunner = ProcessRunner(),
@@ -473,7 +473,7 @@ public func runCodexSurfaceCheck(
 
 /// Older codex builds reject the subcommand with a usage error; match the
 /// clap-style diagnostics without pinning one exact phrasing.
-public func codexSurfaceGeneratorLooksAbsent(_ detail: String) -> Bool {
+internal func codexSurfaceGeneratorLooksAbsent(_ detail: String) -> Bool {
     let lowered = detail.lowercased()
     guard lowered.contains("generate-json-schema") || lowered.contains("app-server") else { return false }
     return lowered.contains("unrecognized subcommand")
@@ -485,7 +485,7 @@ public func codexSurfaceGeneratorLooksAbsent(_ detail: String) -> Bool {
 
 /// Doctor rows for the "Codex surface" section, rendered from persisted
 /// state only (no subprocess work at doctor time).
-public func codexSurfaceDoctorChecks(_ state: CodexSurfaceCheckState?) -> [DoctorCheck] {
+internal func codexSurfaceDoctorChecks(_ state: CodexSurfaceCheckState?) -> [DoctorCheck] {
     guard let state else {
         return [DoctorCheck(name: "Codex surface", ok: true, detail: "not yet checked (runs on helper startup, then daily); required methods \(CodexConsumedSurface.requiredMethodCount)")]
     }

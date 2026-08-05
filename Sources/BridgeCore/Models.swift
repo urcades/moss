@@ -1,39 +1,39 @@
 import Foundation
 
-public enum BridgeConstants {
-    public static let appName = "MessagesLLMBridge"
-    public static let appBundleIdentifier = "com.moss.MessagesCodexBridge"
-    public static let helperBundleIdentifier = "com.moss.MessagesCodexBridge.Helper"
-    public static let permissionBrokerBundleIdentifier = "com.moss.MessagesCodexBridge.PermissionBroker"
-    public static let helperLaunchAgentLabel = "com.moss.MessagesCodexBridge.Helper"
-    public static let permissionBrokerLaunchAgentLabel = "com.moss.MessagesCodexBridge.PermissionBroker"
-    public static let defaultAllowedSender = ""
-    public static let defaultPollIntervalMs = 2_000
-    public static let defaultBatchWindowMs = 11_000
-    public static let defaultChunkSize = 1_200
-    public static let defaultTimeoutMs = 15 * 60 * 1_000
-    public static let defaultSessionTtlMs = 4 * 60 * 60 * 1_000
+package enum BridgeConstants {
+    package static let appName = "MessagesLLMBridge"
+    package static let appBundleIdentifier = "com.moss.MessagesCodexBridge"
+    package static let helperBundleIdentifier = "com.moss.MessagesCodexBridge.Helper"
+    package static let permissionBrokerBundleIdentifier = "com.moss.MessagesCodexBridge.PermissionBroker"
+    package static let helperLaunchAgentLabel = "com.moss.MessagesCodexBridge.Helper"
+    package static let permissionBrokerLaunchAgentLabel = "com.moss.MessagesCodexBridge.PermissionBroker"
+    package static let defaultAllowedSender = ""
+    package static let defaultPollIntervalMs = 2_000
+    package static let defaultBatchWindowMs = 11_000
+    package static let defaultChunkSize = 1_200
+    package static let defaultTimeoutMs = 15 * 60 * 1_000
+    package static let defaultSessionTtlMs = 4 * 60 * 60 * 1_000
     /// Legacy 12-hour thread TTL retained for decoding and non-slice records.
     /// Fixed Day/Night conversation tasks ignore it and persist their civil
     /// boundary in `BridgeThread.expiresAt`.
-    public static let defaultThreadTtlMs = 12 * 60 * 60 * 1_000
-    public static let defaultLongTaskProgressIntervalMs = 30_000
-    public static let defaultPermissionBrokerScanIntervalMs = 500
-    public static let defaultActiveJobAckText = "I'm on it. I'll send updates here as I make progress."
-    public static let defaultCodexSandboxPolicy = "danger-full-access"
-    public static let defaultCodexApprovalPolicy = "never"
-    public static let defaultPollIdleMaxIntervalMs = 10_000
+    package static let defaultThreadTtlMs = 12 * 60 * 60 * 1_000
+    package static let defaultLongTaskProgressIntervalMs = 30_000
+    package static let defaultPermissionBrokerScanIntervalMs = 500
+    package static let defaultActiveJobAckText = "I'm on it. I'll send updates here as I make progress."
+    package static let defaultCodexSandboxPolicy = "danger-full-access"
+    package static let defaultCodexApprovalPolicy = "never"
+    package static let defaultPollIdleMaxIntervalMs = 10_000
     /// 36 hours: one missed daily run plus slack before the bridge raises
     /// the automation staleness alarm.
-    public static let defaultAutomationStaleAfterMs = 36 * 60 * 60 * 1_000
+    package static let defaultAutomationStaleAfterMs = 36 * 60 * 60 * 1_000
     /// Hardcoded concurrency bound for drainQueue gating: the primary
     /// conversation plus a couple of reply-to-digest turns is all the thin
     /// model ever runs at once. No longer configurable (Phase 6 subtraction).
-    public static let maxConcurrentThreads = 3
-    public static let allowedCodexSandboxPolicies: Set<String> = ["danger-full-access", "workspace-write", "read-only"]
-    public static let allowedCodexApprovalPolicies: Set<String> = ["never", "untrusted", "on-request", "on-failure"]
-    public static let localCommands: Set<String> = ["/status", "/cancel", "/reset", "/new", "/help", "/permissions", "/codex"]
-    public static let baseBridgeInstructions = """
+    package static let maxConcurrentThreads = 3
+    package static let allowedCodexSandboxPolicies: Set<String> = ["danger-full-access", "workspace-write", "read-only"]
+    package static let allowedCodexApprovalPolicies: Set<String> = ["never", "untrusted", "on-request", "on-failure"]
+    package static let localCommands: Set<String> = ["/status", "/cancel", "/reset", "/new", "/help", "/permissions", "/codex"]
+    package static let baseBridgeInstructions = """
     You are replying through Apple Messages on a Mac.
     Return plain text only.
     Do not include ANSI color codes.
@@ -46,64 +46,57 @@ public enum BridgeConstants {
     For long multitask work, prefer one scheduled automation over busy-waiting.
     Output only the text that should be sent back as the message reply.
     """
-    public static let defaultStylePrompt = """
-    Be warm, natural, and conversational.
-    Sound like a thoughtful assistant texting in Messages, not a terse terminal tool.
-    Be helpful and a little more personable, while still staying clear and practical.
-    Keep replies readable in Messages with short paragraphs and minimal formatting.
-    """
 }
 
-public struct CodexConfig: Codable, Equatable, Sendable {
-    public var command: String
-    public var cwd: String
-    public var model: String?
-    public var reasoningEffort: String?
-    public var serviceTier: String?
-    public var stylePrompt: String?
-    public var sandboxPolicy: String?
-    public var approvalPolicy: String?
-    public var rpcTimeoutMs: Int?
-    public var threadTtlMs: Int?
+package struct CodexConfig: Codable, Equatable, Sendable {
+    package var command: String
+    package var cwd: String
+    package var model: String?
+    package var reasoningEffort: String?
+    package var serviceTier: String?
+    package var sandboxPolicy: String?
+    package var approvalPolicy: String?
+    package var rpcTimeoutMs: Int?
+    package var threadTtlMs: Int?
 }
 
-public struct BridgeConfig: Codable, Equatable, Sendable {
-    public var allowedSender: String
-    public var trustedSenders: [String]?
-    public var pollIntervalMs: Int
-    public var batchWindowMs: Int
-    public var chunkSize: Int
-    public var timeoutMs: Int
-    public var sessionTtlMs: Int
-    public var homeAccessRoot: String
-    public var messagesDbPath: String
-    public var osascriptCommand: String
-    public var codex: CodexConfig
-    public var outgoingAttachmentMode: String?
-    public var outgoingAttachmentRoots: [String]?
-    public var outgoingAttachmentExtensions: [String]?
-    public var longTaskProgressIntervalMs: Int?
-    public var activeJobAckEnabled: Bool?
-    public var activeJobAckText: String?
-    public var pollIdleBackoffEnabled: Bool?
-    public var pollIdleMaxIntervalMs: Int?
+package struct BridgeConfig: Codable, Equatable, Sendable {
+    package var allowedSender: String
+    package var trustedSenders: [String]?
+    package var pollIntervalMs: Int
+    package var batchWindowMs: Int
+    package var chunkSize: Int
+    package var timeoutMs: Int
+    package var sessionTtlMs: Int
+    package var homeAccessRoot: String
+    package var messagesDbPath: String
+    package var osascriptCommand: String
+    package var codex: CodexConfig
+    package var outgoingAttachmentMode: String?
+    package var outgoingAttachmentRoots: [String]?
+    package var outgoingAttachmentExtensions: [String]?
+    package var longTaskProgressIntervalMs: Int?
+    package var activeJobAckEnabled: Bool?
+    package var activeJobAckText: String?
+    package var pollIdleBackoffEnabled: Bool?
+    package var pollIdleMaxIntervalMs: Int?
     /// How long an automation route may go without a delivered run (or,
     /// never delivered, since its creation) before the bridge sends one
     /// staleness warning. Nil uses the 36h default.
-    public var automationStaleAfterMs: Int?
-    public var permissionBroker: PermissionBrokerConfig?
+    package var automationStaleAfterMs: Int?
+    package var permissionBroker: PermissionBrokerConfig?
 }
 
-public struct PermissionBrokerConfig: Codable, Equatable, Sendable {
-    public var enabled: Bool
-    public var mode: String
-    public var scanIntervalMs: Int
-    public var trustedRequesters: [String]
-    public var trustedPromptOwners: [String]
-    public var positiveButtonLabels: [String]
-    public var ignoredButtonLabels: [String]
+package struct PermissionBrokerConfig: Codable, Equatable, Sendable {
+    package var enabled: Bool
+    package var mode: String
+    package var scanIntervalMs: Int
+    package var trustedRequesters: [String]
+    package var trustedPromptOwners: [String]
+    package var positiveButtonLabels: [String]
+    package var ignoredButtonLabels: [String]
 
-    public init(
+    package init(
         enabled: Bool,
         mode: String,
         scanIntervalMs: Int,
@@ -122,15 +115,15 @@ public struct PermissionBrokerConfig: Codable, Equatable, Sendable {
     }
 }
 
-public struct CodexSessionState: Codable, Equatable, Sendable {
-    public var sessionId: String?
-    public var startedAt: String?
-    public var lastPromptAt: String?
-    public var lastCompletedAt: String?
-    public var expiresAt: String?
-    public var lastErrorAt: String?
+package struct CodexSessionState: Codable, Equatable, Sendable {
+    package var sessionId: String?
+    package var startedAt: String?
+    package var lastPromptAt: String?
+    package var lastCompletedAt: String?
+    package var expiresAt: String?
+    package var lastErrorAt: String?
 
-    public init(sessionId: String? = nil, startedAt: String? = nil, lastPromptAt: String? = nil, lastCompletedAt: String? = nil, expiresAt: String? = nil, lastErrorAt: String? = nil) {
+    package init(sessionId: String? = nil, startedAt: String? = nil, lastPromptAt: String? = nil, lastCompletedAt: String? = nil, expiresAt: String? = nil, lastErrorAt: String? = nil) {
         self.sessionId = sessionId
         self.startedAt = startedAt
         self.lastPromptAt = lastPromptAt
@@ -140,33 +133,33 @@ public struct CodexSessionState: Codable, Equatable, Sendable {
     }
 }
 
-public struct ActiveJob: Codable, Equatable, Sendable {
-    public var jobId: String?
-    public var guid: String?
-    public var rowId: Int64?
-    public var type: String
-    public var receivedAt: String
-    public var promptPreview: String
-    public var recipient: String?
-    public var service: String?
-    public var startedAt: String?
-    public var lastProgressAt: String?
-    public var lastUserUpdateAt: String?
-    public var lastEventAt: String?
-    public var codexPid: Int32?
-    public var codexSessionId: String?
-    public var codexTurnId: String?
-    public var outputPath: String?
-    public var sessionLogPath: String?
-    public var status: String?
-    public var lastObservedSummary: String?
-    public var permissionRecoveryAttempts: Int?
-    public var waitingForPermissionSince: String?
-    public var lastPermissionEventId: String?
-    public var recoverableBatch: PendingBatch?
-    public var threadKey: String?
+package struct ActiveJob: Codable, Equatable, Sendable {
+    package var jobId: String?
+    package var guid: String?
+    package var rowId: Int64?
+    package var type: String
+    package var receivedAt: String
+    package var promptPreview: String
+    package var recipient: String?
+    package var service: String?
+    package var startedAt: String?
+    package var lastProgressAt: String?
+    package var lastUserUpdateAt: String?
+    package var lastEventAt: String?
+    package var codexPid: Int32?
+    package var codexSessionId: String?
+    package var codexTurnId: String?
+    package var outputPath: String?
+    package var sessionLogPath: String?
+    package var status: String?
+    package var lastObservedSummary: String?
+    package var permissionRecoveryAttempts: Int?
+    package var waitingForPermissionSince: String?
+    package var lastPermissionEventId: String?
+    package var recoverableBatch: PendingBatch?
+    package var threadKey: String?
 
-    public init(
+    package init(
         jobId: String?,
         guid: String?,
         rowId: Int64?,
@@ -222,7 +215,7 @@ public struct ActiveJob: Codable, Equatable, Sendable {
 /// Typed view of the `ActiveJob.status` strings persisted in state.json.
 /// The stored property stays a raw `String` so on-disk state and external
 /// tooling keep reading the exact legacy values.
-public enum ActiveJobStatus: String, CaseIterable, Codable, Equatable, Sendable {
+package enum ActiveJobStatus: String, CaseIterable, Codable, Equatable, Sendable {
     case starting
     case running
     case completed
@@ -235,27 +228,27 @@ public enum ActiveJobStatus: String, CaseIterable, Codable, Equatable, Sendable 
 extension ActiveJob {
     /// Typed status, or nil when the status is missing or an unknown
     /// (for example future) string that this build does not model.
-    public var statusKind: ActiveJobStatus? {
+    package var statusKind: ActiveJobStatus? {
         status.flatMap(ActiveJobStatus.init(rawValue:))
     }
 
     /// Writes the exact legacy status string for the given typed status.
-    public mutating func setStatus(_ kind: ActiveJobStatus) {
+    package mutating func setStatus(_ kind: ActiveJobStatus) {
         status = kind.rawValue
     }
 }
 
-public struct PermissionBrokerStatus: Codable, Equatable, Sendable {
-    public var running: Bool
-    public var accessibilityTrusted: Bool
-    public var mode: String
-    public var lastScanAt: String?
-    public var lastActionAt: String?
-    public var lastEventId: String?
-    public var lastSummary: String?
-    public var processId: Int32?
+package struct PermissionBrokerStatus: Codable, Equatable, Sendable {
+    package var running: Bool
+    package var accessibilityTrusted: Bool
+    package var mode: String
+    package var lastScanAt: String?
+    package var lastActionAt: String?
+    package var lastEventId: String?
+    package var lastSummary: String?
+    package var processId: Int32?
 
-    public init(running: Bool, accessibilityTrusted: Bool, mode: String, lastScanAt: String?, lastActionAt: String?, lastEventId: String?, lastSummary: String?, processId: Int32?) {
+    package init(running: Bool, accessibilityTrusted: Bool, mode: String, lastScanAt: String?, lastActionAt: String?, lastEventId: String?, lastSummary: String?, processId: Int32?) {
         self.running = running
         self.accessibilityTrusted = accessibilityTrusted
         self.mode = mode
@@ -267,20 +260,20 @@ public struct PermissionBrokerStatus: Codable, Equatable, Sendable {
     }
 }
 
-public struct PermissionBrokerEvent: Codable, Equatable, Sendable {
-    public var eventId: String
-    public var timestamp: String
-    public var kind: String
-    public var ownerName: String
-    public var ownerBundleId: String?
-    public var windowTitle: String
-    public var promptText: String
-    public var buttonLabel: String?
-    public var requesterMatched: String?
-    public var actionResult: String
-    public var activeJobId: String?
+package struct PermissionBrokerEvent: Codable, Equatable, Sendable {
+    package var eventId: String
+    package var timestamp: String
+    package var kind: String
+    package var ownerName: String
+    package var ownerBundleId: String?
+    package var windowTitle: String
+    package var promptText: String
+    package var buttonLabel: String?
+    package var requesterMatched: String?
+    package var actionResult: String
+    package var activeJobId: String?
 
-    public init(
+    package init(
         eventId: String = UUID().uuidString,
         timestamp: String = DateCodec.iso(),
         kind: String,
@@ -307,16 +300,16 @@ public struct PermissionBrokerEvent: Codable, Equatable, Sendable {
     }
 }
 
-public struct AttachmentRef: Codable, Equatable, Sendable {
-    public var attachmentId: Int64
-    public var transferName: String?
-    public var mimeType: String?
-    public var uti: String?
-    public var absolutePath: String?
-    public var kind: String
-    public var exists: Bool
+package struct AttachmentRef: Codable, Equatable, Sendable {
+    package var attachmentId: Int64
+    package var transferName: String?
+    package var mimeType: String?
+    package var uti: String?
+    package var absolutePath: String?
+    package var kind: String
+    package var exists: Bool
 
-    public init(attachmentId: Int64, transferName: String?, mimeType: String?, uti: String?, absolutePath: String?, kind: String, exists: Bool) {
+    package init(attachmentId: Int64, transferName: String?, mimeType: String?, uti: String?, absolutePath: String?, kind: String, exists: Bool) {
         self.attachmentId = attachmentId
         self.transferName = transferName
         self.mimeType = mimeType
@@ -327,38 +320,38 @@ public struct AttachmentRef: Codable, Equatable, Sendable {
     }
 }
 
-public enum StreamPublishStatus {
-    public static let claimed = "claimed"
-    public static let waitingMedia = "waiting_media"
-    public static let running = "running"
-    public static let succeeded = "succeeded"
-    public static let failed = "failed"
+package enum StreamPublishStatus {
+    package static let claimed = "claimed"
+    package static let waitingMedia = "waiting_media"
+    package static let running = "running"
+    package static let succeeded = "succeeded"
+    package static let failed = "failed"
 }
 
-public struct StreamPublishRecord: Codable, Equatable, Sendable {
-    public var rowId: Int64
-    public var guid: String
-    public var receivedAt: String
-    public var rawTextHash: String
-    public var attachmentIds: [Int64]
-    public var eventJsonPath: String?
-    public var resultJsonPath: String?
-    public var status: String
-    public var startedAt: String?
-    public var finishedAt: String?
-    public var exitCode: Int32?
-    public var stdoutTail: String?
-    public var stderrTail: String?
-    public var publicUrl: String?
-    public var commitHash: String?
-    public var failureReason: String?
-    public var rawText: String?
-    public var sender: String?
-    public var service: String?
-    public var mediaWaitExpiresAt: String?
-    public var eventId: String?
+package struct StreamPublishRecord: Codable, Equatable, Sendable {
+    package var rowId: Int64
+    package var guid: String
+    package var receivedAt: String
+    package var rawTextHash: String
+    package var attachmentIds: [Int64]
+    package var eventJsonPath: String?
+    package var resultJsonPath: String?
+    package var status: String
+    package var startedAt: String?
+    package var finishedAt: String?
+    package var exitCode: Int32?
+    package var stdoutTail: String?
+    package var stderrTail: String?
+    package var publicUrl: String?
+    package var commitHash: String?
+    package var failureReason: String?
+    package var rawText: String?
+    package var sender: String?
+    package var service: String?
+    package var mediaWaitExpiresAt: String?
+    package var eventId: String?
 
-    public init(
+    package init(
         rowId: Int64,
         guid: String,
         receivedAt: String,
@@ -405,29 +398,29 @@ public struct StreamPublishRecord: Codable, Equatable, Sendable {
     }
 }
 
-public struct MessageItem: Codable, Equatable, Sendable {
-    public var rowId: Int64
-    public var guid: String
-    public var text: String
-    public var handleId: String
-    public var service: String
-    public var receivedAt: String?
-    public var attachments: [AttachmentRef]
-    public var threadOriginatorGuid: String?
-    public var associatedMessageGuid: String?
-    public var associatedMessageType: Int?
+package struct MessageItem: Codable, Equatable, Sendable {
+    package var rowId: Int64
+    package var guid: String
+    package var text: String
+    package var handleId: String
+    package var service: String
+    package var receivedAt: String?
+    package var attachments: [AttachmentRef]
+    package var threadOriginatorGuid: String?
+    package var associatedMessageGuid: String?
+    package var associatedMessageType: Int?
     /// Custom reaction glyph stored by Messages for type 2006/3006.
-    public var associatedMessageEmoji: String?
+    package var associatedMessageEmoji: String?
     /// Text of the message a swipe-reply targets, resolved at intake from
     /// `thread_originator_guid`. Carries the focus signal into the prompt even
     /// when the target is not a bridge-indexed send (agent-sent messages, or
     /// replies within the single sticky thread, where anchoring is a no-op).
-    public var repliedToText: String?
+    package var repliedToText: String?
     /// Whether the swipe-reply target was sent from this Mac (a bridge or
     /// agent send) rather than by the user; picks the prompt phrasing.
-    public var repliedToIsFromMe: Bool?
+    package var repliedToIsFromMe: Bool?
 
-    public init(
+    package init(
         rowId: Int64,
         guid: String,
         text: String,
@@ -458,15 +451,15 @@ public struct MessageItem: Codable, Equatable, Sendable {
     }
 }
 
-public struct PendingBatch: Codable, Equatable, Sendable {
-    public var handleId: String
-    public var service: String
-    public var startedAt: String
-    public var deadlineAt: String
-    public var items: [MessageItem]
-    public var threadKey: String?
+package struct PendingBatch: Codable, Equatable, Sendable {
+    package var handleId: String
+    package var service: String
+    package var startedAt: String
+    package var deadlineAt: String
+    package var items: [MessageItem]
+    package var threadKey: String?
 
-    public init(handleId: String, service: String, startedAt: String, deadlineAt: String, items: [MessageItem], threadKey: String? = nil) {
+    package init(handleId: String, service: String, startedAt: String, deadlineAt: String, items: [MessageItem], threadKey: String? = nil) {
         self.handleId = handleId
         self.service = service
         self.startedAt = startedAt
@@ -476,27 +469,27 @@ public struct PendingBatch: Codable, Equatable, Sendable {
     }
 }
 
-public struct CodexAutomationRoute: Codable, Equatable, Sendable {
-    public var automationId: String
-    public var name: String
-    public var recipient: String
-    public var service: String
-    public var createdFromGuid: String?
-    public var createdFromRowId: Int64?
-    public var createdAt: String
-    public var lastSeenSessionId: String?
-    public var lastDeliveredSessionId: String?
-    public var lastDeliveredAt: String?
+package struct CodexAutomationRoute: Codable, Equatable, Sendable {
+    package var automationId: String
+    package var name: String
+    package var recipient: String
+    package var service: String
+    package var createdFromGuid: String?
+    package var createdFromRowId: Int64?
+    package var createdAt: String
+    package var lastSeenSessionId: String?
+    package var lastDeliveredSessionId: String?
+    package var lastDeliveredAt: String?
     /// Stable key of the pinned registry thread that anchors this route's
     /// deliveries. Persisted on first delivery so the route never re-slugs
     /// even if other threads later claim similar display names.
-    public var threadKey: String?
+    package var threadKey: String?
     /// Stamped when the staleness alarm warned for the current episode;
     /// cleared by a successful delivery, which re-arms the alarm. Warnings
     /// fire only while this is nil.
-    public var staleWarnedAt: String?
+    package var staleWarnedAt: String?
 
-    public init(
+    package init(
         automationId: String,
         name: String,
         recipient: String,
@@ -525,16 +518,16 @@ public struct CodexAutomationRoute: Codable, Equatable, Sendable {
     }
 }
 
-public struct OutboundDeliveryEvidence: Codable, Equatable, Sendable {
-    public var transport: String
-    public var dbRowId: Int64?
-    public var dbError: Int?
-    public var transferState: Int?
-    public var dateDelivered: Int64?
-    public var detail: String?
-    public var dbGuid: String?
+package struct OutboundDeliveryEvidence: Codable, Equatable, Sendable {
+    package var transport: String
+    package var dbRowId: Int64?
+    package var dbError: Int?
+    package var transferState: Int?
+    package var dateDelivered: Int64?
+    package var detail: String?
+    package var dbGuid: String?
 
-    public init(transport: String, dbRowId: Int64? = nil, dbError: Int? = nil, transferState: Int? = nil, dateDelivered: Int64? = nil, detail: String? = nil, dbGuid: String? = nil) {
+    package init(transport: String, dbRowId: Int64? = nil, dbError: Int? = nil, transferState: Int? = nil, dateDelivered: Int64? = nil, detail: String? = nil, dbGuid: String? = nil) {
         self.transport = transport
         self.dbRowId = dbRowId
         self.dbError = dbError
@@ -545,21 +538,21 @@ public struct OutboundDeliveryEvidence: Codable, Equatable, Sendable {
     }
 }
 
-public struct OutboundSendRecord: Codable, Equatable, Sendable {
-    public var attemptId: String
-    public var kind: String
-    public var recipient: String
-    public var service: String
-    public var artifact: String?
-    public var body: String?
-    public var status: String
-    public var startedAt: String
-    public var completedAt: String?
-    public var retryable: Bool
-    public var evidence: OutboundDeliveryEvidence?
-    public var error: String?
+package struct OutboundSendRecord: Codable, Equatable, Sendable {
+    package var attemptId: String
+    package var kind: String
+    package var recipient: String
+    package var service: String
+    package var artifact: String?
+    package var body: String?
+    package var status: String
+    package var startedAt: String
+    package var completedAt: String?
+    package var retryable: Bool
+    package var evidence: OutboundDeliveryEvidence?
+    package var error: String?
 
-    public init(
+    package init(
         attemptId: String,
         kind: String,
         recipient: String,
@@ -588,18 +581,18 @@ public struct OutboundSendRecord: Codable, Equatable, Sendable {
     }
 }
 
-public struct RecentMediaRef: Codable, Equatable, Sendable {
-    public var direction: String
-    public var rowId: Int64?
-    public var handleId: String
-    public var service: String
-    public var path: String
-    public var transferName: String?
-    public var kind: String
-    public var createdAt: String
-    public var exists: Bool
+package struct RecentMediaRef: Codable, Equatable, Sendable {
+    package var direction: String
+    package var rowId: Int64?
+    package var handleId: String
+    package var service: String
+    package var path: String
+    package var transferName: String?
+    package var kind: String
+    package var createdAt: String
+    package var exists: Bool
 
-    public init(direction: String, rowId: Int64? = nil, handleId: String, service: String, path: String, transferName: String? = nil, kind: String, createdAt: String, exists: Bool) {
+    package init(direction: String, rowId: Int64? = nil, handleId: String, service: String, path: String, transferName: String? = nil, kind: String, createdAt: String, exists: Bool) {
         self.direction = direction
         self.rowId = rowId
         self.handleId = handleId
@@ -612,16 +605,16 @@ public struct RecentMediaRef: Codable, Equatable, Sendable {
     }
 }
 
-public struct LiveSmokeResult: Codable, Equatable, Sendable {
-    public var name: String
-    public var marker: String
-    public var status: String
-    public var detail: String
-    public var threadId: String?
-    public var turnId: String?
-    public var updatedAt: String
+package struct LiveSmokeResult: Codable, Equatable, Sendable {
+    package var name: String
+    package var marker: String
+    package var status: String
+    package var detail: String
+    package var threadId: String?
+    package var turnId: String?
+    package var updatedAt: String
 
-    public init(name: String, marker: String, status: String, detail: String, threadId: String? = nil, turnId: String? = nil, updatedAt: String) {
+    package init(name: String, marker: String, status: String, detail: String, threadId: String? = nil, turnId: String? = nil, updatedAt: String) {
         self.name = name
         self.marker = marker
         self.status = status
@@ -632,19 +625,19 @@ public struct LiveSmokeResult: Codable, Equatable, Sendable {
     }
 }
 
-public struct AutomationCreationStatus: Codable, Equatable, Sendable {
-    public var automationId: String?
-    public var name: String?
-    public var sourceRowId: Int64?
-    public var sourceGuid: String?
-    public var phase: String
-    public var createdFilePath: String?
-    public var routeStatus: String?
-    public var confirmationSendStatus: String?
-    public var failureText: String?
-    public var updatedAt: String
+package struct AutomationCreationStatus: Codable, Equatable, Sendable {
+    package var automationId: String?
+    package var name: String?
+    package var sourceRowId: Int64?
+    package var sourceGuid: String?
+    package var phase: String
+    package var createdFilePath: String?
+    package var routeStatus: String?
+    package var confirmationSendStatus: String?
+    package var failureText: String?
+    package var updatedAt: String
 
-    public init(automationId: String? = nil, name: String? = nil, sourceRowId: Int64? = nil, sourceGuid: String? = nil, phase: String, createdFilePath: String? = nil, routeStatus: String? = nil, confirmationSendStatus: String? = nil, failureText: String? = nil, updatedAt: String) {
+    package init(automationId: String? = nil, name: String? = nil, sourceRowId: Int64? = nil, sourceGuid: String? = nil, phase: String, createdFilePath: String? = nil, routeStatus: String? = nil, confirmationSendStatus: String? = nil, failureText: String? = nil, updatedAt: String) {
         self.automationId = automationId
         self.name = name
         self.sourceRowId = sourceRowId
@@ -658,28 +651,28 @@ public struct AutomationCreationStatus: Codable, Equatable, Sendable {
     }
 }
 
-public struct PendingInteractiveCallback: Codable, Equatable, Sendable {
-    public var callbackId: String
-    public var jobId: String?
-    public var jsonRpcId: String?
-    public var method: String
-    public var recipient: String
-    public var service: String
-    public var prompt: String
-    public var createdAt: String
-    public var expiresAt: String?
-    public var status: String
-    public var failureText: String?
-    public var responseText: String?
-    public var responseRowId: Int64?
-    public var responseGuid: String?
-    public var answeredAt: String?
+package struct PendingInteractiveCallback: Codable, Equatable, Sendable {
+    package var callbackId: String
+    package var jobId: String?
+    package var jsonRpcId: String?
+    package var method: String
+    package var recipient: String
+    package var service: String
+    package var prompt: String
+    package var createdAt: String
+    package var expiresAt: String?
+    package var status: String
+    package var failureText: String?
+    package var responseText: String?
+    package var responseRowId: Int64?
+    package var responseGuid: String?
+    package var answeredAt: String?
     /// Guid of the bridge-sent message that asked this callback's question.
     /// A tapback answer must anchor to exactly this message; nil (legacy
     /// states, or sinks without delivery guids) keeps thread-level binding.
-    public var questionGuid: String?
+    package var questionGuid: String?
 
-    public init(callbackId: String, jobId: String? = nil, jsonRpcId: String? = nil, method: String, recipient: String, service: String, prompt: String, createdAt: String, expiresAt: String? = nil, status: String, failureText: String? = nil, responseText: String? = nil, responseRowId: Int64? = nil, responseGuid: String? = nil, answeredAt: String? = nil, questionGuid: String? = nil) {
+    package init(callbackId: String, jobId: String? = nil, jsonRpcId: String? = nil, method: String, recipient: String, service: String, prompt: String, createdAt: String, expiresAt: String? = nil, status: String, failureText: String? = nil, responseText: String? = nil, responseRowId: Int64? = nil, responseGuid: String? = nil, answeredAt: String? = nil, questionGuid: String? = nil) {
         self.callbackId = callbackId
         self.jobId = jobId
         self.jsonRpcId = jsonRpcId
@@ -699,39 +692,39 @@ public struct PendingInteractiveCallback: Codable, Equatable, Sendable {
     }
 }
 
-public struct BridgeState: Codable, Equatable, Sendable {
-    public var lastProcessedGuid: String?
-    public var lastProcessedRowId: Int64
+package struct BridgeState: Codable, Equatable, Sendable {
+    package var lastProcessedGuid: String?
+    package var lastProcessedRowId: Int64
     /// Legacy decode-only carrier: read exclusively by the one-time registry
     /// migration (pre-registry state.json files), never maintained. Nil after
     /// migration; steady-state batching lives in `pendingBatches`.
-    public var pendingBatch: PendingBatch?
+    package var pendingBatch: PendingBatch?
     /// Legacy decode-only carrier: read exclusively by the one-time registry
     /// migration, never maintained. Nil after migration; jobs live inside
     /// their owning `threads` entry.
-    public var activeJob: ActiveJob?
+    package var activeJob: ActiveJob?
     /// `sessionId`/`expiresAt` are legacy decode-only carriers read
     /// exclusively by the one-time registry migration and nilled after it;
     /// the remaining timestamps are live /status diagnostics.
-    public var codexSession: CodexSessionState
-    public var automationRoutes: [CodexAutomationRoute]?
-    public var lastOutboundSend: OutboundSendRecord?
-    public var recentMediaRefs: [RecentMediaRef]?
-    public var liveSmokeResults: [LiveSmokeResult]?
-    public var automationCreationStatus: AutomationCreationStatus?
-    public var pendingInteractiveCallback: PendingInteractiveCallback?
-    public var lastRecoverablePromptBatch: PendingBatch?
-    public var streamPublishLedger: [String: StreamPublishRecord]?
-    public var threads: [BridgeThread]?
-    public var sentMessageIndex: [SentMessageRef]?
-    public var pendingBatches: [PendingBatch]?
+    package var codexSession: CodexSessionState
+    package var automationRoutes: [CodexAutomationRoute]?
+    package var lastOutboundSend: OutboundSendRecord?
+    package var recentMediaRefs: [RecentMediaRef]?
+    package var liveSmokeResults: [LiveSmokeResult]?
+    package var automationCreationStatus: AutomationCreationStatus?
+    package var pendingInteractiveCallback: PendingInteractiveCallback?
+    package var lastRecoverablePromptBatch: PendingBatch?
+    package var streamPublishLedger: [String: StreamPublishRecord]?
+    package var threads: [BridgeThread]?
+    package var sentMessageIndex: [SentMessageRef]?
+    package var pendingBatches: [PendingBatch]?
     /// Retired (Phase 6): the 0.8.x keyed recoverable-batch list. Kept only
     /// so old state.json files still decode; folded away (always nil after
     /// any recoverable-slot mutation or save) — never read.
-    public var lastRecoverablePromptBatches: [PendingBatch]?
-    public var codexSurfaceCheck: CodexSurfaceCheckState?
+    package var lastRecoverablePromptBatches: [PendingBatch]?
+    package var codexSurfaceCheck: CodexSurfaceCheckState?
 
-    public init(lastProcessedGuid: String?, lastProcessedRowId: Int64, pendingBatch: PendingBatch?, activeJob: ActiveJob?, codexSession: CodexSessionState, automationRoutes: [CodexAutomationRoute]? = nil, lastOutboundSend: OutboundSendRecord? = nil, recentMediaRefs: [RecentMediaRef]? = nil, liveSmokeResults: [LiveSmokeResult]? = nil, automationCreationStatus: AutomationCreationStatus? = nil, pendingInteractiveCallback: PendingInteractiveCallback? = nil, lastRecoverablePromptBatch: PendingBatch? = nil, streamPublishLedger: [String: StreamPublishRecord]? = nil, threads: [BridgeThread]? = nil, sentMessageIndex: [SentMessageRef]? = nil, pendingBatches: [PendingBatch]? = nil, lastRecoverablePromptBatches: [PendingBatch]? = nil, codexSurfaceCheck: CodexSurfaceCheckState? = nil) {
+    package init(lastProcessedGuid: String?, lastProcessedRowId: Int64, pendingBatch: PendingBatch?, activeJob: ActiveJob?, codexSession: CodexSessionState, automationRoutes: [CodexAutomationRoute]? = nil, lastOutboundSend: OutboundSendRecord? = nil, recentMediaRefs: [RecentMediaRef]? = nil, liveSmokeResults: [LiveSmokeResult]? = nil, automationCreationStatus: AutomationCreationStatus? = nil, pendingInteractiveCallback: PendingInteractiveCallback? = nil, lastRecoverablePromptBatch: PendingBatch? = nil, streamPublishLedger: [String: StreamPublishRecord]? = nil, threads: [BridgeThread]? = nil, sentMessageIndex: [SentMessageRef]? = nil, pendingBatches: [PendingBatch]? = nil, lastRecoverablePromptBatches: [PendingBatch]? = nil, codexSurfaceCheck: CodexSurfaceCheckState? = nil) {
         self.lastProcessedGuid = lastProcessedGuid
         self.lastProcessedRowId = lastProcessedRowId
         self.pendingBatch = pendingBatch
@@ -753,18 +746,18 @@ public struct BridgeState: Codable, Equatable, Sendable {
     }
 }
 
-public enum ThreadNamePolicy: Equatable, Sendable {
+package enum ThreadNamePolicy: Equatable, Sendable {
     case newThreadOnly
     case enforce
 }
 
-public struct PromptRequest: Equatable, Sendable {
-    public var promptText: String
-    public var attachments: [AttachmentRef]
-    public var threadName: String?
-    public var threadNamePolicy: ThreadNamePolicy
+package struct PromptRequest: Equatable, Sendable {
+    package var promptText: String
+    package var attachments: [AttachmentRef]
+    package var threadName: String?
+    package var threadNamePolicy: ThreadNamePolicy
 
-    public init(promptText: String, attachments: [AttachmentRef], threadName: String? = nil, threadNamePolicy: ThreadNamePolicy = .newThreadOnly) {
+    package init(promptText: String, attachments: [AttachmentRef], threadName: String? = nil, threadNamePolicy: ThreadNamePolicy = .newThreadOnly) {
         self.promptText = promptText
         self.attachments = attachments
         self.threadName = threadName
@@ -772,15 +765,15 @@ public struct PromptRequest: Equatable, Sendable {
     }
 }
 
-public struct CodexResponse: Equatable, Sendable {
-    public var text: String
-    public var sessionId: String?
-    public var stdout: String
-    public var stderr: String
-    public var args: [String]
-    public var outputPath: String
+package struct CodexResponse: Equatable, Sendable {
+    package var text: String
+    package var sessionId: String?
+    package var stdout: String
+    package var stderr: String
+    package var args: [String]
+    package var outputPath: String
 
-    public init(text: String, sessionId: String?, stdout: String, stderr: String, args: [String], outputPath: String) {
+    package init(text: String, sessionId: String?, stdout: String, stderr: String, args: [String], outputPath: String) {
         self.text = text
         self.sessionId = sessionId
         self.stdout = stdout

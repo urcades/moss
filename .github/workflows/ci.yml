@@ -19,23 +19,20 @@ jobs:
         run: zsh Tests/BuildSupportTests.zsh
       - name: Check version consistency
         run: ./BuildSupport/check-version-consistency.zsh
+      - name: Check package surface
+        run: ./BuildSupport/check-package-surface.zsh
       - name: List discovered Swift tests
         run: swift test list
       - name: Swift tests
         run: |
           set -o pipefail
           swift test 2>&1 | tee bridge-core-tests.log
-      - name: Bridge core self-test
-        run: |
-          set -o pipefail
-          swift run BridgeCoreSelfTest 2>&1 | tee bridge-core-self-test.log
       - name: Upload test logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: test-logs
           path: |
-            bridge-core-self-test.log
             bridge-core-tests.log
           retention-days: 7
           if-no-files-found: ignore

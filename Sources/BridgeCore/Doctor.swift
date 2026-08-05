@@ -1,37 +1,37 @@
 import Foundation
 
-public struct DoctorCheck: Equatable, Sendable {
-    public var name: String
-    public var ok: Bool
-    public var detail: String
+package struct DoctorCheck: Equatable, Sendable {
+    package var name: String
+    package var ok: Bool
+    package var detail: String
 
-    public init(name: String, ok: Bool, detail: String) {
+    package init(name: String, ok: Bool, detail: String) {
         self.name = name
         self.ok = ok
         self.detail = detail
     }
 }
 
-public struct DoctorReport: Equatable, Sendable {
-    public var ok: Bool
-    public var checks: [DoctorCheck]
+package struct DoctorReport: Equatable, Sendable {
+    package var ok: Bool
+    package var checks: [DoctorCheck]
 
-    public init(ok: Bool, checks: [DoctorCheck]) {
+    package init(ok: Bool, checks: [DoctorCheck]) {
         self.ok = ok
         self.checks = checks
     }
 }
 
-public struct OutboundSmokeEvidence: Codable, Equatable, Sendable {
-    public var rowId: Int64
-    public var guid: String?
-    public var dbError: Int
-    public var transferState: Int?
-    public var dateDelivered: Int64
-    public var attachmentName: String?
-    public var detail: String?
+package struct OutboundSmokeEvidence: Codable, Equatable, Sendable {
+    package var rowId: Int64
+    package var guid: String?
+    package var dbError: Int
+    package var transferState: Int?
+    package var dateDelivered: Int64
+    package var attachmentName: String?
+    package var detail: String?
 
-    public init(rowId: Int64, guid: String?, dbError: Int, transferState: Int? = nil, dateDelivered: Int64, attachmentName: String? = nil, detail: String? = nil) {
+    package init(rowId: Int64, guid: String?, dbError: Int, transferState: Int? = nil, dateDelivered: Int64, attachmentName: String? = nil, detail: String? = nil) {
         self.rowId = rowId
         self.guid = guid
         self.dbError = dbError
@@ -42,28 +42,28 @@ public struct OutboundSmokeEvidence: Codable, Equatable, Sendable {
     }
 }
 
-public struct CodexAppServerProcessSnapshot: Equatable, Sendable {
-    public var pid: Int32
-    public var parentPid: Int32
-    public var processGroupId: Int32
-    public var elapsed: String
-    public var transport: String
-    public var command: String
+package struct CodexAppServerProcessSnapshot: Equatable, Sendable {
+    package var pid: Int32
+    package var parentPid: Int32
+    package var processGroupId: Int32
+    package var elapsed: String
+    package var transport: String
+    package var command: String
 
-    public var isStdioTransport: Bool { transport == "stdio" }
-    public var isOrphanedStdioTransport: Bool { isStdioTransport && parentPid == 1 }
+    package var isStdioTransport: Bool { transport == "stdio" }
+    package var isOrphanedStdioTransport: Bool { isStdioTransport && parentPid == 1 }
 }
 
-public final class Doctor: @unchecked Sendable {
+package final class Doctor: @unchecked Sendable {
     private let paths: RuntimePaths
     private let runner: ProcessRunner
 
-    public init(paths: RuntimePaths = .current(), runner: ProcessRunner = ProcessRunner()) {
+    package init(paths: RuntimePaths = .current(), runner: ProcessRunner = ProcessRunner()) {
         self.paths = paths
         self.runner = runner
     }
 
-    public func run(includeComputerUseProbe: Bool = false) async -> DoctorReport {
+    package func run(includeComputerUseProbe: Bool = false) async -> DoctorReport {
         let stores = RuntimeStores(paths: paths)
         let config = (try? stores.config.load()) ?? defaultBridgeConfig(paths: paths)
         let state = try? stores.state.load()
@@ -109,7 +109,7 @@ public final class Doctor: @unchecked Sendable {
         return DoctorReport(ok: checks.allSatisfy(\.ok), checks: checks)
     }
 
-    public func format(_ report: DoctorReport) -> String {
+    package func format(_ report: DoctorReport) -> String {
         var lines = [report.ok ? "Doctor passed." : "Doctor found issues."]
         lines += report.checks.map { "\($0.ok ? "OK" : "FAIL")  \($0.name): \($0.detail)" }
         return lines.joined(separator: "\n")
@@ -430,7 +430,7 @@ public final class Doctor: @unchecked Sendable {
     }
 }
 
-public func codexCwdDoctorCheck(_ path: String, fileManager: FileManager = .default) -> DoctorCheck {
+internal func codexCwdDoctorCheck(_ path: String, fileManager: FileManager = .default) -> DoctorCheck {
     guard NSString(string: path).isAbsolutePath else {
         return DoctorCheck(name: "Codex working directory", ok: false, detail: "Not an absolute path: \(path)")
     }
@@ -444,14 +444,14 @@ public func codexCwdDoctorCheck(_ path: String, fileManager: FileManager = .defa
     return DoctorCheck(name: "Codex working directory", ok: true, detail: path)
 }
 
-public func computerUseProbeDetailWithWindowDiagnostics(_ detail: String, runner: ProcessRunner = ProcessRunner()) -> String {
+package func computerUseProbeDetailWithWindowDiagnostics(_ detail: String, runner: ProcessRunner = ProcessRunner()) -> String {
     guard permissionBlock(in: detail)?.contains("cgWindowNotFound") == true else {
         return detail
     }
     return computerUseProbeDetailWithWindowDiagnostics(detail, windowSummary: localAccessibilityWindowSummary(runner: runner))
 }
 
-public func computerUseProbeDetailWithWindowDiagnostics(_ detail: String, windowSummary: String) -> String {
+package func computerUseProbeDetailWithWindowDiagnostics(_ detail: String, windowSummary: String) -> String {
     guard permissionBlock(in: detail)?.contains("cgWindowNotFound") == true else {
         return detail
     }
@@ -466,7 +466,7 @@ public func computerUseProbeDetailWithWindowDiagnostics(_ detail: String, window
     return result
 }
 
-public func localAccessibilityWindowSummary(
+internal func localAccessibilityWindowSummary(
     runner: ProcessRunner = ProcessRunner(),
     appNames: [String] = ["Safari", "Messages", "Finder", "TextEdit", "System Settings"]
 ) -> String {
@@ -571,13 +571,13 @@ private final class ResumeOnce: @unchecked Sendable {
     }
 }
 
-public func stateRecoveryBackupCount(paths: RuntimePaths = .current()) -> Int {
+internal func stateRecoveryBackupCount(paths: RuntimePaths = .current()) -> Int {
     let prefix = "\(paths.statePath.lastPathComponent).corrupt-"
     let names = (try? FileManager.default.contentsOfDirectory(atPath: paths.stateDir.path)) ?? []
     return names.filter { $0.hasPrefix(prefix) }.count
 }
 
-public func recentStateRecoveryBackups(paths: RuntimePaths = .current(), limit: Int = 3) -> [URL] {
+internal func recentStateRecoveryBackups(paths: RuntimePaths = .current(), limit: Int = 3) -> [URL] {
     let prefix = "\(paths.statePath.lastPathComponent).corrupt-"
     guard let names = try? FileManager.default.contentsOfDirectory(atPath: paths.stateDir.path) else {
         return []
@@ -597,7 +597,7 @@ public func recentStateRecoveryBackups(paths: RuntimePaths = .current(), limit: 
         .map { $0 }
 }
 
-public func runtimeDiagnosticChecks(paths: RuntimePaths = .current()) -> [DoctorCheck] {
+internal func runtimeDiagnosticChecks(paths: RuntimePaths = .current()) -> [DoctorCheck] {
     [
         DoctorCheck(name: "Running bundle path", ok: true, detail: Bundle.main.bundleURL.path),
         DoctorCheck(name: "Built app path", ok: true, detail: paths.builtAppPath.path),
@@ -632,12 +632,12 @@ public func runtimeDiagnosticChecks(paths: RuntimePaths = .current()) -> [Doctor
     ]
 }
 
-public func bridgeSmokeAutomationDiagnosticCheck(paths: RuntimePaths = .current()) -> DoctorCheck {
+internal func bridgeSmokeAutomationDiagnosticCheck(paths: RuntimePaths = .current()) -> DoctorCheck {
     let active = activeBridgeSmokeAutomations(in: paths.codexAutomationsDir)
     return DoctorCheck(name: "Bridge smoke automations", ok: true, detail: bridgeSmokeAutomationStatusText(active))
 }
 
-public func runtimeExecutableIdentityCheck(name: String, built: URL, installed: URL) -> DoctorCheck {
+internal func runtimeExecutableIdentityCheck(name: String, built: URL, installed: URL) -> DoctorCheck {
     let fm = FileManager.default
     guard fm.fileExists(atPath: installed.path) else {
         return DoctorCheck(name: name, ok: false, detail: "Installed executable missing at \(installed.path)")
@@ -659,15 +659,15 @@ public func runtimeExecutableIdentityCheck(name: String, built: URL, installed: 
     }
 }
 
-public struct BundleReleaseIdentity: Equatable, Sendable {
-    public var version: String?
-    public var build: String?
-    public var gitRevision: String?
-    public var gitDirty: String?
-    public var executableSHA256: String?
-    public var signingIdentity: String?
+package struct BundleReleaseIdentity: Equatable, Sendable {
+    package var version: String?
+    package var build: String?
+    package var gitRevision: String?
+    package var gitDirty: String?
+    package var executableSHA256: String?
+    package var signingIdentity: String?
 
-    public init(
+    package init(
         version: String?,
         build: String?,
         gitRevision: String?,
@@ -684,7 +684,7 @@ public struct BundleReleaseIdentity: Equatable, Sendable {
     }
 }
 
-public func runtimeBundleIdentityComparisonCheck(
+internal func runtimeBundleIdentityComparisonCheck(
     name: String,
     built: BundleReleaseIdentity,
     installed: BundleReleaseIdentity
@@ -708,7 +708,7 @@ public func runtimeBundleIdentityComparisonCheck(
     )
 }
 
-public func runtimeBundleIdentityCheck(name: String, built: URL, installed: URL) -> DoctorCheck {
+internal func runtimeBundleIdentityCheck(name: String, built: URL, installed: URL) -> DoctorCheck {
     let fm = FileManager.default
     guard fm.fileExists(atPath: installed.path) else {
         return DoctorCheck(name: name, ok: false, detail: "Installed bundle missing at \(installed.path)")
@@ -723,7 +723,7 @@ public func runtimeBundleIdentityCheck(name: String, built: URL, installed: URL)
     )
 }
 
-public func bundleReleaseIdentity(at bundleURL: URL) -> BundleReleaseIdentity {
+internal func bundleReleaseIdentity(at bundleURL: URL) -> BundleReleaseIdentity {
     let infoPath = bundleURL.appendingPathComponent("Contents/Info.plist")
     let info = NSDictionary(contentsOf: infoPath) as? [String: Any]
     let executableName = info?["CFBundleExecutable"] as? String
@@ -779,29 +779,29 @@ private func fileModificationSummary(_ url: URL) -> String {
     return "mtime \(DateCodec.iso(date))"
 }
 
-public func installedHelperBundlePath(paths: RuntimePaths) -> URL {
+package func installedHelperBundlePath(paths: RuntimePaths) -> URL {
     paths.installedAppPath.appendingPathComponent("Contents/Library/LoginItems/MessagesCodexBridgeHelper.app")
 }
 
-public func builtHelperBundlePath(paths: RuntimePaths) -> URL {
+internal func builtHelperBundlePath(paths: RuntimePaths) -> URL {
     paths.builtAppPath.appendingPathComponent("Contents/Library/LoginItems/MessagesCodexBridgeHelper.app")
 }
 
-public func installedPermissionBrokerBundlePath(paths: RuntimePaths) -> URL {
+package func installedPermissionBrokerBundlePath(paths: RuntimePaths) -> URL {
     paths.installedAppPath.appendingPathComponent("Contents/Library/LoginItems/MessagesCodexPermissionBroker.app")
 }
 
-public func builtPermissionBrokerBundlePath(paths: RuntimePaths) -> URL {
+internal func builtPermissionBrokerBundlePath(paths: RuntimePaths) -> URL {
     paths.builtAppPath.appendingPathComponent("Contents/Library/LoginItems/MessagesCodexPermissionBroker.app")
 }
 
-public func bundleShortVersion(at bundleURL: URL) -> String? {
+package func bundleShortVersion(at bundleURL: URL) -> String? {
     let infoPath = bundleURL.appendingPathComponent("Contents/Info.plist")
     guard let info = NSDictionary(contentsOf: infoPath) as? [String: Any] else { return nil }
     return info["CFBundleShortVersionString"] as? String
 }
 
-public func codeSigningSummary(at url: URL) -> String {
+package func codeSigningSummary(at url: URL) -> String {
     guard FileManager.default.fileExists(atPath: url.path) else { return "missing" }
     let process = Process()
     process.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
@@ -832,7 +832,7 @@ public func codeSigningSummary(at url: URL) -> String {
     return process.terminationStatus == 0 ? "signed" : "unsigned or invalid"
 }
 
-public func launchAgentProgramArgument(at plistPath: URL) -> String? {
+internal func launchAgentProgramArgument(at plistPath: URL) -> String? {
     guard let data = try? Data(contentsOf: plistPath),
           let plist = try? PropertyListSerialization.propertyList(from: data, options: [], format: nil),
           let dict = plist as? [String: Any],
@@ -844,7 +844,7 @@ public func launchAgentProgramArgument(at plistPath: URL) -> String? {
     return first
 }
 
-public func launchctlProgram(from output: String) -> String? {
+internal func launchctlProgram(from output: String) -> String? {
     for line in output.components(separatedBy: .newlines) {
         let trimmed = line.trimmingCharacters(in: .whitespaces)
         guard trimmed.hasPrefix("program = ") else { continue }
@@ -854,13 +854,13 @@ public func launchctlProgram(from output: String) -> String? {
     return nil
 }
 
-public func latestOutgoingMessageRowId(config: BridgeConfig, runner: ProcessRunner = ProcessRunner()) async throws -> Int64 {
+package func latestOutgoingMessageRowId(config: BridgeConfig, runner: ProcessRunner = ProcessRunner()) async throws -> Int64 {
     try await latestOutgoingMessageRowId(messagesDbPath: config.messagesDbPath, runner: runner)
 }
 
-public func outboundSmokeTextEvidence(marker: String, afterRowId: Int64, config: BridgeConfig, runner: ProcessRunner = ProcessRunner()) async throws -> OutboundSmokeEvidence? {
-    let markerLiteral = sqliteStringLiteral("%\(marker)%")
-    let markerExact = sqliteStringLiteral(marker)
+package func outboundSmokeTextEvidence(marker: String, afterRowId: Int64, config: BridgeConfig, runner: ProcessRunner = ProcessRunner()) async throws -> OutboundSmokeEvidence? {
+    let markerLiteral = sqlQuotedLiteral("%\(marker)%")
+    let markerExact = sqlQuotedLiteral(marker)
     let sql = outboundEvidenceSQL(
         columns: ["m.ROWID", "COALESCE(m.guid, '')", "COALESCE(m.error, 0)", "COALESCE(m.date_delivered, 0)"],
         conditions: [
@@ -885,7 +885,7 @@ public func outboundSmokeTextEvidence(marker: String, afterRowId: Int64, config:
     )
 }
 
-public func codexAppServerProcessSnapshots(from psOutput: String) -> [CodexAppServerProcessSnapshot] {
+internal func codexAppServerProcessSnapshots(from psOutput: String) -> [CodexAppServerProcessSnapshot] {
     psOutput
         .split(whereSeparator: \.isNewline)
         .compactMap { line -> CodexAppServerProcessSnapshot? in
@@ -921,8 +921,8 @@ public func codexAppServerProcessSnapshots(from psOutput: String) -> [CodexAppSe
         }
 }
 
-public func outboundSmokeAttachmentEvidence(marker: String, afterRowId: Int64, config: BridgeConfig, runner: ProcessRunner = ProcessRunner()) async throws -> OutboundSmokeEvidence? {
-    let literal = sqliteStringLiteral(marker)
+package func outboundSmokeAttachmentEvidence(marker: String, afterRowId: Int64, config: BridgeConfig, runner: ProcessRunner = ProcessRunner()) async throws -> OutboundSmokeEvidence? {
+    let literal = sqlQuotedLiteral(marker)
     let markerMatch = "CASE WHEN instr(COALESCE(a.transfer_name, ''), \(literal)) > 0 THEN 1 ELSE 0 END"
     let sql = outboundEvidenceSQL(
         columns: ["m.ROWID", "COALESCE(m.guid, '')", "COALESCE(m.error, 0)", "COALESCE(a.transfer_state, '')", "COALESCE(m.date_delivered, 0)", "COALESCE(a.transfer_name, '')", markerMatch],
@@ -947,7 +947,7 @@ public func outboundSmokeAttachmentEvidence(marker: String, afterRowId: Int64, c
     )
 }
 
-public func recentFailedOutboundEvidence(config: BridgeConfig, limit: Int = 5, runner: ProcessRunner = ProcessRunner()) async throws -> [OutboundSmokeEvidence] {
+package func recentFailedOutboundEvidence(config: BridgeConfig, limit: Int = 5, runner: ProcessRunner = ProcessRunner()) async throws -> [OutboundSmokeEvidence] {
     let boundedLimit = max(1, min(limit, 50))
     let sql = outboundEvidenceSQL(
         columns: ["m.ROWID", "COALESCE(m.guid, '')", "COALESCE(m.error, 0)", "COALESCE(a.transfer_state, '')", "COALESCE(m.date_delivered, 0)", "COALESCE(a.transfer_name, '')"],
@@ -985,7 +985,7 @@ public func recentFailedOutboundEvidence(config: BridgeConfig, limit: Int = 5, r
         }
 }
 
-public func formatRecentFailedOutboundEvidence(_ failures: [OutboundSmokeEvidence]) -> String {
+package func formatRecentFailedOutboundEvidence(_ failures: [OutboundSmokeEvidence]) -> String {
     guard !failures.isEmpty else { return "No recent failed outbound Messages rows found." }
     return failures.map { failure in
         var parts = [

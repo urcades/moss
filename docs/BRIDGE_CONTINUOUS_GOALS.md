@@ -4,7 +4,7 @@ This is the working contract for continuing bridge hardening until every gate in
 
 ## Goal A: Local Gate Harness
 
-Success: one command can run or clearly enumerate every non-destructive local gate, including `BridgeCoreTests`, `BridgeCoreSelfTest`, `swift test`, `doctor --probe-computer-use`, and CLI smoke probes.
+Success: one command can run or clearly enumerate every non-destructive local gate, including the discovered `swift test` suite, the package-surface check, `doctor --probe-computer-use`, and CLI smoke probes.
 
 Evidence:
 - Command output shows pass/fail for each local gate with marker ids, row ids, thread ids, turn ids, or blocker text where applicable.

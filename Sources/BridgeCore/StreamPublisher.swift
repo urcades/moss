@@ -1,22 +1,22 @@
 import CryptoKit
 import Foundation
 
-public typealias StreamPublisherRunner = @Sendable (_ invocation: StreamPublishInvocation) async -> StreamPublishProcessResult
-public typealias StreamPublishNPMResolver = @Sendable () async -> StreamPublishNPMResolution
+package typealias StreamPublisherRunner = @Sendable (_ invocation: StreamPublishInvocation) async -> StreamPublishProcessResult
+package typealias StreamPublishNPMResolver = @Sendable () async -> StreamPublishNPMResolution
 
-public enum StreamPublishNPMResolution: Equatable, Sendable {
+package enum StreamPublishNPMResolution: Equatable, Sendable {
     case success(String)
     case failure(String)
 }
 
-public struct StreamPublishInvocation: Equatable, Sendable {
-    public var cwd: String
-    public var executable: String
-    public var arguments: [String]
-    public var eventJsonPath: String
-    public var resultJsonPath: String
+package struct StreamPublishInvocation: Equatable, Sendable {
+    package var cwd: String
+    package var executable: String
+    package var arguments: [String]
+    package var eventJsonPath: String
+    package var resultJsonPath: String
 
-    public init(cwd: String, executable: String, arguments: [String], eventJsonPath: String, resultJsonPath: String) {
+    package init(cwd: String, executable: String, arguments: [String], eventJsonPath: String, resultJsonPath: String) {
         self.cwd = cwd
         self.executable = executable
         self.arguments = arguments
@@ -25,57 +25,57 @@ public struct StreamPublishInvocation: Equatable, Sendable {
     }
 }
 
-public struct StreamPublishProcessResult: Equatable, Sendable {
-    public var stdout: String
-    public var stderr: String
-    public var exitCode: Int32
+package struct StreamPublishProcessResult: Equatable, Sendable {
+    package var stdout: String
+    package var stderr: String
+    package var exitCode: Int32
 
-    public init(stdout: String, stderr: String, exitCode: Int32) {
+    package init(stdout: String, stderr: String, exitCode: Int32) {
         self.stdout = stdout
         self.stderr = stderr
         self.exitCode = exitCode
     }
 }
 
-public struct StreamPublishEventMedia: Codable, Equatable, Sendable {
-    public var path: String
-    public var mimeType: String
-    public var alt: String
+package struct StreamPublishEventMedia: Codable, Equatable, Sendable {
+    package var path: String
+    package var mimeType: String
+    package var alt: String
 
-    public init(path: String, mimeType: String, alt: String = "") {
+    package init(path: String, mimeType: String, alt: String = "") {
         self.path = path
         self.mimeType = mimeType
         self.alt = alt
     }
 }
 
-public struct StreamPublishResultSummary: Equatable, Sendable {
-    public var success: Bool
-    public var phase: String
-    public var publicUrl: String?
-    public var commitHash: String?
-    public var crosspostSummary: String?
-    public var errorSummary: String?
+package struct StreamPublishResultSummary: Equatable, Sendable {
+    package var success: Bool
+    package var phase: String
+    package var publicUrl: String?
+    package var commitHash: String?
+    package var crosspostSummary: String?
+    package var errorSummary: String?
 }
 
-public enum StreamPublishMediaReadiness: Equatable, Sendable {
+package enum StreamPublishMediaReadiness: Equatable, Sendable {
     case success([StreamPublishEventMedia])
     case failure(String)
 }
 
-public let streamPublishWebsiteRepoPath = "/Users/moss/Developer/urcad.es"
-public let streamPublishDefaultPathValue = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-public let streamPublishPendingMediaTimeoutSeconds: TimeInterval = 600
+internal let streamPublishWebsiteRepoPath = "/Users/moss/Developer/urcad.es"
+internal let streamPublishDefaultPathValue = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+internal let streamPublishPendingMediaTimeoutSeconds: TimeInterval = 600
 
-public func isStreamPublishMessageText(_ text: String) -> Bool {
+internal func isStreamPublishMessageText(_ text: String) -> Bool {
     text.hasPrefix("🎡")
 }
 
-public func isStreamPublishWaitingForMediaText(_ text: String) -> Bool {
+internal func isStreamPublishWaitingForMediaText(_ text: String) -> Bool {
     text.hasPrefix("🎡🎡")
 }
 
-public func streamPublishDisplayText(_ text: String) -> String {
+internal func streamPublishDisplayText(_ text: String) -> String {
     var body = text
     if body.hasPrefix("🎡🎡") {
         body.removeFirst(2)
@@ -85,7 +85,7 @@ public func streamPublishDisplayText(_ text: String) -> String {
     return body.trimmingCharacters(in: .whitespacesAndNewlines)
 }
 
-public func streamPublishCombinedEventId(textGuid: String, mediaMessage: MessageItem) -> String {
+internal func streamPublishCombinedEventId(textGuid: String, mediaMessage: MessageItem) -> String {
     let attachmentComponent = mediaMessage.attachments
         .map { String($0.attachmentId) }
         .joined(separator: "-")
@@ -94,7 +94,7 @@ public func streamPublishCombinedEventId(textGuid: String, mediaMessage: Message
         .joined(separator: "+")
 }
 
-public func streamPublishInvocation(eventJsonPath: String, resultJsonPath: String, npmPath: String) -> StreamPublishInvocation {
+internal func streamPublishInvocation(eventJsonPath: String, resultJsonPath: String, npmPath: String) -> StreamPublishInvocation {
     StreamPublishInvocation(
         cwd: streamPublishWebsiteRepoPath,
         executable: "/usr/bin/env",
@@ -109,14 +109,14 @@ public func streamPublishInvocation(eventJsonPath: String, resultJsonPath: Strin
     )
 }
 
-public func streamPublishPathValue(npmPath: String) -> String {
+internal func streamPublishPathValue(npmPath: String) -> String {
     let npmBinDir = URL(fileURLWithPath: npmPath).deletingLastPathComponent().path
     let defaults = streamPublishDefaultPathValue.split(separator: ":").map(String.init)
     let parts = [npmBinDir] + defaults.filter { $0 != npmBinDir }
     return parts.joined(separator: ":")
 }
 
-public func resolveStreamPublisherNPMPath() async -> StreamPublishNPMResolution {
+internal func resolveStreamPublisherNPMPath() async -> StreamPublishNPMResolution {
     let shellResult = await runStreamPublisherResolverCommand(
         executable: "/bin/zsh",
         arguments: ["-lc", "command -v npm"]
@@ -141,7 +141,7 @@ public func resolveStreamPublisherNPMPath() async -> StreamPublishNPMResolution 
     return .failure("npm not found from /bin/zsh -lc 'command -v npm'; checked NVM installs under \(NSHomeDirectory())/.nvm/versions/node; resolver output: \(detail)")
 }
 
-public func streamPublishEventPaths(paths: RuntimePaths, guid: String) -> (eventJson: URL, resultJson: URL) {
+internal func streamPublishEventPaths(paths: RuntimePaths, guid: String) -> (eventJson: URL, resultJson: URL) {
     let directory = paths.tmpDir.appendingPathComponent("stream-events", isDirectory: true)
     let name = sanitizedStreamPublishFilenameComponent(guid)
     return (
@@ -150,12 +150,12 @@ public func streamPublishEventPaths(paths: RuntimePaths, guid: String) -> (event
     )
 }
 
-public func streamPublishRawTextHash(_ text: String) -> String {
+internal func streamPublishRawTextHash(_ text: String) -> String {
     let digest = SHA256.hash(data: Data(text.utf8))
     return digest.map { String(format: "%02x", $0) }.joined()
 }
 
-public func writeStreamPublishEvent(
+internal func writeStreamPublishEvent(
     message: MessageItem,
     media: [StreamPublishEventMedia],
     eventJson: URL,
@@ -185,7 +185,7 @@ public func writeStreamPublishEvent(
     recordBridgeOwnedTemporaryFileWrite(at: eventJson, previousBytes: previousBytes, metrics: metrics)
 }
 
-public func waitForStableStreamPublishMedia(
+internal func waitForStableStreamPublishMedia(
     attachments: [AttachmentRef],
     timeoutSeconds: TimeInterval = 600,
     stableDelayNanoseconds: UInt64 = 1_000_000_000
@@ -222,7 +222,7 @@ public func waitForStableStreamPublishMedia(
     return .success(media)
 }
 
-public func runStreamPublisherProcess(_ invocation: StreamPublishInvocation) async -> StreamPublishProcessResult {
+internal func runStreamPublisherProcess(_ invocation: StreamPublishInvocation) async -> StreamPublishProcessResult {
     await Task.detached {
         runStreamPublisherProcessBlocking(
             executable: invocation.executable,
@@ -307,7 +307,7 @@ private final class StreamPublisherOutputBuffer: @unchecked Sendable {
     }
 }
 
-public func parseStreamPublishResult(resultJsonPath: String, processResult: StreamPublishProcessResult) -> StreamPublishResultSummary {
+internal func parseStreamPublishResult(resultJsonPath: String, processResult: StreamPublishProcessResult) -> StreamPublishResultSummary {
     let stdout = sanitizedTail(processResult.stdout)
     let stderr = sanitizedTail(processResult.stderr)
     guard FileManager.default.fileExists(atPath: resultJsonPath),
@@ -378,7 +378,7 @@ private func firstHTTPStatusCode(in value: String) -> String? {
     return String(value[matchRange])
 }
 
-public func sanitizedTail(_ value: String, maxLength: Int = 4_000) -> String {
+internal func sanitizedTail(_ value: String, maxLength: Int = 4_000) -> String {
     var redacted = value
     let patterns = [
         #"(?i)(authorization:\s*bearer\s+)[^\s]+"#,

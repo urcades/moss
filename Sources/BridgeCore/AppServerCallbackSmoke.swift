@@ -1,6 +1,6 @@
 import Foundation
 
-public func appServerCallbackSmokeResponse(method: String, params: [String: Any]?, answer: String) -> [String: Any] {
+package func appServerCallbackSmokeResponse(method: String, params: [String: Any]?, answer: String) -> [String: Any] {
     switch method {
     case "item/tool/requestUserInput":
         return ["result": ["answers": appServerUserInputAnswers(params: params, answer: answer)]]

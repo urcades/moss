@@ -1,4 +1,4 @@
-import BridgeCore
+@testable import BridgeCore
 import Foundation
 
 func runAppServerRobustnessTests() async throws {
@@ -520,18 +520,7 @@ func testAppServerThreadNameErrorsAreNonFatalAndDiagnosed() async throws {
 // MARK: - Fixtures
 
 func appServerRobustnessFixture() -> (RuntimePaths, BridgeConfig) {
-    let root = URL(fileURLWithPath: NSTemporaryDirectory())
-        .appendingPathComponent("MessagesCodexBridgeTests")
-        .appendingPathComponent(UUID().uuidString)
-    let paths = RuntimePaths.current(
-        projectRoot: root,
-        environment: [
-            "MESSAGES_LLM_BRIDGE_HOME": root.appendingPathComponent("app-support").path,
-            "MESSAGES_LLM_BRIDGE_LOG_DIR": root.appendingPathComponent("logs").path,
-            "MESSAGES_LLM_BRIDGE_LAUNCH_AGENTS_DIR": root.appendingPathComponent("launch-agents").path,
-            "CODEX_HOME": root.appendingPathComponent(".codex").path
-        ]
-    )
+    let paths = makeTestRuntimePaths()
     return (paths, defaultBridgeConfig(paths: paths))
 }
 

@@ -1,29 +1,23 @@
 import Foundation
 
-public protocol ReplySink: Sendable {
+package protocol ReplySink: Sendable {
     func sendReply(recipient: String, service: String, text: String) async throws -> OutboundDeliveryEvidence
     func sendAttachment(recipient: String, service: String, filePath: String) async throws -> OutboundDeliveryEvidence
 }
 
-public struct OutboundDeliveryFailure: Error, CustomStringConvertible, Sendable {
-    public var message: String
-    public var evidence: OutboundDeliveryEvidence?
+package struct OutboundDeliveryFailure: Error, CustomStringConvertible, Sendable {
+    package var message: String
+    package var evidence: OutboundDeliveryEvidence?
 
-    public init(message: String, evidence: OutboundDeliveryEvidence? = nil) {
+    package init(message: String, evidence: OutboundDeliveryEvidence? = nil) {
         self.message = message
         self.evidence = evidence
     }
 
-    public var description: String { message }
+    package var description: String { message }
 }
 
-/// Legacy alias for `sqlQuotedLiteral`; prefer calling `sqlQuotedLiteral`
-/// directly in new code.
-public func sqliteStringLiteral(_ value: String) -> String {
-    sqlQuotedLiteral(value)
-}
-
-public func outgoingTextEvidenceSQL(afterRowId: Int64, text: String) -> String {
+internal func outgoingTextEvidenceSQL(afterRowId: Int64, text: String) -> String {
     let literal = sqlQuotedLiteral(text)
     return outboundEvidenceSQL(
         columns: ["m.ROWID", "COALESCE(m.error, 0)", "COALESCE(m.date_delivered, 0)", "COALESCE(m.guid, '')"],
@@ -40,7 +34,7 @@ public func outgoingTextEvidenceSQL(afterRowId: Int64, text: String) -> String {
     )
 }
 
-public func messagesTextDeliveryEvidence(messagesDbPath: String, afterRowId: Int64, text: String, runner: ProcessRunner = ProcessRunner()) async throws -> OutboundDeliveryEvidence {
+internal func messagesTextDeliveryEvidence(messagesDbPath: String, afterRowId: Int64, text: String, runner: ProcessRunner = ProcessRunner()) async throws -> OutboundDeliveryEvidence {
     let fields = try await queryOutboundEvidenceFields(messagesDbPath: messagesDbPath, sql: outgoingTextEvidenceSQL(afterRowId: afterRowId, text: text), runner: runner)
     guard fields.count == 4 else {
         throw OutboundDeliveryFailure(message: "Messages did not create an outgoing text row containing the sent text.")
@@ -71,7 +65,7 @@ public func messagesTextDeliveryEvidence(messagesDbPath: String, afterRowId: Int
 
 /// SQL locating the newest outgoing attachment row after `afterRowId`,
 /// optionally filtered to the original transfer name.
-public func outgoingAttachmentEvidenceSQL(afterRowId: Int64, originalFileName: String?) -> String {
+internal func outgoingAttachmentEvidenceSQL(afterRowId: Int64, originalFileName: String?) -> String {
     var conditions = ["m.is_from_me = 1", "m.ROWID > \(afterRowId)"]
     if let originalFileName {
         conditions.append("a.transfer_name = \(sqlQuotedLiteral(originalFileName))")
@@ -86,7 +80,7 @@ public func outgoingAttachmentEvidenceSQL(afterRowId: Int64, originalFileName: S
     )
 }
 
-public final class AppleMessagesReplySink: ReplySink {
+package final class AppleMessagesReplySink: ReplySink {
     private let osascriptCommand: String
     private let chunkSize: Int
     private let messagesDbPath: String?
@@ -94,7 +88,7 @@ public final class AppleMessagesReplySink: ReplySink {
     private let attachmentVerificationTimeoutMs: Int
     private let clipboardAttachmentAttempts: Int
 
-    public init(
+    package init(
         osascriptCommand: String = "/usr/bin/osascript",
         chunkSize: Int = BridgeConstants.defaultChunkSize,
         messagesDbPath: String? = nil,
@@ -110,7 +104,7 @@ public final class AppleMessagesReplySink: ReplySink {
         self.clipboardAttachmentAttempts = max(1, clipboardAttachmentAttempts)
     }
 
-    public func sendReply(recipient: String, service: String, text: String) async throws -> OutboundDeliveryEvidence {
+    package func sendReply(recipient: String, service: String, text: String) async throws -> OutboundDeliveryEvidence {
         let chunks = chunkMessageText(text, chunkSize: chunkSize)
         var lastEvidence: OutboundDeliveryEvidence?
         for chunk in chunks {
@@ -125,7 +119,7 @@ public final class AppleMessagesReplySink: ReplySink {
         return OutboundDeliveryEvidence(transport: "AppleScript", detail: "No non-empty text chunks to send.")
     }
 
-    public func sendAttachment(recipient: String, service: String, filePath: String) async throws -> OutboundDeliveryEvidence {
+    package func sendAttachment(recipient: String, service: String, filePath: String) async throws -> OutboundDeliveryEvidence {
         let serviceType = service.lowercased().contains("sms") ? "SMS" : "iMessage"
 
         if isClipboardSendableImage(filePath) {
@@ -275,7 +269,7 @@ public final class AppleMessagesReplySink: ReplySink {
     }
 }
 
-public func smsURLRecipient(_ recipient: String) -> String {
+internal func smsURLRecipient(_ recipient: String) -> String {
     let trimmed = recipient.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.contains("@") else { return trimmed }
     let digits = trimmed.unicodeScalars.filter { CharacterSet.decimalDigits.contains($0) }.map(String.init).joined()
@@ -283,7 +277,7 @@ public func smsURLRecipient(_ recipient: String) -> String {
     return trimmed.hasPrefix("+") ? "+\(digits)" : digits
 }
 
-public func appleMessagesAttachmentScriptLines() -> [String] {
+internal func appleMessagesAttachmentScriptLines() -> [String] {
     [
         "on run argv",
         "set recipientHandle to item 1 of argv",
@@ -322,7 +316,7 @@ public func appleMessagesAttachmentScriptLines() -> [String] {
     ]
 }
 
-public func appleMessagesClipboardImageScriptLines() -> [String] {
+internal func appleMessagesClipboardImageScriptLines() -> [String] {
     [
         "on run argv",
         "set recipientHandle to item 1 of argv",
@@ -362,12 +356,12 @@ public func appleMessagesClipboardImageScriptLines() -> [String] {
     ]
 }
 
-public struct OutgoingReply: Equatable, Sendable {
-    public var text: String
-    public var attachments: [String]
+package struct OutgoingReply: Equatable, Sendable {
+    package var text: String
+    package var attachments: [String]
 }
 
-public func prepareOutgoingReply(_ text: String, config: BridgeConfig) -> OutgoingReply {
+package func prepareOutgoingReply(_ text: String, config: BridgeConfig) -> OutgoingReply {
     prepareOutgoingReply(
         text,
         homeAccessRoot: config.homeAccessRoot,
@@ -377,7 +371,7 @@ public func prepareOutgoingReply(_ text: String, config: BridgeConfig) -> Outgoi
     )
 }
 
-public func prepareOutgoingReply(_ text: String, homeAccessRoot: String) -> OutgoingReply {
+package func prepareOutgoingReply(_ text: String, homeAccessRoot: String) -> OutgoingReply {
     prepareOutgoingReply(
         text,
         homeAccessRoot: homeAccessRoot,
@@ -392,7 +386,7 @@ public func prepareOutgoingReply(_ text: String, homeAccessRoot: String) -> Outg
     )
 }
 
-public func prepareOutgoingReply(
+package func prepareOutgoingReply(
     _ text: String,
     homeAccessRoot: String,
     attachmentMode: String,
@@ -420,7 +414,7 @@ public func prepareOutgoingReply(
     return OutgoingReply(text: lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines), attachments: uniqueAttachments)
 }
 
-public func attachmentPathsMentioned(in text: String, homeAccessRoot: String) -> [String] {
+internal func attachmentPathsMentioned(in text: String, homeAccessRoot: String) -> [String] {
     attachmentPathsMentioned(
         in: text,
         homeAccessRoot: homeAccessRoot,
@@ -435,7 +429,7 @@ public func attachmentPathsMentioned(in text: String, homeAccessRoot: String) ->
     )
 }
 
-public func attachmentPathsMentioned(
+internal func attachmentPathsMentioned(
     in text: String,
     homeAccessRoot: String,
     attachmentMode: String,
@@ -485,8 +479,8 @@ private func earliestAttachmentExtensionEnd(in text: String, after start: String
 }
 
 private func validOutgoingAttachmentPath(_ rawPath: String, mode: String, roots: [String], extensions: [String]) -> String? {
-    let expanded = (rawPath as NSString).expandingTildeInPath
-    let url = URL(fileURLWithPath: expanded).standardizedFileURL
+    guard let path = normalizedAttachmentPath(rawPath) else { return nil }
+    let url = URL(fileURLWithPath: path)
     guard outgoingAttachmentPathIsAllowed(url.path, mode: mode, roots: roots),
           allowedOutgoingAttachmentExtension(url.pathExtension, extensions: extensions) else { return nil }
     var isDirectory: ObjCBool = false
@@ -498,7 +492,7 @@ private func outgoingAttachmentPathIsAllowed(_ path: String, mode: String, roots
     if mode.localizedCaseInsensitiveCompare("fullAccess") == .orderedSame || mode.localizedCaseInsensitiveCompare("permissive") == .orderedSame {
         return path.hasPrefix("/")
     }
-    return roots.map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath).standardizedFileURL.path }.contains { root in
+    return roots.compactMap { normalizedAttachmentPath($0) }.contains { root in
         path == root || path.hasPrefix(root.hasSuffix("/") ? root : root + "/")
     }
 }

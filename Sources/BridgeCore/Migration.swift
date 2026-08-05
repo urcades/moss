@@ -1,18 +1,18 @@
 import Foundation
 
-public struct MigrationReport: Equatable {
-    public var backupDir: URL?
-    public var lastProcessedRowId: Int64
+package struct MigrationReport: Equatable {
+    package var backupDir: URL?
+    package var lastProcessedRowId: Int64
 }
 
-public final class Migration {
+package final class Migration {
     private let paths: RuntimePaths
 
-    public init(paths: RuntimePaths = .current()) {
+    package init(paths: RuntimePaths = .current()) {
         self.paths = paths
     }
 
-    public func migrateFromExistingRuntime(backup: Bool = true) throws -> MigrationReport {
+    package func migrateFromExistingRuntime(backup: Bool = true) throws -> MigrationReport {
         try ensureRuntimeDirectories(paths)
         let backupDir = backup ? try backupRuntime() : nil
         let stores = RuntimeStores(paths: paths)
@@ -39,7 +39,7 @@ public final class Migration {
     }
 }
 
-public func migrateTrustedSenders(_ config: inout BridgeConfig) {
+package func migrateTrustedSenders(_ config: inout BridgeConfig) {
     let trusted = normalizedTrustedSenderList(config.trustedSenders ?? [])
     if trusted.isEmpty {
         config.syncTrustedSenders([config.allowedSender])
@@ -48,16 +48,16 @@ public func migrateTrustedSenders(_ config: inout BridgeConfig) {
     }
 }
 
-public enum LaunchAgentLoadState: Equatable, Sendable {
+package enum LaunchAgentLoadState: Equatable, Sendable {
     case loaded
     case notLoaded
     case error(String)
 
-    public var isLoaded: Bool {
+    package var isLoaded: Bool {
         self == .loaded
     }
 
-    public var statusText: String {
+    package var statusText: String {
         switch self {
         case .loaded:
             return "loaded"
@@ -69,17 +69,17 @@ public enum LaunchAgentLoadState: Equatable, Sendable {
     }
 }
 
-public final class ServiceLifecycle {
+package final class ServiceLifecycle {
     private let paths: RuntimePaths
     private let launchctlCommand: String
     private let runner = ProcessRunner()
 
-    public init(paths: RuntimePaths = .current(), launchctlCommand: String = "/bin/launchctl") {
+    package init(paths: RuntimePaths = .current(), launchctlCommand: String = "/bin/launchctl") {
         self.paths = paths
         self.launchctlCommand = launchctlCommand
     }
 
-    public func installHelperLaunchAgent(helperExecutable: URL? = nil) throws {
+    package func installHelperLaunchAgent(helperExecutable: URL? = nil) throws {
         let executable = helperExecutable ?? paths.installedHelperExecutablePath
         guard FileManager.default.fileExists(atPath: executable.path) else {
             throw StoreError.validation("Helper executable not found at \(executable.path). Run BuildSupport/build-app.zsh and codexmsgctl-swift start first.")
@@ -90,7 +90,7 @@ public final class ServiceLifecycle {
         try data.write(to: paths.helperLaunchAgentPath, options: .atomic)
     }
 
-    public func installPermissionBrokerLaunchAgent(brokerExecutable: URL? = nil) throws {
+    package func installPermissionBrokerLaunchAgent(brokerExecutable: URL? = nil) throws {
         let executable = brokerExecutable ?? paths.installedPermissionBrokerExecutablePath
         guard FileManager.default.fileExists(atPath: executable.path) else {
             throw StoreError.validation("Permission broker executable not found at \(executable.path). Run BuildSupport/build-app.zsh and codexmsgctl-swift start first.")
@@ -101,7 +101,7 @@ public final class ServiceLifecycle {
         try data.write(to: paths.permissionBrokerLaunchAgentPath, options: .atomic)
     }
 
-    public func startHelperLaunchAgent(appBundle: URL? = nil) async throws {
+    package func startHelperLaunchAgent(appBundle: URL? = nil) async throws {
         await stopHelperLaunchAgent(removePlist: false)
         await stopPermissionBrokerLaunchAgent(removePlist: false)
         try installApplicationBundle(sourceAppPath: appBundle)
@@ -113,7 +113,7 @@ public final class ServiceLifecycle {
         _ = try? await runner.run(launchctlCommand, ["kickstart", "-k", "gui/\(getuid())/\(BridgeConstants.permissionBrokerLaunchAgentLabel)"], timeoutMs: 10_000)
     }
 
-    public func startPermissionBrokerLaunchAgent() async throws {
+    package func startPermissionBrokerLaunchAgent() async throws {
         await stopPermissionBrokerLaunchAgent(removePlist: false)
         if !FileManager.default.fileExists(atPath: paths.installedPermissionBrokerExecutablePath.path) {
             try installApplicationBundle()
@@ -123,7 +123,7 @@ public final class ServiceLifecycle {
         _ = try? await runner.run(launchctlCommand, ["kickstart", "-k", "gui/\(getuid())/\(BridgeConstants.permissionBrokerLaunchAgentLabel)"], timeoutMs: 10_000)
     }
 
-    public func installApplicationBundle(sourceAppPath: URL? = nil) throws {
+    package func installApplicationBundle(sourceAppPath: URL? = nil) throws {
         let source = sourceAppPath ?? paths.builtAppPath
         guard FileManager.default.fileExists(atPath: source.path) else {
             throw StoreError.validation("App bundle not found at \(source.path). Run BuildSupport/build-app.zsh first.")
@@ -138,7 +138,7 @@ public final class ServiceLifecycle {
         try FileManager.default.copyItem(at: source, to: paths.installedAppPath)
     }
 
-    public func stopHelperLaunchAgent(removePlist: Bool = false) async {
+    package func stopHelperLaunchAgent(removePlist: Bool = false) async {
         _ = try? await runner.run(launchctlCommand, ["bootout", "gui/\(getuid())", paths.helperLaunchAgentPath.path], timeoutMs: 10_000)
         _ = try? await runner.run(launchctlCommand, ["remove", BridgeConstants.helperLaunchAgentLabel], timeoutMs: 10_000)
         if removePlist {
@@ -146,7 +146,7 @@ public final class ServiceLifecycle {
         }
     }
 
-    public func stopPermissionBrokerLaunchAgent(removePlist: Bool = false) async {
+    package func stopPermissionBrokerLaunchAgent(removePlist: Bool = false) async {
         _ = try? await runner.run(launchctlCommand, ["bootout", "gui/\(getuid())", paths.permissionBrokerLaunchAgentPath.path], timeoutMs: 10_000)
         _ = try? await runner.run(launchctlCommand, ["remove", BridgeConstants.permissionBrokerLaunchAgentLabel], timeoutMs: 10_000)
         if removePlist {
@@ -154,15 +154,15 @@ public final class ServiceLifecycle {
         }
     }
 
-    public func permissionBrokerLaunchAgentLoaded() async -> Bool {
+    package func permissionBrokerLaunchAgentLoaded() async -> Bool {
         (await permissionBrokerLaunchAgentState()).isLoaded
     }
 
-    public func helperLaunchAgentState() async -> LaunchAgentLoadState {
+    package func helperLaunchAgentState() async -> LaunchAgentLoadState {
         await launchAgentState(label: BridgeConstants.helperLaunchAgentLabel)
     }
 
-    public func permissionBrokerLaunchAgentState() async -> LaunchAgentLoadState {
+    package func permissionBrokerLaunchAgentState() async -> LaunchAgentLoadState {
         await launchAgentState(label: BridgeConstants.permissionBrokerLaunchAgentLabel)
     }
 
@@ -180,7 +180,7 @@ public final class ServiceLifecycle {
     }
 }
 
-public func helperLaunchAgentPlistData(paths: RuntimePaths, helperExecutable: URL) throws -> Data {
+internal func helperLaunchAgentPlistData(paths: RuntimePaths, helperExecutable: URL) throws -> Data {
     let plist: [String: Any] = [
         "Label": BridgeConstants.helperLaunchAgentLabel,
         "ProgramArguments": [helperExecutable.path],
@@ -195,7 +195,7 @@ public func helperLaunchAgentPlistData(paths: RuntimePaths, helperExecutable: UR
     return try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
 }
 
-public func permissionBrokerLaunchAgentPlistData(paths: RuntimePaths, brokerExecutable: URL) throws -> Data {
+internal func permissionBrokerLaunchAgentPlistData(paths: RuntimePaths, brokerExecutable: URL) throws -> Data {
     let plist: [String: Any] = [
         "Label": BridgeConstants.permissionBrokerLaunchAgentLabel,
         "ProgramArguments": [brokerExecutable.path],

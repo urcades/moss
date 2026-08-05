@@ -3,7 +3,7 @@
 ## v0.11.0
 
 - Made `swift test` the authoritative discovered, serialized BridgeCore test
-  suite while retaining `BridgeCoreSelfTest` as the integration smoke.
+  suite and migrated the former integration self-test assertions into it.
 - Added deterministic release identity metadata for version 0.11.0, build 7,
   Git revision, tracked-worktree dirty state, executable SHA-256, and signing
   identity across the app, helper, and permission broker.

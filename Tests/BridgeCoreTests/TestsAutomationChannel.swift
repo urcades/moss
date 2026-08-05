@@ -1,4 +1,4 @@
-import BridgeCore
+@testable import BridgeCore
 import Foundation
 
 /// Phase 4 automation-channel suite: automation routes anchored to pinned

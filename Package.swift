@@ -51,12 +51,10 @@ let package = Package(
         .macOS(.v15)
     ],
     products: [
-        .library(name: "BridgeCore", targets: ["BridgeCore"]),
         .executable(name: "MessagesCodexBridgeApp", targets: ["MessagesCodexBridgeApp"]),
         .executable(name: "MessagesCodexBridgeHelper", targets: ["MessagesCodexBridgeHelper"]),
         .executable(name: "MessagesCodexPermissionBroker", targets: ["MessagesCodexPermissionBroker"]),
-        .executable(name: "codexmsgctl-swift", targets: ["codexmsgctl-swift"]),
-        .executable(name: "BridgeCoreSelfTest", targets: ["BridgeCoreSelfTest"])
+        .executable(name: "codexmsgctl-swift", targets: ["codexmsgctl-swift"])
     ],
     dependencies: [
         .package(
@@ -82,10 +80,6 @@ let package = Package(
         ),
         .executableTarget(
             name: "codexmsgctl-swift",
-            dependencies: ["BridgeCore"]
-        ),
-        .executableTarget(
-            name: "BridgeCoreSelfTest",
             dependencies: ["BridgeCore"]
         ),
         .testTarget(

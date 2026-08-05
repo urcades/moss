@@ -1,20 +1,20 @@
 import Foundation
 
-public let bridgeTimeSliceTimeZoneIdentifier = "America/New_York"
+internal let bridgeTimeSliceTimeZoneIdentifier = "America/New_York"
 
-public enum BridgeTimeSlicePhase: String, Equatable, Sendable {
+package enum BridgeTimeSlicePhase: String, Equatable, Sendable {
     case day
     case night
 }
 
-public struct BridgeTimeSlice: Equatable, Sendable {
-    public var id: String
-    public var title: String
-    public var startsAt: Date
-    public var endsAt: Date
-    public var phase: BridgeTimeSlicePhase
+package struct BridgeTimeSlice: Equatable, Sendable {
+    package var id: String
+    package var title: String
+    package var startsAt: Date
+    package var endsAt: Date
+    package var phase: BridgeTimeSlicePhase
 
-    public init(id: String, title: String, startsAt: Date, endsAt: Date, phase: BridgeTimeSlicePhase) {
+    package init(id: String, title: String, startsAt: Date, endsAt: Date, phase: BridgeTimeSlicePhase) {
         self.id = id
         self.title = title
         self.startsAt = startsAt
@@ -25,7 +25,7 @@ public struct BridgeTimeSlice: Equatable, Sendable {
 
 /// Resolves the fixed civil-time bucket that owns an Apple Message.
 /// Day is 06:00–18:00; night is 18:00–06:00 and is dated by its evening.
-public func bridgeTimeSlice(
+internal func bridgeTimeSlice(
     containing date: Date,
     timeZone: TimeZone = TimeZone(identifier: bridgeTimeSliceTimeZoneIdentifier)!
 ) -> BridgeTimeSlice {

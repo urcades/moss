@@ -1,56 +1,56 @@
 import Foundation
 
-public enum RuntimeProcessRole: String, Codable, Hashable, Sendable {
+package enum RuntimeProcessRole: String, Codable, Hashable, Sendable {
     case app
     case helper
     case broker
     case cli
 }
 
-public enum RuntimeSQLiteMode: Sendable {
+package enum RuntimeSQLiteMode: Sendable {
     case cli
     case native
 }
 
-public struct RuntimeMetricAggregates: Codable, Equatable, Sendable {
-    public var tickCount: UInt64 = 0
-    public var meaningfulTickCount: UInt64 = 0
-    public var cumulativeTickDurationNanoseconds: UInt64 = 0
-    public var maximumTickDurationNanoseconds: UInt64 = 0
-    public var automationScanCount: UInt64 = 0
-    public var automationFilesEnumerated: UInt64 = 0
-    public var automationFilesOpened: UInt64 = 0
-    public var automationRolloutBytesRead: UInt64 = 0
-    public var stateSaveAttempts: UInt64 = 0
-    public var stateWrites: UInt64 = 0
-    public var stateSkippedUnchangedWrites: UInt64 = 0
-    public var processLaunches: UInt64 = 0
-    public var processTimeouts: UInt64 = 0
-    public var processStdoutBytes: UInt64 = 0
-    public var processStderrBytes: UInt64 = 0
-    public var sqliteCLIQueries: UInt64 = 0
-    public var sqliteNativeQueries: UInt64 = 0
-    public var brokerScans: UInt64 = 0
-    public var brokerNodesVisited: UInt64 = 0
-    public var brokerReceivedEvents: UInt64 = 0
-    public var brokerStatusWriteAttempts: UInt64 = 0
-    public var brokerStatusWrites: UInt64 = 0
-    public var temporaryFilesCreated: UInt64 = 0
-    public var temporaryFilesRemoved: UInt64 = 0
-    public var temporaryFilesCurrent: UInt64 = 0
-    public var temporaryFileBytesCurrent: UInt64 = 0
+package struct RuntimeMetricAggregates: Codable, Equatable, Sendable {
+    package var tickCount: UInt64 = 0
+    package var meaningfulTickCount: UInt64 = 0
+    package var cumulativeTickDurationNanoseconds: UInt64 = 0
+    package var maximumTickDurationNanoseconds: UInt64 = 0
+    package var automationScanCount: UInt64 = 0
+    package var automationFilesEnumerated: UInt64 = 0
+    package var automationFilesOpened: UInt64 = 0
+    package var automationRolloutBytesRead: UInt64 = 0
+    package var stateSaveAttempts: UInt64 = 0
+    package var stateWrites: UInt64 = 0
+    package var stateSkippedUnchangedWrites: UInt64 = 0
+    package var processLaunches: UInt64 = 0
+    package var processTimeouts: UInt64 = 0
+    package var processStdoutBytes: UInt64 = 0
+    package var processStderrBytes: UInt64 = 0
+    package var sqliteCLIQueries: UInt64 = 0
+    package var sqliteNativeQueries: UInt64 = 0
+    package var brokerScans: UInt64 = 0
+    package var brokerNodesVisited: UInt64 = 0
+    package var brokerReceivedEvents: UInt64 = 0
+    package var brokerStatusWriteAttempts: UInt64 = 0
+    package var brokerStatusWrites: UInt64 = 0
+    package var temporaryFilesCreated: UInt64 = 0
+    package var temporaryFilesRemoved: UInt64 = 0
+    package var temporaryFilesCurrent: UInt64 = 0
+    package var temporaryFileBytesCurrent: UInt64 = 0
 
-    public init() {}
+    package init() {}
 }
 
-public struct RuntimeMetricsSnapshot: Codable, Equatable, Sendable {
-    public var schemaVersion: Int
-    public var processRole: RuntimeProcessRole
-    public var processStartedAt: Date
-    public var generatedAt: Date
-    public var metrics: RuntimeMetricAggregates
+package struct RuntimeMetricsSnapshot: Codable, Equatable, Sendable {
+    package var schemaVersion: Int
+    package var processRole: RuntimeProcessRole
+    package var processStartedAt: Date
+    package var generatedAt: Date
+    package var metrics: RuntimeMetricAggregates
 
-    public init(
+    package init(
         schemaVersion: Int = 1,
         processRole: RuntimeProcessRole,
         processStartedAt: Date,
@@ -72,7 +72,7 @@ public struct RuntimeMetricsSnapshot: Codable, Equatable, Sendable {
         case metrics
     }
 
-    public init(from decoder: Decoder) throws {
+    package init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         schemaVersion = try container.decode(Int.self, forKey: .schemaVersion)
         processRole = try container.decode(RuntimeProcessRole.self, forKey: .processRole)
@@ -91,7 +91,7 @@ public struct RuntimeMetricsSnapshot: Codable, Equatable, Sendable {
         metrics = try container.decode(RuntimeMetricAggregates.self, forKey: .metrics)
     }
 
-    public func encode(to encoder: Encoder) throws {
+    package func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: CodingKeys.self)
         try container.encode(schemaVersion, forKey: .schemaVersion)
         try container.encode(processRole, forKey: .processRole)
@@ -101,7 +101,7 @@ public struct RuntimeMetricsSnapshot: Codable, Equatable, Sendable {
     }
 }
 
-public protocol RuntimeMetricsRecording: Sendable {
+package protocol RuntimeMetricsRecording: Sendable {
     func recordTick(meaningful: Bool, durationNanoseconds: UInt64)
     func recordAutomationScan(filesEnumerated: Int, filesOpened: Int, rolloutBytesRead: UInt64)
     func recordStateSaveAttempt()
@@ -121,7 +121,7 @@ public protocol RuntimeMetricsRecording: Sendable {
     func flushForCleanShutdown()
 }
 
-public extension RuntimeMetricsRecording {
+package extension RuntimeMetricsRecording {
     func recordBrokerScan(
         nodesVisited: Int,
         receivedEvents: Int = 0,
@@ -149,8 +149,8 @@ public extension RuntimeMetricsRecording {
     }
 }
 
-public final class NoopRuntimeMetricsRecorder: RuntimeMetricsRecording, @unchecked Sendable {
-    public static let shared = NoopRuntimeMetricsRecorder()
+package final class NoopRuntimeMetricsRecorder: RuntimeMetricsRecording, @unchecked Sendable {
+    package static let shared = NoopRuntimeMetricsRecorder()
     private init() {}
 
     @inline(__always) public func recordTick(meaningful: Bool, durationNanoseconds: UInt64) {}
@@ -172,14 +172,14 @@ public final class NoopRuntimeMetricsRecorder: RuntimeMetricsRecording, @uncheck
 
 /// Process-local composition seam. It remains a no-op until an executable
 /// selects its role and installs a recorder during startup.
-public enum RuntimeMetricsRegistry {
+package enum RuntimeMetricsRegistry {
     private static let storage = RuntimeMetricsRegistryStorage()
 
-    public static var current: any RuntimeMetricsRecording {
+    package static var current: any RuntimeMetricsRecording {
         storage.current()
     }
 
-    public static func configure(_ recorder: any RuntimeMetricsRecording) {
+    package static func configure(_ recorder: any RuntimeMetricsRecording) {
         storage.configure(recorder)
     }
 }
@@ -201,10 +201,10 @@ private final class RuntimeMetricsRegistryStorage: @unchecked Sendable {
     }
 }
 
-public typealias RuntimeMetricsSnapshotWriter = @Sendable (_ data: Data, _ destination: URL) throws -> Void
+package typealias RuntimeMetricsSnapshotWriter = @Sendable (_ data: Data, _ destination: URL) throws -> Void
 
-public final class RuntimeMetricsRecorder: RuntimeMetricsRecording, @unchecked Sendable {
-    public static let persistenceInterval: TimeInterval = 300
+package final class RuntimeMetricsRecorder: RuntimeMetricsRecording, @unchecked Sendable {
+    package static let persistenceInterval: TimeInterval = 300
 
     private let role: RuntimeProcessRole
     private let processStartedAt: Date
@@ -218,7 +218,7 @@ public final class RuntimeMetricsRecorder: RuntimeMetricsRecording, @unchecked S
     private var observedTemporaryFiles: [String: UInt64] = [:]
     private var lastFlushAttemptAt: Date
 
-    public init(
+    package init(
         role: RuntimeProcessRole,
         snapshotDirectory: URL,
         processIdentifier: Int32 = ProcessInfo.processInfo.processIdentifier,
@@ -238,7 +238,7 @@ public final class RuntimeMetricsRecorder: RuntimeMetricsRecording, @unchecked S
     }
 
     @inline(__always)
-    public func recordTick(meaningful: Bool, durationNanoseconds: UInt64) {
+    package func recordTick(meaningful: Bool, durationNanoseconds: UInt64) {
         mutate { metrics in
             metrics.tickCount &+= 1
             if meaningful { metrics.meaningfulTickCount &+= 1 }
@@ -247,7 +247,7 @@ public final class RuntimeMetricsRecorder: RuntimeMetricsRecording, @unchecked S
         }
     }
 
-    public func recordAutomationScan(filesEnumerated: Int, filesOpened: Int, rolloutBytesRead: UInt64) {
+    package func recordAutomationScan(filesEnumerated: Int, filesOpened: Int, rolloutBytesRead: UInt64) {
         mutate { metrics in
             metrics.automationScanCount &+= 1
             metrics.automationFilesEnumerated &+= nonnegative(filesEnumerated)
@@ -256,20 +256,20 @@ public final class RuntimeMetricsRecorder: RuntimeMetricsRecording, @unchecked S
         }
     }
 
-    public func recordStateSaveAttempt() { mutate { $0.stateSaveAttempts &+= 1 } }
-    public func recordStateWrite() { mutate { $0.stateWrites &+= 1 } }
-    public func recordStateSaveSkippedUnchanged() { mutate { $0.stateSkippedUnchangedWrites &+= 1 } }
-    public func recordProcessLaunch() { mutate { $0.processLaunches &+= 1 } }
-    public func recordProcessTimeout() { mutate { $0.processTimeouts &+= 1 } }
+    package func recordStateSaveAttempt() { mutate { $0.stateSaveAttempts &+= 1 } }
+    package func recordStateWrite() { mutate { $0.stateWrites &+= 1 } }
+    package func recordStateSaveSkippedUnchanged() { mutate { $0.stateSkippedUnchangedWrites &+= 1 } }
+    package func recordProcessLaunch() { mutate { $0.processLaunches &+= 1 } }
+    package func recordProcessTimeout() { mutate { $0.processTimeouts &+= 1 } }
 
-    public func recordProcessOutput(stdoutBytes: Int, stderrBytes: Int) {
+    package func recordProcessOutput(stdoutBytes: Int, stderrBytes: Int) {
         mutate { metrics in
             metrics.processStdoutBytes &+= nonnegative(stdoutBytes)
             metrics.processStderrBytes &+= nonnegative(stderrBytes)
         }
     }
 
-    public func recordSQLiteQuery(mode: RuntimeSQLiteMode) {
+    package func recordSQLiteQuery(mode: RuntimeSQLiteMode) {
         mutate { metrics in
             switch mode {
             case .cli: metrics.sqliteCLIQueries &+= 1
@@ -278,7 +278,7 @@ public final class RuntimeMetricsRecorder: RuntimeMetricsRecording, @unchecked S
         }
     }
 
-    public func recordBrokerScan(nodesVisited: Int, receivedEvents: Int, statusWriteAttempts: Int, statusWrites: Int) {
+    package func recordBrokerScan(nodesVisited: Int, receivedEvents: Int, statusWriteAttempts: Int, statusWrites: Int) {
         mutate { metrics in
             metrics.brokerScans &+= 1
             metrics.brokerNodesVisited &+= nonnegative(nodesVisited)
@@ -288,7 +288,7 @@ public final class RuntimeMetricsRecorder: RuntimeMetricsRecording, @unchecked S
         }
     }
 
-    public func recordTemporaryFileCreated(bytes: UInt64) {
+    package func recordTemporaryFileCreated(bytes: UInt64) {
         mutate { metrics in
             metrics.temporaryFilesCreated &+= 1
             metrics.temporaryFilesCurrent &+= 1
@@ -296,7 +296,7 @@ public final class RuntimeMetricsRecorder: RuntimeMetricsRecording, @unchecked S
         }
     }
 
-    public func recordTemporaryFileReplaced(previousBytes: UInt64, newBytes: UInt64) {
+    package func recordTemporaryFileReplaced(previousBytes: UInt64, newBytes: UInt64) {
         mutate { metrics in
             metrics.temporaryFileBytesCurrent = metrics.temporaryFileBytesCurrent >= previousBytes
                 ? metrics.temporaryFileBytesCurrent - previousBytes
@@ -305,7 +305,7 @@ public final class RuntimeMetricsRecorder: RuntimeMetricsRecording, @unchecked S
         }
     }
 
-    public func recordTemporaryFileRemoved(bytes: UInt64) {
+    package func recordTemporaryFileRemoved(bytes: UInt64) {
         mutate { metrics in
             metrics.temporaryFilesRemoved &+= 1
             if metrics.temporaryFilesCurrent > 0 { metrics.temporaryFilesCurrent -= 1 }
@@ -315,7 +315,7 @@ public final class RuntimeMetricsRecorder: RuntimeMetricsRecording, @unchecked S
         }
     }
 
-    public func recordTemporaryFileWrite(identity: String, previousBytes: UInt64?, newBytes: UInt64) {
+    package func recordTemporaryFileWrite(identity: String, previousBytes: UInt64?, newBytes: UInt64) {
         lock.lock()
         if let observedBytes = observedTemporaryFiles[identity] {
             aggregates.temporaryFileBytesCurrent = aggregates.temporaryFileBytesCurrent >= observedBytes
@@ -333,7 +333,7 @@ public final class RuntimeMetricsRecorder: RuntimeMetricsRecording, @unchecked S
         lock.unlock()
     }
 
-    public func recordTemporaryFileRemoval(identity: String, lastKnownBytes: UInt64) {
+    package func recordTemporaryFileRemoval(identity: String, lastKnownBytes: UInt64) {
         lock.lock()
         guard let observedBytes = observedTemporaryFiles.removeValue(forKey: identity) else {
             lock.unlock()
@@ -347,7 +347,7 @@ public final class RuntimeMetricsRecorder: RuntimeMetricsRecording, @unchecked S
         lock.unlock()
     }
 
-    public func snapshot() -> RuntimeMetricsSnapshot {
+    package func snapshot() -> RuntimeMetricsSnapshot {
         let generatedAt = now()
         lock.lock()
         let metrics = aggregates
@@ -360,15 +360,15 @@ public final class RuntimeMetricsRecorder: RuntimeMetricsRecording, @unchecked S
         )
     }
 
-    public func flushIfDue() {
+    package func flushIfDue() {
         flush(force: false)
     }
 
-    public func flushForCleanShutdown() {
+    package func flushForCleanShutdown() {
         flush(force: true)
     }
 
-    public static func atomicSnapshotWriter(_ data: Data, _ destination: URL) throws {
+    package static func atomicSnapshotWriter(_ data: Data, _ destination: URL) throws {
         let fileManager = FileManager.default
         let directory = destination.deletingLastPathComponent()
         try fileManager.createDirectory(
@@ -439,7 +439,7 @@ private func nonnegative(_ value: Int) -> UInt64 {
     UInt64(max(0, value))
 }
 
-public func bridgeOwnedTemporaryFileSize(at url: URL) -> UInt64? {
+internal func bridgeOwnedTemporaryFileSize(at url: URL) -> UInt64? {
     guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
           attributes[.type] as? FileAttributeType == .typeRegular else { return nil }
     return (attributes[.size] as? NSNumber)?.uint64Value ?? 0
@@ -447,7 +447,7 @@ public func bridgeOwnedTemporaryFileSize(at url: URL) -> UInt64? {
 
 /// Enumerates only regular files owned beneath a bridge-created temporary
 /// directory. The directory itself is not a file gauge entry.
-public func bridgeOwnedTemporaryFiles(in directory: URL) -> [(url: URL, bytes: UInt64)] {
+internal func bridgeOwnedTemporaryFiles(in directory: URL) -> [(url: URL, bytes: UInt64)] {
     guard let enumerator = FileManager.default.enumerator(
         at: directory,
         includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
@@ -461,7 +461,7 @@ public func bridgeOwnedTemporaryFiles(in directory: URL) -> [(url: URL, bytes: U
     return files
 }
 
-public func recordBridgeOwnedTemporaryFilesCreated(
+internal func recordBridgeOwnedTemporaryFilesCreated(
     _ files: [(url: URL, bytes: UInt64)],
     metrics: any RuntimeMetricsRecording
 ) {
@@ -474,7 +474,7 @@ public func recordBridgeOwnedTemporaryFilesCreated(
     }
 }
 
-public func recordBridgeOwnedTemporaryFilesRemovedIfConfirmed(
+internal func recordBridgeOwnedTemporaryFilesRemovedIfConfirmed(
     _ files: [(url: URL, bytes: UInt64)],
     metrics: any RuntimeMetricsRecording
 ) {
@@ -489,7 +489,7 @@ public func recordBridgeOwnedTemporaryFilesRemovedIfConfirmed(
 
 /// Records only a file that now exists after its owning write succeeded.
 /// Paths stay at this boundary and never enter the aggregate recorder.
-public func recordBridgeOwnedTemporaryFileWrite(
+internal func recordBridgeOwnedTemporaryFileWrite(
     at url: URL,
     previousBytes: UInt64?,
     metrics: any RuntimeMetricsRecording
@@ -504,7 +504,7 @@ public func recordBridgeOwnedTemporaryFileWrite(
 
 /// A failed deletion leaves the file present and therefore leaves gauges
 /// unchanged. The decrement occurs only after absence is directly observed.
-public func recordBridgeOwnedTemporaryFileRemovalIfConfirmed(
+internal func recordBridgeOwnedTemporaryFileRemovalIfConfirmed(
     at url: URL,
     previousBytes: UInt64,
     metrics: any RuntimeMetricsRecording

@@ -1,4 +1,4 @@
-import BridgeCore
+@testable import BridgeCore
 import Foundation
 
 /// Phase 5 codex-surface suite: the protocol drift alarm (schema fixture

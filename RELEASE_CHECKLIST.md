@@ -13,8 +13,8 @@ Run from the repository root:
 The script runs the automatable checks sequentially with a PASS/FAIL line per
 step and stops at the first failure: `zsh -n` syntax checks for every
 `BuildSupport/*.zsh` script, toolchain and BuildSupport behavior preflights,
-`./BuildSupport/check-version-consistency.zsh`, `swift test list`, the
-authoritative `swift test` suite, `swift run BridgeCoreSelfTest`,
+`./BuildSupport/check-version-consistency.zsh`, the deterministic package
+surface check, `swift test list`, the authoritative `swift test` suite,
 `./BuildSupport/build-app.zsh`, and PlistBuddy read-back of version, build,
 Git revision, and dirty metadata across the app, helper, and broker bundles.
 

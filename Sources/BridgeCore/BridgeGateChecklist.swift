@@ -1,16 +1,16 @@
 import Foundation
 
-public struct BridgeGateChecklistContext: Equatable, Sendable {
-    public var allowedSender: String
-    public var service: String
-    public var hasActiveJob: Bool
-    public var hasPendingInteractiveCallback: Bool
-    public var hasRecentInboundImage: Bool
-    public var hasRecentOutboundImage: Bool
-    public var activeBridgeSmokeAutomations: [CodexAutomationFileSummary]
-    public var liveSmokeResults: [LiveSmokeResult]
+package struct BridgeGateChecklistContext: Equatable, Sendable {
+    package var allowedSender: String
+    package var service: String
+    package var hasActiveJob: Bool
+    package var hasPendingInteractiveCallback: Bool
+    package var hasRecentInboundImage: Bool
+    package var hasRecentOutboundImage: Bool
+    package var activeBridgeSmokeAutomations: [CodexAutomationFileSummary]
+    package var liveSmokeResults: [LiveSmokeResult]
 
-    public init(
+    package init(
         allowedSender: String,
         service: String = "iMessage",
         hasActiveJob: Bool,
@@ -31,17 +31,17 @@ public struct BridgeGateChecklistContext: Equatable, Sendable {
     }
 }
 
-public struct BridgeGateStrictReport: Equatable, Sendable {
-    public var ok: Bool
-    public var text: String
+package struct BridgeGateStrictReport: Equatable, Sendable {
+    package var ok: Bool
+    package var text: String
 
-    public init(ok: Bool, text: String) {
+    package init(ok: Bool, text: String) {
         self.ok = ok
         self.text = text
     }
 }
 
-public func bridgeGateChecklistText(context: BridgeGateChecklistContext) -> String {
+package func bridgeGateChecklistText(context: BridgeGateChecklistContext) -> String {
     let recipientSuffix = context.allowedSender.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "" : " --recipient \(context.allowedSender)"
     let serviceSuffix = " --service \(context.service)"
     let liveSuffix = recipientSuffix + serviceSuffix
@@ -61,9 +61,9 @@ public func bridgeGateChecklistText(context: BridgeGateChecklistContext) -> Stri
     - Live smoke evidence: \(liveSmokeResultsStatusText(context.liveSmokeResults))
 
     Deterministic local gates:
+    - ./BuildSupport/check-package-surface.zsh
     - swift test list
     - swift test
-    - swift run BridgeCoreSelfTest
     - swift run codexmsgctl-swift doctor --probe-computer-use
     - swift run codexmsgctl-swift trusted-gates
     - swift run codexmsgctl-swift gates --strict
@@ -120,7 +120,7 @@ public func bridgeGateChecklistText(context: BridgeGateChecklistContext) -> Stri
     """
 }
 
-public func bridgeGateMessagesChecklistText(context: BridgeGateChecklistContext, trustedGateSummary: String) -> String {
+internal func bridgeGateMessagesChecklistText(context: BridgeGateChecklistContext, trustedGateSummary: String) -> String {
     let activeStatus = context.hasActiveJob ? "blocked until active job clears or /cancel runs" : "ready"
     let callbackStatus = context.hasPendingInteractiveCallback ? "blocked until pending callback completes, expires, or /cancel runs" : "ready"
     let inboundStatus = context.hasRecentInboundImage ? "ready" : "needs trusted inbound image first"
@@ -171,7 +171,7 @@ public func bridgeGateMessagesChecklistText(context: BridgeGateChecklistContext,
     return sections.joined(separator: "\n\n")
 }
 
-public func bridgeGateStrictReport(context: BridgeGateChecklistContext, trustedGateEvidence: [TrustedGateEvidence]) -> BridgeGateStrictReport {
+package func bridgeGateStrictReport(context: BridgeGateChecklistContext, trustedGateEvidence: [TrustedGateEvidence]) -> BridgeGateStrictReport {
     let trustedSummary = trustedGateSummaryText(trustedGateEvidence)
     let trustedOpen = trustedGateEvidence.contains { $0.status != "observed" }
     let liveFailures = context.liveSmokeResults

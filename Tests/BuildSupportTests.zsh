@@ -69,4 +69,6 @@ toolchain_output="$("$ROOT/BuildSupport/check-toolchain.zsh")"
 [[ "$toolchain_output" == *"Selected developer directory: $(xcode-select -p)"* ]]
 [[ "$toolchain_output" == *"Swift Testing discovery preflight passed."* ]]
 
+"$ROOT/BuildSupport/check-package-surface.zsh"
+
 print -r -- "BuildSupport tests passed."

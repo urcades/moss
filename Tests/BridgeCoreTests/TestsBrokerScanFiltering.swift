@@ -1,4 +1,4 @@
-import BridgeCore
+@testable import BridgeCore
 import Foundation
 
 func runBrokerScanFilteringTests() throws {

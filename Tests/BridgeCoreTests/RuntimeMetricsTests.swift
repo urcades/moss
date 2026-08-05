@@ -766,15 +766,7 @@ private func temporaryMetricsDirectory() -> URL {
 }
 
 private func runtimeMetricsTestPaths(root: URL) -> RuntimePaths {
-    RuntimePaths.current(
-        projectRoot: root,
-        environment: [
-            "MESSAGES_LLM_BRIDGE_HOME": root.appendingPathComponent("app-support").path,
-            "MESSAGES_LLM_BRIDGE_LOG_DIR": root.appendingPathComponent("logs").path,
-            "MESSAGES_LLM_BRIDGE_LAUNCH_AGENTS_DIR": root.appendingPathComponent("launch-agents").path,
-            "CODEX_HOME": root.appendingPathComponent(".codex").path
-        ]
-    )
+    makeTestRuntimePaths(root: root)
 }
 
 private func runIdleTick(metrics: any RuntimeMetricsRecording) async throws -> Bool {

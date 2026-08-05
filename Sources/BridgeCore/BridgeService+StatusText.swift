@@ -344,7 +344,7 @@ extension BridgeService {
         return "\(verb) no longer creates or closes a Codex task. Messages are grouped automatically into fixed Day/Night tasks by receipt time; just describe the separate work naturally."
     }
 
-    public func runLocalCommand(_ command: String, anchorKey: String? = nil) -> String {
+    package func runLocalCommand(_ command: String, anchorKey: String? = nil) -> String {
         let parts = command.trimmingCharacters(in: .whitespacesAndNewlines).split(separator: " ").map(String.init)
         let verb = parts.first?.lowercased() ?? command
         if verb == "/cancel" {

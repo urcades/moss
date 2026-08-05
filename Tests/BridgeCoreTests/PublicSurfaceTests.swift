@@ -1,12 +1,12 @@
-import BridgeCore
+@testable import BridgeCore
 import Foundation
 import Testing
 
 extension BridgeCoreFocusedTests {
-  @Suite("Public surface")
+  @Suite("Package-internal surface")
   struct PublicSurfaceTests {
     @Test
-    func publicSurfaceAndReleaseVersion() {
+    func packageSurfaceAndReleaseVersion() {
       #expect(bridgeLocalCommandName("/codex status") == "/codex")
       #expect(normalizedTrustedSenderIdentity("User@Example.COM") == "user@example.com")
       #expect(BridgeVersion.current == "0.11.0")

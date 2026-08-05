@@ -1,6 +1,6 @@
 import Foundation
 
-public func permissionBlock(in text: String) -> String? {
+internal func permissionBlock(in text: String) -> String? {
     let patterns = [
         "Apple event error -1743",
         "Apple event error -10000",
@@ -26,7 +26,7 @@ public func permissionBlock(in text: String) -> String? {
         .first
 }
 
-public func codexAutomationBlock(in text: String) -> String? {
+internal func codexAutomationBlock(in text: String) -> String? {
     let cleanText = stripANSI(text)
     for line in cleanText.components(separatedBy: .newlines) {
         let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -63,7 +63,7 @@ func toolResultText(from item: [String: Any]) -> String? {
     return searchableText(item["result"] ?? item["output"] ?? item["content"] ?? "")
 }
 
-public func searchableText(_ value: Any) -> String {
+package func searchableText(_ value: Any) -> String {
     if let string = value as? String { return string }
     if let array = value as? [Any] { return array.map(searchableText).joined(separator: "\n") }
     if let dict = value as? [String: Any] { return dict.values.map(searchableText).joined(separator: "\n") }

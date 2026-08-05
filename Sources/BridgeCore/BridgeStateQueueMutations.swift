@@ -38,7 +38,7 @@ extension BridgeState {
         pendingBatches = batches
     }
 
-    public mutating func appendPendingBatchMessage(
+    package mutating func appendPendingBatchMessage(
         _ message: MessageItem,
         threadKey: String?,
         batchWindowMs: Int,
@@ -79,7 +79,7 @@ extension BridgeState {
         return nil
     }
 
-    public mutating func finalizeExpiredPendingBatches(now: Date) -> [PendingBatch] {
+    package mutating func finalizeExpiredPendingBatches(now: Date) -> [PendingBatch] {
         var batches = pendingBatches ?? []
         var finalized: [PendingBatch] = []
         batches.removeAll { batch in
@@ -94,7 +94,7 @@ extension BridgeState {
         return finalized
     }
 
-    public mutating func finalizeAllPendingBatches() -> [PendingBatch] {
+    package mutating func finalizeAllPendingBatches() -> [PendingBatch] {
         let batches = pendingBatches ?? []
         pendingBatches = nil
         return batches
@@ -132,7 +132,7 @@ extension BridgeState {
     }
 
     /// Records (or clears) the single recoverable slot for "try again".
-    public mutating func setLastRecoverablePromptBatch(_ batch: PendingBatch?) {
+    package mutating func setLastRecoverablePromptBatch(_ batch: PendingBatch?) {
         foldKeyedRecoverablePromptBatchesIfNeeded()
         lastRecoverablePromptBatch = batch
     }
@@ -145,7 +145,7 @@ extension BridgeState {
     /// Returns false — leaving the waiting job's callback untouched — when a
     /// DIFFERENT job's callback is still pending; a callback from the same
     /// job replaces its predecessor, matching pre-concurrency behavior.
-    public mutating func claimPendingInteractiveCallbackSlot(_ callback: PendingInteractiveCallback) -> Bool {
+    package mutating func claimPendingInteractiveCallbackSlot(_ callback: PendingInteractiveCallback) -> Bool {
         if let existing = pendingInteractiveCallback,
            existing.status == "pending",
            existing.jobId != callback.jobId {

@@ -1,4 +1,4 @@
-import BridgeCore
+@testable import BridgeCore
 import Foundation
 
 func runAutomationDeliveryTests() async throws {
@@ -312,18 +312,7 @@ func testAutomationScanReadBudgetKeepsActiveHeartbeatThread() throws {
 }
 
 func automationDeliveryTestPaths() -> RuntimePaths {
-    let root = URL(fileURLWithPath: NSTemporaryDirectory())
-        .appendingPathComponent("MessagesCodexBridgeTests")
-        .appendingPathComponent(UUID().uuidString)
-    return RuntimePaths.current(
-        projectRoot: root,
-        environment: [
-            "MESSAGES_LLM_BRIDGE_HOME": root.appendingPathComponent("app-support").path,
-            "MESSAGES_LLM_BRIDGE_LOG_DIR": root.appendingPathComponent("logs").path,
-            "MESSAGES_LLM_BRIDGE_LAUNCH_AGENTS_DIR": root.appendingPathComponent("launch-agents").path,
-            "CODEX_HOME": root.appendingPathComponent(".codex").path
-        ]
-    )
+    makeTestRuntimePaths()
 }
 
 func automationDeliveryRoute(automationId: String, recipient: String = "+15550100") -> CodexAutomationRoute {

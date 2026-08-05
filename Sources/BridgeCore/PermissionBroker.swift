@@ -1,13 +1,13 @@
 import Foundation
 
-public struct PermissionPromptSnapshot: Equatable, Sendable {
-    public var ownerName: String
-    public var ownerBundleId: String?
-    public var windowTitle: String
-    public var promptText: String
-    public var buttonLabels: [String]
+package struct PermissionPromptSnapshot: Equatable, Sendable {
+    package var ownerName: String
+    package var ownerBundleId: String?
+    package var windowTitle: String
+    package var promptText: String
+    package var buttonLabels: [String]
 
-    public init(ownerName: String, ownerBundleId: String?, windowTitle: String, promptText: String, buttonLabels: [String]) {
+    package init(ownerName: String, ownerBundleId: String?, windowTitle: String, promptText: String, buttonLabels: [String]) {
         self.ownerName = ownerName
         self.ownerBundleId = ownerBundleId
         self.windowTitle = windowTitle
@@ -16,14 +16,14 @@ public struct PermissionPromptSnapshot: Equatable, Sendable {
     }
 }
 
-public struct PermissionBrokerDecision: Equatable, Sendable {
-    public var shouldClick: Bool
-    public var buttonLabel: String?
-    public var requesterMatched: String?
-    public var reason: String
+package struct PermissionBrokerDecision: Equatable, Sendable {
+    package var shouldClick: Bool
+    package var buttonLabel: String?
+    package var requesterMatched: String?
+    package var reason: String
 }
 
-public func permissionBrokerDecision(for prompt: PermissionPromptSnapshot, config: PermissionBrokerConfig) -> PermissionBrokerDecision {
+package func permissionBrokerDecision(for prompt: PermissionPromptSnapshot, config: PermissionBrokerConfig) -> PermissionBrokerDecision {
     guard config.enabled else {
         return PermissionBrokerDecision(shouldClick: false, buttonLabel: nil, requesterMatched: nil, reason: "broker disabled")
     }
@@ -57,7 +57,7 @@ public func permissionBrokerDecision(for prompt: PermissionPromptSnapshot, confi
 /// contains the app name. An app with neither a name nor a bundle id is never
 /// inspected. This only trims wasted AX traversal of unrelated apps; the final
 /// click decision stays with `permissionBrokerDecision(for:config:)`.
-public func brokerShouldInspectApp(bundleId: String?, localizedName: String?, config: PermissionBrokerConfig) -> Bool {
+package func brokerShouldInspectApp(bundleId: String?, localizedName: String?, config: PermissionBrokerConfig) -> Bool {
     let name = localizedName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     let bundle = bundleId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     guard !name.isEmpty || !bundle.isEmpty else { return false }
@@ -72,7 +72,7 @@ public func brokerShouldInspectApp(bundleId: String?, localizedName: String?, co
     }
 }
 
-public func looksLikePermissionPrompt(_ text: String) -> Bool {
+package func looksLikePermissionPrompt(_ text: String) -> Bool {
     let markers = [
         "would like to",
         "wants to",
@@ -92,7 +92,7 @@ public func looksLikePermissionPrompt(_ text: String) -> Bool {
     return markers.contains { text.localizedCaseInsensitiveContains($0) }
 }
 
-public func isRecoverablePermissionBlock(_ text: String) -> Bool {
+internal func isRecoverablePermissionBlock(_ text: String) -> Bool {
     let markers = [
         "Apple event error -1743",
         "Apple event error -10000",
@@ -109,19 +109,19 @@ public func isRecoverablePermissionBlock(_ text: String) -> Bool {
     return markers.contains { text.localizedCaseInsensitiveContains($0) }
 }
 
-public func writePermissionBrokerStatus(_ status: PermissionBrokerStatus, paths: RuntimePaths) throws {
+package func writePermissionBrokerStatus(_ status: PermissionBrokerStatus, paths: RuntimePaths) throws {
     try FileManager.default.createDirectory(at: paths.permissionBrokerDir, withIntermediateDirectories: true)
     let data = try JSONEncoder.pretty.encode(status)
     try data.write(to: paths.permissionBrokerStatusPath, options: .atomic)
 }
 
-public func readPermissionBrokerStatus(paths: RuntimePaths) -> PermissionBrokerStatus? {
+package func readPermissionBrokerStatus(paths: RuntimePaths) -> PermissionBrokerStatus? {
     guard FileManager.default.fileExists(atPath: paths.permissionBrokerStatusPath.path),
           let data = try? Data(contentsOf: paths.permissionBrokerStatusPath) else { return nil }
     return try? JSONDecoder().decode(PermissionBrokerStatus.self, from: data)
 }
 
-public func appendPermissionBrokerEvent(_ event: PermissionBrokerEvent, paths: RuntimePaths) throws {
+package func appendPermissionBrokerEvent(_ event: PermissionBrokerEvent, paths: RuntimePaths) throws {
     try FileManager.default.createDirectory(at: paths.permissionBrokerDir, withIntermediateDirectories: true)
     let data = try JSONEncoder().encode(event)
     var line = String(data: data, encoding: .utf8) ?? "{}"
@@ -136,7 +136,7 @@ public func appendPermissionBrokerEvent(_ event: PermissionBrokerEvent, paths: R
     }
 }
 
-public func recentPermissionBrokerEvents(paths: RuntimePaths, limit: Int = 20) -> [PermissionBrokerEvent] {
+package func recentPermissionBrokerEvents(paths: RuntimePaths, limit: Int = 20) -> [PermissionBrokerEvent] {
     guard FileManager.default.fileExists(atPath: paths.permissionBrokerEventsPath.path),
           let text = try? String(contentsOf: paths.permissionBrokerEventsPath, encoding: .utf8) else { return [] }
     return text
@@ -150,7 +150,7 @@ public func recentPermissionBrokerEvents(paths: RuntimePaths, limit: Int = 20) -
         .suffix(limit)
 }
 
-public func permissionPromptFingerprint(_ prompt: PermissionPromptSnapshot, buttonLabel: String?) -> String {
+package func permissionPromptFingerprint(_ prompt: PermissionPromptSnapshot, buttonLabel: String?) -> String {
     [
         prompt.ownerName,
         prompt.ownerBundleId ?? "",

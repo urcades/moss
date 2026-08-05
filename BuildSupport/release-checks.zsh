@@ -13,9 +13,9 @@
 #   2. zsh -n syntax check for every BuildSupport/*.zsh script
 #   3. zsh Tests/BuildSupportTests.zsh
 #   4. ./BuildSupport/check-version-consistency.zsh
-#   5. swift test list
-#   6. swift test
-#   7. swift run BridgeCoreSelfTest
+#   5. ./BuildSupport/check-package-surface.zsh
+#   6. swift test list
+#   7. swift test
 #   8. ./BuildSupport/build-app.zsh
 #   9. PlistBuddy read-back of release identity in all three bundles
 set -uo pipefail
@@ -86,9 +86,9 @@ step "Toolchain preflight" "$ROOT/BuildSupport/check-toolchain.zsh"
 step "Script syntax (zsh -n BuildSupport/*.zsh)" check_script_syntax
 step "BuildSupport behavior tests" zsh "$ROOT/Tests/BuildSupportTests.zsh"
 step "Version consistency" "$ROOT/BuildSupport/check-version-consistency.zsh"
+step "Package surface" "$ROOT/BuildSupport/check-package-surface.zsh"
 step "Swift test discovery" swift test list
 step "swift test" swift test
-step "swift run BridgeCoreSelfTest" swift run BridgeCoreSelfTest
 step "Build app bundle" "$ROOT/BuildSupport/build-app.zsh"
 step "Built bundle release identity" check_built_bundle_identity
 

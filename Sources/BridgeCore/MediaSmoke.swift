@@ -1,36 +1,36 @@
 import Foundation
 
-public struct InboundImageSmokeRequest: Equatable, Sendable {
-    public var marker: String
-    public var mediaRef: RecentMediaRef
-    public var request: PromptRequest
+package struct InboundImageSmokeRequest: Equatable, Sendable {
+    package var marker: String
+    package var mediaRef: RecentMediaRef
+    package var request: PromptRequest
 
-    public init(marker: String, mediaRef: RecentMediaRef, request: PromptRequest) {
+    package init(marker: String, mediaRef: RecentMediaRef, request: PromptRequest) {
         self.marker = marker
         self.mediaRef = mediaRef
         self.request = request
     }
 }
 
-public struct OutboundImageSmokeRequest: Equatable, Sendable {
-    public var marker: String
-    public var mediaRef: RecentMediaRef
-    public var request: PromptRequest
+package struct OutboundImageSmokeRequest: Equatable, Sendable {
+    package var marker: String
+    package var mediaRef: RecentMediaRef
+    package var request: PromptRequest
 
-    public init(marker: String, mediaRef: RecentMediaRef, request: PromptRequest) {
+    package init(marker: String, mediaRef: RecentMediaRef, request: PromptRequest) {
         self.marker = marker
         self.mediaRef = mediaRef
         self.request = request
     }
 }
 
-public struct ImageEditSmokeRequest: Equatable, Sendable {
-    public var marker: String
-    public var mediaRef: RecentMediaRef
-    public var artifactPath: String
-    public var request: PromptRequest
+package struct ImageEditSmokeRequest: Equatable, Sendable {
+    package var marker: String
+    package var mediaRef: RecentMediaRef
+    package var artifactPath: String
+    package var request: PromptRequest
 
-    public init(marker: String, mediaRef: RecentMediaRef, artifactPath: String, request: PromptRequest) {
+    package init(marker: String, mediaRef: RecentMediaRef, artifactPath: String, request: PromptRequest) {
         self.marker = marker
         self.mediaRef = mediaRef
         self.artifactPath = artifactPath
@@ -38,22 +38,19 @@ public struct ImageEditSmokeRequest: Equatable, Sendable {
     }
 }
 
-public func buildInboundImageSmokeRequest(
+package func buildInboundImageSmokeRequest(
     recipient: String,
     service: String,
     recentMediaRefs: [RecentMediaRef],
     now: Date = Date(),
     marker: String = "CODEXMSGCTL_SMOKE_INBOUND_IMAGE_\(UUID().uuidString)"
 ) throws -> InboundImageSmokeRequest {
-    guard let ref = recentMediaRefs.reversed().first(where: { mediaRef in
-        mediaRef.direction == "inbound" &&
-            mediaRef.kind == "image" &&
-            mediaRef.handleId == recipient &&
-            mediaRef.service == service &&
-            mediaRef.exists &&
-            appServerSupportedLocalImagePath(mediaRef.path) &&
-            FileManager.default.fileExists(atPath: mediaRef.path)
-    }) else {
+    guard let ref = latestEligibleRecentImage(
+        for: recipient,
+        service: service,
+        direction: "inbound",
+        in: recentMediaRefs
+    ) else {
         throw StoreError.validation("Smoke inbound-image-check failed: no usable app-server-compatible recent inbound image for \(recipient) via \(service). Send a trusted image to the bridge first, wait for status to show it under Recent media refs, then rerun this smoke.")
     }
     let nowText = DateCodec.iso(now)
@@ -81,22 +78,19 @@ public func buildInboundImageSmokeRequest(
     return InboundImageSmokeRequest(marker: marker, mediaRef: ref, request: request)
 }
 
-public func buildOutboundImageSmokeRequest(
+package func buildOutboundImageSmokeRequest(
     recipient: String,
     service: String,
     recentMediaRefs: [RecentMediaRef],
     now: Date = Date(),
     marker: String = "CODEXMSGCTL_SMOKE_OUTBOUND_IMAGE_\(UUID().uuidString)"
 ) throws -> OutboundImageSmokeRequest {
-    guard let ref = recentMediaRefs.reversed().first(where: { mediaRef in
-        mediaRef.direction == "outbound" &&
-            mediaRef.kind == "image" &&
-            mediaRef.handleId == recipient &&
-            mediaRef.service == service &&
-            mediaRef.exists &&
-            appServerSupportedLocalImagePath(mediaRef.path) &&
-            FileManager.default.fileExists(atPath: mediaRef.path)
-    }) else {
+    guard let ref = latestEligibleRecentImage(
+        for: recipient,
+        service: service,
+        direction: "outbound",
+        in: recentMediaRefs
+    ) else {
         throw StoreError.validation("Smoke outbound-image-check failed: no usable app-server-compatible recent outbound image for \(recipient) via \(service). Send or generate an image through the bridge first, then rerun this smoke.")
     }
     let nowText = DateCodec.iso(now)
@@ -124,7 +118,7 @@ public func buildOutboundImageSmokeRequest(
     return OutboundImageSmokeRequest(marker: marker, mediaRef: ref, request: request)
 }
 
-public func buildImageEditSmokeRequest(
+package func buildImageEditSmokeRequest(
     recipient: String,
     service: String,
     recentMediaRefs: [RecentMediaRef],
@@ -132,7 +126,7 @@ public func buildImageEditSmokeRequest(
     now: Date = Date(),
     marker: String = "CODEXMSGCTL_SMOKE_EDIT_IMAGE_\(UUID().uuidString)"
 ) throws -> ImageEditSmokeRequest {
-    guard let ref = latestUsableImageRef(for: recipient, service: service, recentMediaRefs: recentMediaRefs) else {
+    guard let ref = latestEligibleRecentImage(for: recipient, service: service, in: recentMediaRefs) else {
         throw StoreError.validation("Smoke edit-image-check failed: no usable app-server-compatible recent image for \(recipient) via \(service). Send or generate an image through the bridge first, then rerun this smoke.")
     }
     let nowText = DateCodec.iso(now)
@@ -170,7 +164,7 @@ public func buildImageEditSmokeRequest(
     return ImageEditSmokeRequest(marker: marker, mediaRef: ref, artifactPath: artifactPath, request: request)
 }
 
-public func latestTrustedInboundImageMediaRef(
+package func latestTrustedInboundImageMediaRef(
     config: BridgeConfig,
     recipient: String,
     service: String,
@@ -187,7 +181,7 @@ public func latestTrustedInboundImageMediaRef(
         }
         return "\(textExpression) = \(sqlQuotedLiteral(value.lowercased()))"
     }.joined(separator: " OR ")
-    let serviceLiteral = sqliteStringLiteral(service)
+    let serviceLiteral = sqlQuotedLiteral(service)
     let sql = """
     SELECT
       m.ROWID AS rowid,
@@ -212,7 +206,7 @@ public func latestTrustedInboundImageMediaRef(
     guard !output.isEmpty else { return nil }
     let rows = try JSONDecoder().decode([SQLiteRow].self, from: Data(output.utf8))
     for row in rows {
-        let originalPath = normalizeMessagesAttachmentPath(row.string("filename"), homeDir: homeDir)
+        let originalPath = normalizedAttachmentPath(row.string("filename"), homeDirectory: homeDir)
         let kind = classifyAttachment(mimeType: row.string("mimeType"), uti: row.string("uti"), absolutePath: originalPath)
         guard kind == "image", let originalPath, FileManager.default.fileExists(atPath: originalPath) else { continue }
         guard let path = try await appServerCompatibleImagePath(originalPath, runner: runner) else { continue }
@@ -231,11 +225,11 @@ public func latestTrustedInboundImageMediaRef(
     return nil
 }
 
-public func appServerSupportedLocalImagePath(_ path: String) -> Bool {
+internal func appServerSupportedLocalImagePath(_ path: String) -> Bool {
     ["jpg", "jpeg", "png", "gif"].contains(URL(fileURLWithPath: path).pathExtension.lowercased())
 }
 
-public func appServerCompatibleImagePath(_ path: String, runner: ProcessRunner = ProcessRunner()) async throws -> String? {
+internal func appServerCompatibleImagePath(_ path: String, runner: ProcessRunner = ProcessRunner()) async throws -> String? {
     guard FileManager.default.fileExists(atPath: path) else { return nil }
     if appServerSupportedLocalImagePath(path) { return path }
     let ext = URL(fileURLWithPath: path).pathExtension.lowercased()
@@ -246,13 +240,4 @@ public func appServerCompatibleImagePath(_ path: String, runner: ProcessRunner =
     _ = try await runner.run("/usr/bin/sips", ["-s", "format", "jpeg", "-s", "formatOptions", "90", "-Z", "2400", path, "--out", output.path], timeoutMs: 20_000)
     guard FileManager.default.fileExists(atPath: output.path) else { return nil }
     return output.path
-}
-
-private func normalizeMessagesAttachmentPath(_ filename: String?, homeDir: String) -> String? {
-    guard let filename, !filename.isEmpty else { return nil }
-    if filename == "~" { return homeDir }
-    if filename.hasPrefix("~/") {
-        return URL(fileURLWithPath: homeDir).appendingPathComponent(String(filename.dropFirst(2))).path
-    }
-    return URL(fileURLWithPath: filename).standardized.path
 }

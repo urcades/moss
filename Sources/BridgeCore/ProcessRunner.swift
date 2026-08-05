@@ -1,18 +1,18 @@
 import Foundation
 
-public struct ProcessResult: Equatable, Sendable {
-    public var stdout: String
-    public var stderr: String
-    public var exitCode: Int32
+package struct ProcessResult: Equatable, Sendable {
+    package var stdout: String
+    package var stderr: String
+    package var exitCode: Int32
 }
 
-public enum ProcessRunnerError: Error, CustomStringConvertible, Sendable {
+package enum ProcessRunnerError: Error, CustomStringConvertible, Sendable {
     case failedToStart(String)
     case timedOut(String)
     case blocked(String, ProcessResult)
     case nonZero(String, ProcessResult)
 
-    public var description: String {
+    package var description: String {
         switch self {
         case .failedToStart(let message), .timedOut(let message):
             return message
@@ -26,23 +26,23 @@ public enum ProcessRunnerError: Error, CustomStringConvertible, Sendable {
     }
 }
 
-public enum ProcessOutputStream: Sendable {
+package enum ProcessOutputStream: Sendable {
     case stdout
     case stderr
 }
 
-public typealias ProcessOutputInspector = @Sendable (_ recentOutput: String) -> String?
-public typealias ProcessOutputHandler = @Sendable (_ stream: ProcessOutputStream, _ chunk: String) -> Void
-public typealias ProcessStartHandler = @Sendable (_ processIdentifier: Int32) -> Void
+package typealias ProcessOutputInspector = @Sendable (_ recentOutput: String) -> String?
+package typealias ProcessOutputHandler = @Sendable (_ stream: ProcessOutputStream, _ chunk: String) -> Void
+package typealias ProcessStartHandler = @Sendable (_ processIdentifier: Int32) -> Void
 
-public final class ProcessRunner: @unchecked Sendable {
+package final class ProcessRunner: @unchecked Sendable {
     private let metrics: any RuntimeMetricsRecording
 
-    public init(metrics: any RuntimeMetricsRecording = RuntimeMetricsRegistry.current) {
+    package init(metrics: any RuntimeMetricsRecording = RuntimeMetricsRegistry.current) {
         self.metrics = metrics
     }
 
-    public func run(_ executable: String, _ arguments: [String], cwd: String? = nil, stdin: String? = nil, timeoutMs: Int? = nil, outputInspector: ProcessOutputInspector? = nil, outputHandler: ProcessOutputHandler? = nil, onStart: ProcessStartHandler? = nil) async throws -> ProcessResult {
+    package func run(_ executable: String, _ arguments: [String], cwd: String? = nil, stdin: String? = nil, timeoutMs: Int? = nil, outputInspector: ProcessOutputInspector? = nil, outputHandler: ProcessOutputHandler? = nil, onStart: ProcessStartHandler? = nil) async throws -> ProcessResult {
         if URL(fileURLWithPath: executable).lastPathComponent == "sqlite3" {
             metrics.recordSQLiteQuery(mode: .cli)
         }
@@ -159,7 +159,7 @@ public final class ProcessRunner: @unchecked Sendable {
     /// cleanup signalling). Captures stdout only; stderr is discarded.
     /// Unlike `run`, a non-zero exit is not an error — callers inspect the
     /// output (or use `runSyncResult` when the exit code matters).
-    public func runSync(_ executable: String, _ arguments: [String], timeoutMs: Int? = 10_000) throws -> String {
+    package func runSync(_ executable: String, _ arguments: [String], timeoutMs: Int? = 10_000) throws -> String {
         if URL(fileURLWithPath: executable).lastPathComponent == "sqlite3" {
             metrics.recordSQLiteQuery(mode: .cli)
         }

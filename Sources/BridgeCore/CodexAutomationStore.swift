@@ -1,23 +1,23 @@
 import Foundation
 
-public struct CreatedCodexAutomation: Equatable, Sendable {
-    public var id: String
-    public var name: String
-    public var rrule: String
-    public var path: String
+package struct CreatedCodexAutomation: Equatable, Sendable {
+    package var id: String
+    package var name: String
+    package var rrule: String
+    package var path: String
 }
 
-public struct CodexAutomationSpec: Equatable, Sendable {
-    public var name: String
-    public var prompt: String
-    public var rrule: String
-    public var model: String?
-    public var reasoningEffort: String?
-    public var executionEnvironment: String?
-    public var cwds: [String]?
-    public var status: String
+package struct CodexAutomationSpec: Equatable, Sendable {
+    package var name: String
+    package var prompt: String
+    package var rrule: String
+    package var model: String?
+    package var reasoningEffort: String?
+    package var executionEnvironment: String?
+    package var cwds: [String]?
+    package var status: String
 
-    public init(name: String, prompt: String, rrule: String, model: String? = nil, reasoningEffort: String? = nil, executionEnvironment: String? = nil, cwds: [String]? = nil, status: String = "ACTIVE") {
+    package init(name: String, prompt: String, rrule: String, model: String? = nil, reasoningEffort: String? = nil, executionEnvironment: String? = nil, cwds: [String]? = nil, status: String = "ACTIVE") {
         self.name = name
         self.prompt = prompt
         self.rrule = rrule
@@ -29,19 +29,19 @@ public struct CodexAutomationSpec: Equatable, Sendable {
     }
 }
 
-public struct CodexAutomationSmokeResult: Equatable, Sendable {
-    public var marker: String
-    public var automation: CreatedCodexAutomation
-    public var route: CodexAutomationRoute
+package struct CodexAutomationSmokeResult: Equatable, Sendable {
+    package var marker: String
+    package var automation: CreatedCodexAutomation
+    package var route: CodexAutomationRoute
 
-    public init(marker: String, automation: CreatedCodexAutomation, route: CodexAutomationRoute) {
+    package init(marker: String, automation: CreatedCodexAutomation, route: CodexAutomationRoute) {
         self.marker = marker
         self.automation = automation
         self.route = route
     }
 }
 
-public func createCodexAutomationSmoke(
+package func createCodexAutomationSmoke(
     recipient: String,
     service: String,
     config: BridgeConfig,
@@ -118,14 +118,14 @@ public func createCodexAutomationSmoke(
     return CodexAutomationSmokeResult(marker: marker, automation: automation, route: route)
 }
 
-public func createCodexAutomationIfRequested(batch: PendingBatch, config: BridgeConfig, paths: RuntimePaths, now: Date = Date(), spec: CodexAutomationSpec? = nil) throws -> CreatedCodexAutomation? {
+internal func createCodexAutomationIfRequested(batch: PendingBatch, config: BridgeConfig, paths: RuntimePaths, now: Date = Date(), spec: CodexAutomationSpec? = nil) throws -> CreatedCodexAutomation? {
     let messageText = batch.items.map(\.text).joined(separator: "\n\n").trimmingCharacters(in: .whitespacesAndNewlines)
     guard shouldCreateCodexAutomation(from: messageText) else { return nil }
     let draft = spec.map { codexAutomationDraft(from: $0, config: config) } ?? codexAutomationDraft(from: messageText, config: config)
     return try writeCodexAutomation(draft, paths: paths, now: now)
 }
 
-public func shouldCreateCodexAutomation(from text: String) -> Bool {
+internal func shouldCreateCodexAutomation(from text: String) -> Bool {
     guard promptLooksLikeCodexAutomationRequest(text) else { return false }
     let normalized = canonicalPromptText(text)
     let managementPhrases = [

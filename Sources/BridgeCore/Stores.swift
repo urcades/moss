@@ -1,16 +1,16 @@
 import Foundation
 
-public enum StoreError: Error, CustomStringConvertible {
+package enum StoreError: Error, CustomStringConvertible {
     case validation(String)
 
-    public var description: String {
+    package var description: String {
         switch self {
         case .validation(let message): message
         }
     }
 }
 
-public func ensureRuntimeDirectories(_ paths: RuntimePaths) throws {
+internal func ensureRuntimeDirectories(_ paths: RuntimePaths) throws {
     for url in [paths.appSupportDir, paths.stateDir, paths.tmpDir, paths.logsDir, paths.permissionBrokerDir, paths.runtimeMetricsDir] {
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
     }
@@ -18,17 +18,17 @@ public func ensureRuntimeDirectories(_ paths: RuntimePaths) throws {
 
 /// Bundled Codex CLI locations, newest app layout first. The 0.144+ desktop
 /// release ships the CLI inside ChatGPT.app and removed Codex.app entirely.
-public let bundledCodexCommandCandidates: [String] = [
+internal let bundledCodexCommandCandidates: [String] = [
     "/Applications/ChatGPT.app/Contents/Resources/codex",
     "/Applications/Codex.app/Contents/Resources/codex"
 ]
 
-public func resolvedBundledCodexCommand() -> String {
+internal func resolvedBundledCodexCommand() -> String {
     bundledCodexCommandCandidates.first { FileManager.default.isExecutableFile(atPath: $0) }
         ?? bundledCodexCommandCandidates[0]
 }
 
-public func defaultBridgeConfig(paths: RuntimePaths, codexCommand: String? = nil) -> BridgeConfig {
+package func defaultBridgeConfig(paths: RuntimePaths, codexCommand: String? = nil) -> BridgeConfig {
     BridgeConfig(
         allowedSender: BridgeConstants.defaultAllowedSender,
         trustedSenders: nil,
@@ -44,8 +44,7 @@ public func defaultBridgeConfig(paths: RuntimePaths, codexCommand: String? = nil
             command: codexCommand ?? resolvedBundledCodexCommand(),
             cwd: paths.defaultCodexCwd.path,
             model: "gpt-5.4",
-            reasoningEffort: "xhigh",
-            stylePrompt: BridgeConstants.defaultStylePrompt
+            reasoningEffort: "xhigh"
         ),
         outgoingAttachmentMode: "restricted",
         outgoingAttachmentRoots: defaultOutgoingAttachmentRoots(homeAccessRoot: paths.homeDir.path),
@@ -57,11 +56,11 @@ public func defaultBridgeConfig(paths: RuntimePaths, codexCommand: String? = nil
     )
 }
 
-public func defaultOutgoingAttachmentExtensions() -> [String] {
+internal func defaultOutgoingAttachmentExtensions() -> [String] {
     ["png", "jpg", "jpeg", "gif", "heic", "tif", "tiff", "bmp", "webp", "pdf"]
 }
 
-public func defaultOutgoingAttachmentRoots(homeAccessRoot: String) -> [String] {
+internal func defaultOutgoingAttachmentRoots(homeAccessRoot: String) -> [String] {
     [
         homeAccessRoot,
         NSTemporaryDirectory(),
@@ -70,7 +69,7 @@ public func defaultOutgoingAttachmentRoots(homeAccessRoot: String) -> [String] {
     ]
 }
 
-public func defaultPermissionBrokerConfig() -> PermissionBrokerConfig {
+internal func defaultPermissionBrokerConfig() -> PermissionBrokerConfig {
     PermissionBrokerConfig(
         enabled: false,
         mode: "broadAuto",
@@ -105,13 +104,13 @@ public func defaultPermissionBrokerConfig() -> PermissionBrokerConfig {
     )
 }
 
-public enum SafetyProfile: String, Sendable {
+package enum SafetyProfile: String, Sendable {
     case standard
     case permissive
     case preserve
 }
 
-public func applySafetyProfile(_ profile: SafetyProfile, to config: inout BridgeConfig) {
+internal func applySafetyProfile(_ profile: SafetyProfile, to config: inout BridgeConfig) {
     switch profile {
     case .standard:
         config.outgoingAttachmentMode = "restricted"
@@ -133,7 +132,7 @@ public func applySafetyProfile(_ profile: SafetyProfile, to config: inout Bridge
     }
 }
 
-public func defaultBridgeState() -> BridgeState {
+internal func defaultBridgeState() -> BridgeState {
     BridgeState(
         lastProcessedGuid: nil,
         lastProcessedRowId: 0,
@@ -143,7 +142,7 @@ public func defaultBridgeState() -> BridgeState {
     )
 }
 
-public func validateConfig(_ config: BridgeConfig) throws {
+package func validateConfig(_ config: BridgeConfig) throws {
     for (name, value) in [
         ("pollIntervalMs", config.pollIntervalMs),
         ("batchWindowMs", config.batchWindowMs),
@@ -174,7 +173,7 @@ public func validateConfig(_ config: BridgeConfig) throws {
     }
 }
 
-public extension BridgeConfig {
+package extension BridgeConfig {
     var effectiveTrustedSenders: [String] {
         let trusted = normalizedTrustedSenderList(trustedSenders ?? [])
         if !trusted.isEmpty { return trusted }
@@ -201,14 +200,14 @@ public extension BridgeConfig {
     }
 }
 
-public extension CodexConfig {
+package extension CodexConfig {
     var effectiveSandboxPolicy: String { sandboxPolicy ?? BridgeConstants.defaultCodexSandboxPolicy }
     var effectiveApprovalPolicy: String { approvalPolicy ?? BridgeConstants.defaultCodexApprovalPolicy }
     var effectiveThreadTtlMs: Int { threadTtlMs ?? BridgeConstants.defaultThreadTtlMs }
 }
 
 
-public func normalizedTrustedSenderList(_ senders: [String]) -> [String] {
+package func normalizedTrustedSenderList(_ senders: [String]) -> [String] {
     var identities = Set<String>()
     var results: [String] = []
     for sender in senders {
@@ -221,13 +220,13 @@ public func normalizedTrustedSenderList(_ senders: [String]) -> [String] {
     return results
 }
 
-public final class JSONFileStore<Value: Codable>: @unchecked Sendable {
+package final class JSONFileStore<Value: Codable>: @unchecked Sendable {
     private let url: URL
     private let defaultValue: () -> Value
     private let writeLock: NSRecursiveLock
     private let metrics: any RuntimeMetricsRecording
 
-    public init(
+    package init(
         url: URL,
         defaultValue: @escaping () -> Value,
         metrics: any RuntimeMetricsRecording = RuntimeMetricsRegistry.current
@@ -238,7 +237,7 @@ public final class JSONFileStore<Value: Codable>: @unchecked Sendable {
         self.metrics = metrics
     }
 
-    public func load() throws -> Value {
+    package func load() throws -> Value {
         guard FileManager.default.fileExists(atPath: url.path) else {
             return defaultValue()
         }
@@ -252,7 +251,7 @@ public final class JSONFileStore<Value: Codable>: @unchecked Sendable {
         }
     }
 
-    public func save(_ value: Value) throws {
+    package func save(_ value: Value) throws {
         let recordsStateSave = value is BridgeState
         if recordsStateSave { metrics.recordStateSaveAttempt() }
         writeLock.lock()
@@ -277,7 +276,7 @@ public final class JSONFileStore<Value: Codable>: @unchecked Sendable {
     }
 
     @discardableResult
-    public func update(_ transform: (inout Value) throws -> Void) throws -> Value {
+    package func update(_ transform: (inout Value) throws -> Void) throws -> Value {
         writeLock.lock()
         defer { writeLock.unlock() }
         var value = try load()
@@ -286,7 +285,7 @@ public final class JSONFileStore<Value: Codable>: @unchecked Sendable {
         return try load()
     }
 
-    public func ensureExists() throws -> Value {
+    package func ensureExists() throws -> Value {
         let value = try load()
         try save(value)
         return value
@@ -664,7 +663,7 @@ private func latestNonNilTimestamp(_ lhs: String?, _ rhs: String?) -> String? {
     }
 }
 
-public extension JSONEncoder {
+package extension JSONEncoder {
     static var pretty: JSONEncoder {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
@@ -672,12 +671,12 @@ public extension JSONEncoder {
     }
 }
 
-public final class RuntimeStores {
-    public let paths: RuntimePaths
-    public let config: JSONFileStore<BridgeConfig>
-    public let state: JSONFileStore<BridgeState>
+package final class RuntimeStores {
+    package let paths: RuntimePaths
+    package let config: JSONFileStore<BridgeConfig>
+    package let state: JSONFileStore<BridgeState>
 
-    public init(
+    package init(
         paths: RuntimePaths,
         metrics: any RuntimeMetricsRecording = RuntimeMetricsRegistry.current
     ) {
@@ -687,9 +686,9 @@ public final class RuntimeStores {
     }
 }
 
-public func mergeThreadsForTesting(incoming: [BridgeThread], existing: [BridgeThread]) -> [BridgeThread] {
+internal func mergeThreadsForTesting(incoming: [BridgeThread], existing: [BridgeThread]) -> [BridgeThread] {
     mergeThreads(incoming: incoming, existing: existing)
 }
-public func mergeSentMessageIndexForTesting(incoming: [SentMessageRef], existing: [SentMessageRef]) -> [SentMessageRef] {
+internal func mergeSentMessageIndexForTesting(incoming: [SentMessageRef], existing: [SentMessageRef]) -> [SentMessageRef] {
     mergeSentMessageIndex(incoming: incoming, existing: existing)
 }

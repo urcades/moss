@@ -1,16 +1,16 @@
 import Foundation
 
-public func cleanIncomingText(_ text: String?) -> String {
+internal func cleanIncomingText(_ text: String?) -> String {
     (text ?? "").replacingOccurrences(of: "\u{fffc}", with: "").trimmingCharacters(in: .whitespacesAndNewlines)
 }
 
-public func cleanIncomingText(_ text: String?, attributedBodyHex: String?) -> String {
+internal func cleanIncomingText(_ text: String?, attributedBodyHex: String?) -> String {
     let plain = cleanIncomingText(text)
     guard plain.isEmpty else { return plain }
     return cleanIncomingAttributedBodyText(hex: attributedBodyHex)
 }
 
-public func cleanIncomingAttributedBodyText(hex: String?) -> String {
+internal func cleanIncomingAttributedBodyText(hex: String?) -> String {
     guard let data = dataFromHexString(hex), !data.isEmpty else { return "" }
     let decoded = String(decoding: data, as: UTF8.self)
     let parts = decoded
@@ -66,15 +66,15 @@ private func isAttributedBodyMetadata(_ value: String) -> Bool {
     return prefixes.contains { lower.hasPrefix($0) }
 }
 
-public func stripANSI(_ text: String) -> String {
+internal func stripANSI(_ text: String) -> String {
     text.replacingOccurrences(of: #"\u001B\[[0-9;]*[A-Za-z]"#, with: "", options: .regularExpression)
 }
 
-public func cleanPlainText(_ text: String) -> String {
+package func cleanPlainText(_ text: String) -> String {
     stripANSI(text).trimmingCharacters(in: .whitespacesAndNewlines)
 }
 
-public func stripBridgeOnlyBlocks(_ text: String) -> String {
+internal func stripBridgeOnlyBlocks(_ text: String) -> String {
     text.replacingOccurrences(
         of: #"<oai-mem-citation>[\s\S]*?</oai-mem-citation>"#,
         with: "",
@@ -82,9 +82,9 @@ public func stripBridgeOnlyBlocks(_ text: String) -> String {
     )
 }
 
-public let internalBridgeLeakReplacement = "I hit an internal bridge parsing error and stopped that reply before sending more details. Please try again."
+internal let internalBridgeLeakReplacement = "I hit an internal bridge parsing error and stopped that reply before sending more details. Please try again."
 
-public func containsInternalBridgeLeak(_ text: String) -> Bool {
+internal func containsInternalBridgeLeak(_ text: String) -> Bool {
     let lower = stripANSI(text).lowercased()
     let markers = [
         "\"base_instructions\"",
@@ -105,12 +105,12 @@ public func containsInternalBridgeLeak(_ text: String) -> Bool {
     return markers.contains { lower.contains($0) }
 }
 
-public func safeUserVisibleText(_ text: String) -> String {
+internal func safeUserVisibleText(_ text: String) -> String {
     let stripped = stripBridgeOnlyBlocks(text).trimmingCharacters(in: .whitespacesAndNewlines)
     return containsInternalBridgeLeak(stripped) ? internalBridgeLeakReplacement : stripped
 }
 
-public func safeUserVisibleBlockerText(_ text: String) -> String? {
+internal func safeUserVisibleBlockerText(_ text: String) -> String? {
     let clean = cleanPlainText(stripBridgeOnlyBlocks(text))
     guard !clean.isEmpty, !containsInternalBridgeLeak(clean) else { return nil }
     if clean.count > 600 {
@@ -119,7 +119,7 @@ public func safeUserVisibleBlockerText(_ text: String) -> String? {
     return clean
 }
 
-public func chunkMessageText(_ text: String, chunkSize: Int) -> [String] {
+internal func chunkMessageText(_ text: String, chunkSize: Int) -> [String] {
     let clean = cleanPlainText(safeUserVisibleText(text))
     guard clean.count > chunkSize, chunkSize > 0 else { return clean.isEmpty ? [] : [clean] }
     var chunks: [String] = []
@@ -139,7 +139,7 @@ public func chunkMessageText(_ text: String, chunkSize: Int) -> [String] {
     return chunks
 }
 
-public func outboundSendStatusText(_ send: OutboundSendRecord?) -> String {
+package func outboundSendStatusText(_ send: OutboundSendRecord?) -> String {
     guard let send else { return "none" }
     var parts = [
         "\(send.kind) \(send.status)",
@@ -173,7 +173,7 @@ public func outboundSendStatusText(_ send: OutboundSendRecord?) -> String {
     return parts.joined(separator: "; ")
 }
 
-public func recentMediaRefsStatusText(_ refs: [RecentMediaRef]) -> String {
+package func recentMediaRefsStatusText(_ refs: [RecentMediaRef]) -> String {
     guard !refs.isEmpty else { return "none" }
     let latest = refs.sorted { lhs, rhs in
         if lhs.createdAt == rhs.createdAt { return lhs.path < rhs.path }
@@ -186,7 +186,7 @@ public func recentMediaRefsStatusText(_ refs: [RecentMediaRef]) -> String {
             ref.transferName ?? URL(fileURLWithPath: ref.path).lastPathComponent,
             ref.exists && FileManager.default.fileExists(atPath: ref.path) ? "exists" : "missing"
         ]
-        if ref.kind == "image", !appServerSupportedLocalImagePath(ref.path) {
+        if ref.kind == "image", !recentImageIsAppServerCandidate(ref) {
             parts.append("app-server-unsupported")
         }
         parts.append(ref.path)
@@ -195,7 +195,7 @@ public func recentMediaRefsStatusText(_ refs: [RecentMediaRef]) -> String {
     return "\(refs.count) ref(s); latest: \(details)"
 }
 
-public func liveSmokeResultsStatusText(_ results: [LiveSmokeResult]) -> String {
+package func liveSmokeResultsStatusText(_ results: [LiveSmokeResult]) -> String {
     guard !results.isEmpty else { return "none" }
     let latest = results.sorted { lhs, rhs in
         if lhs.updatedAt == rhs.updatedAt { return lhs.name < rhs.name }
@@ -221,7 +221,7 @@ public func liveSmokeResultsStatusText(_ results: [LiveSmokeResult]) -> String {
     return "\(results.count) result(s); latest: \(details)"
 }
 
-public func updatedLiveSmokeResults(_ existing: [LiveSmokeResult], with result: LiveSmokeResult, limit: Int = 30) -> [LiveSmokeResult] {
+internal func updatedLiveSmokeResults(_ existing: [LiveSmokeResult], with result: LiveSmokeResult, limit: Int = 30) -> [LiveSmokeResult] {
     var byName = Dictionary(uniqueKeysWithValues: existing.map { ($0.name, $0) })
     if let current = byName[result.name], current.updatedAt > result.updatedAt {
         return existing
@@ -234,7 +234,7 @@ public func updatedLiveSmokeResults(_ existing: [LiveSmokeResult], with result: 
     return Array(sorted.suffix(limit))
 }
 
-public func liveSmokeStatus(from responseText: String) -> String {
+package func liveSmokeStatus(from responseText: String) -> String {
     if responseText.localizedCaseInsensitiveContains("BLOCKED") {
         return "blocked"
     }
@@ -244,7 +244,7 @@ public func liveSmokeStatus(from responseText: String) -> String {
     return "unknown"
 }
 
-public func recordLiveSmokeResult(stores: RuntimeStores, name: String, marker: String, status: String, detail: String, threadId: String?, turnId: String?, updatedAt: Date = Date()) throws {
+package func recordLiveSmokeResult(stores: RuntimeStores, name: String, marker: String, status: String, detail: String, threadId: String?, turnId: String?, updatedAt: Date = Date()) throws {
     var state = try stores.state.load()
     let result = LiveSmokeResult(
         name: name,
@@ -262,7 +262,7 @@ public func recordLiveSmokeResult(stores: RuntimeStores, name: String, marker: S
 /// Plain-words age of an ISO stamp against an injected clock ("just now",
 /// "3m ago", "2h ago", "5d ago") — deterministic in tests because the
 /// caller supplies now. An unparseable stamp falls back to the raw string.
-public func plainWordsRelativeAge(of stamp: String, now: Date) -> String {
+internal func plainWordsRelativeAge(of stamp: String, now: Date) -> String {
     guard let date = DateCodec.parse(stamp) else { return stamp }
     let seconds = max(0, now.timeIntervalSince(date))
     if seconds < 60 { return "just now" }

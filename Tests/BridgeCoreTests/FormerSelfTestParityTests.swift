@@ -1,18 +1,8 @@
-import BridgeCore
+@testable import BridgeCore
 import Foundation
+import Testing
 
-func expect(_ condition: @autoclosure () -> Bool, _ message: String) throws {
-    if !condition() {
-        throw SelfTestError(message)
-    }
-}
-
-struct SelfTestError: Error, CustomStringConvertible {
-    var description: String
-    init(_ description: String) { self.description = description }
-}
-
-func testSQLiteMessageSourceTrustedSenders() async throws {
+func formerSelfTestSQLiteMessageSourceTrustedSenders() async throws {
     let dbURL = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("messages-bridge-trusted-senders-\(UUID().uuidString).sqlite")
     defer { try? FileManager.default.removeItem(at: dbURL) }
     let sql = """
@@ -36,9 +26,10 @@ func testSQLiteMessageSourceTrustedSenders() async throws {
     try expect(emptyMessages == [], "SQLite source ignores all messages with no trusted senders")
 }
 
-@main
-struct BridgeCoreSelfTest {
-    static func main() async throws {
+@Suite("Former BridgeCoreSelfTest parity", .serialized)
+struct FormerSelfTestParityTests {
+    @Test
+    func allFormerSelfTestBehaviorsRemainCovered() async throws {
         try expect(senderAliases("+1 (520) 609-9095") == ["15206099095", "5206099095"], "sender aliases for +1 format")
         try expect(senderAliases("5206099095") == ["5206099095", "15206099095"], "sender aliases for ten digits")
         try expect(normalizedTrustedSenderIdentity("+1 (520) 609-9095") == "15206099095", "trusted sender phone identity")
@@ -135,23 +126,16 @@ struct BridgeCoreSelfTest {
             warnings: []
         ))
         try expect(capabilityLines.contains("Enhanced bridge UX: yes"), "codex capability formatter")
-        let parser = CodexStreamParser()
         let echoedPrompt = #"{"type":"event_msg","payload":{"type":"user_message","message":"What does Apple event error -10005: cgWindowNotFound mean?"}}"#
         try expect(codexAutomationBlock(in: echoedPrompt) == nil, "streaming blocker ignores echoed user prompts")
-        try expect(parser.consume(echoedPrompt + "\n", stream: .stdout).isEmpty, "stream parser ignores echoed user prompts")
         let toolBlock = #"{"type":"response_item","payload":{"type":"function_call_output","output":"Wall time: 0.0453 seconds\nOutput:\n[{\"type\":\"text\",\"text\":\"Apple event error -10005: cgWindowNotFound\"}]"}}"#
         try expect(codexAutomationBlock(in: toolBlock)?.contains("cgWindowNotFound") == true, "streaming blocker detects tool output")
         let transientClickFailure = #"{"type":"item.completed","item":{"id":"item_25","type":"mcp_tool_call","server":"computer-use","tool":"click","arguments":{"app":"Messages","element_index":"11"},"result":{"content":[{"type":"text","text":"Apple event error -10005: 11 is an invalid element ID"}],"structured_content":null},"error":null,"status":"failed"}}"# + "\n"
         try expect(codexAutomationBlock(in: transientClickFailure) == nil, "transient Computer Use click failure is not a blocker")
-        try expect(parser.consume(transientClickFailure, stream: .stdout).isEmpty, "transient Computer Use click failure is not sent to Messages")
-        let itemCompletedBlock = #"{"type":"item.completed","item":{"id":"item_26","type":"mcp_tool_call","server":"computer-use","tool":"get_app_state","result":{"content":[{"type":"text","text":"Apple event error -1743: Unknown error"}]},"status":"failed"}}"# + "\n"
-        try expect(parser.consume(itemCompletedBlock, stream: .stdout).contains(.blocker("Apple event error -1743: Unknown error")), "structured Computer Use blocker extracts only blocker text")
         let sessionDumpCommand = #"{"type":"item.completed","item":{"id":"item_18","type":"command_execution","command":"/bin/zsh -lc \"grep -n base_instructions rollout.jsonl\"","aggregated_output":"1:{\"type\":\"session_meta\",\"payload\":{\"base_instructions\":{\"text\":\"You are Codex, a coding agent. Grant Accessibility to Codex.\"}}}\nMEMORY_SUMMARY BEGINS\n<permissions instructions>","status":"completed"}}"# + "\n"
         try expect(codexAutomationBlock(in: sessionDumpCommand) == nil, "command transcript dump is not treated as a blocker")
-        try expect(parser.consume(sessionDumpCommand, stream: .stdout).isEmpty, "command transcript dump is not streamed to Messages")
         let malformedSessionDump = #"{"type":"item.completed","item":{"aggregated_output":"You are Codex, a coding agent. Grant Accessibility to Codex.""# + "\n"
         try expect(codexAutomationBlock(in: malformedSessionDump) == nil, "malformed internal JSON dump is ignored")
-        try expect(parser.consume(malformedSessionDump, stream: .stdout).isEmpty, "malformed internal JSON dump is not streamed to Messages")
         try expect(safeUserVisibleText("hello\n\"base_instructions\": \"You are Codex, a coding agent\"") == internalBridgeLeakReplacement, "outbound guard suppresses internal transcript text")
         let memCitationReply = """
         Done with the thing.
@@ -169,12 +153,6 @@ struct BridgeCoreSelfTest {
         try expect(permissionBlock(in: "Please grant Accessibility to Codex so it can continue.") == nil, "generic grant wording is not a streaming blocker")
         try expect(markerEvents(in: "BRIDGE_PROGRESS: Still working.").contains(.progress("Still working.")), "bridge progress marker")
         try expect(markerEvents(in: "prefix BRIDGE_PROGRESS: ignored").isEmpty, "bridge marker must be line anchored")
-        let sessionLine = #"{"type":"session_meta","payload":{"id":"session-1"}}"# + "\n"
-        try expect(parser.consume(sessionLine, stream: .stdout).contains(.sessionStarted("session-1")), "codex stream session event")
-        let threadLine = #"{"type":"thread.started","thread_id":"thread-1"}"# + "\n"
-        try expect(parser.consume(threadLine, stream: .stdout).contains(.sessionStarted("thread-1")), "codex stream thread event")
-        let progressLine = #"{"type":"event_msg","payload":{"type":"agent_message","message":"BRIDGE_PROGRESS: Still working in Safari."}}"# + "\n"
-        try expect(parser.consume(progressLine, stream: .stdout).contains(.progress("Still working in Safari.")), "codex stream progress marker event")
         do {
             _ = try await ProcessRunner().run(
                 "/bin/sh",
@@ -182,13 +160,13 @@ struct BridgeCoreSelfTest {
                 timeoutMs: 5000,
                 outputInspector: permissionBlock(in:)
             )
-            throw SelfTestError("streaming blocker did not stop the process")
+            throw TestFailure(description: "streaming blocker did not stop the process")
         } catch let error as ProcessRunnerError {
             switch error {
             case .blocked(let message, _):
                 try expect(message.contains("cgWindowNotFound"), "streaming blocker preserves blocker text")
             default:
-                throw SelfTestError("streaming blocker raised wrong error: \(error)")
+                throw TestFailure(description: "streaming blocker raised wrong error: \(error)")
             }
         }
 
@@ -254,7 +232,7 @@ struct BridgeCoreSelfTest {
         shortTimeoutConfig.sessionTtlMs = 7_200_000
         try expect(configForPrompt(shortTimeoutConfig, request: PromptRequest(promptText: "Can you check Safari?", attachments: [])).timeoutMs == 900_000, "ordinary prompt keeps short timeout")
         try expect(configForPrompt(shortTimeoutConfig, request: PromptRequest(promptText: "Use Computer Use to monitor this dashboard until the export is complete.", attachments: [])).timeoutMs == 7_200_000, "long task prompt uses session timeout")
-        try await testSQLiteMessageSourceTrustedSenders()
+        try await formerSelfTestSQLiteMessageSourceTrustedSenders()
         let statusHelpService = BridgeService(
             paths: paths,
             makeSource: { _ in SQLiteMessageSource(dbPath: "/tmp/fake.db", allowedSender: "+1") },
@@ -264,6 +242,5 @@ struct BridgeCoreSelfTest {
         try expect(statusHelpService.runLocalCommand("/help").contains("/codex history"), "help lists codex control commands")
         try expect(chunkMessageText("hello world", chunkSize: 20) == ["hello world"], "short chunking")
         try expect(chunkMessageText("hello world again", chunkSize: 8) == ["hello", "world", "again"], "word chunking")
-        print("BridgeCoreSelfTest passed.")
     }
 }

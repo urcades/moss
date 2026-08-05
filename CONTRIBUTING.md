@@ -19,14 +19,14 @@ zsh -n BuildSupport/*.zsh
 ./BuildSupport/check-toolchain.zsh
 swift test list
 swift test
-swift run BridgeCoreSelfTest
+./BuildSupport/check-package-surface.zsh
 ./BuildSupport/build-app.zsh
 swift run codexmsgctl-swift doctor
 ```
 
 `./BuildSupport/release-checks.zsh` runs the automated portion of the release
-checklist (toolchain and script preflight, version consistency, discovered
-tests, the self-test smoke, app build, and bundle identity read-back) with a
+checklist (toolchain and script preflight, version and package-surface checks,
+discovered tests, app build, and bundle identity read-back) with a
 PASS/FAIL line per step.
 
 Doctor can report missing macOS permissions on a fresh machine. Include that

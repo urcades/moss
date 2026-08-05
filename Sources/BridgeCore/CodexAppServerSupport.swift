@@ -1,14 +1,14 @@
 import Foundation
 
-public struct CodexCapabilities: Codable, Equatable, Sendable {
-    public var version: String?
-    public var appServerAvailable: Bool
-    public var remoteControlAvailable: Bool
-    public var threadReadAvailable: Bool
-    public var inventory: CodexToolInventory?
-    public var warnings: [String]
+package struct CodexCapabilities: Codable, Equatable, Sendable {
+    package var version: String?
+    package var appServerAvailable: Bool
+    package var remoteControlAvailable: Bool
+    package var threadReadAvailable: Bool
+    package var inventory: CodexToolInventory?
+    package var warnings: [String]
 
-    public init(version: String?, appServerAvailable: Bool, remoteControlAvailable: Bool, threadReadAvailable: Bool, inventory: CodexToolInventory? = nil, warnings: [String]) {
+    package init(version: String?, appServerAvailable: Bool, remoteControlAvailable: Bool, threadReadAvailable: Bool, inventory: CodexToolInventory? = nil, warnings: [String]) {
         self.version = version
         self.appServerAvailable = appServerAvailable
         self.remoteControlAvailable = remoteControlAvailable
@@ -17,7 +17,7 @@ public struct CodexCapabilities: Codable, Equatable, Sendable {
         self.warnings = warnings
     }
 
-    public var enhancedBridgeUXAvailable: Bool {
+    package var enhancedBridgeUXAvailable: Bool {
         version != nil &&
         appServerAvailable &&
         remoteControlAvailable &&
@@ -26,14 +26,14 @@ public struct CodexCapabilities: Codable, Equatable, Sendable {
     }
 }
 
-public struct CodexToolInventory: Codable, Equatable, Sendable {
-    public var skills: [CodexSkillInventoryItem]
-    public var plugins: [CodexPluginInventoryItem]
-    public var apps: [CodexAppInventoryItem]
-    public var mcpServers: [CodexMcpServerInventoryItem]
-    public var warnings: [String]
+package struct CodexToolInventory: Codable, Equatable, Sendable {
+    package var skills: [CodexSkillInventoryItem]
+    package var plugins: [CodexPluginInventoryItem]
+    package var apps: [CodexAppInventoryItem]
+    package var mcpServers: [CodexMcpServerInventoryItem]
+    package var warnings: [String]
 
-    public init(
+    package init(
         skills: [CodexSkillInventoryItem] = [],
         plugins: [CodexPluginInventoryItem] = [],
         apps: [CodexAppInventoryItem] = [],
@@ -47,26 +47,26 @@ public struct CodexToolInventory: Codable, Equatable, Sendable {
         self.warnings = warnings
     }
 
-    public var enabledSkillCount: Int {
+    package var enabledSkillCount: Int {
         skills.filter(\.enabled).count
     }
 
-    public var accessibleAppCount: Int {
+    package var accessibleAppCount: Int {
         apps.filter(\.isAccessible).count
     }
 
-    public var mcpToolCount: Int {
+    package var mcpToolCount: Int {
         mcpServers.reduce(0) { $0 + $1.toolCount }
     }
 }
 
-public struct CodexSkillInventoryItem: Codable, Equatable, Sendable {
-    public var name: String
-    public var description: String?
-    public var path: String?
-    public var enabled: Bool
+package struct CodexSkillInventoryItem: Codable, Equatable, Sendable {
+    package var name: String
+    package var description: String?
+    package var path: String?
+    package var enabled: Bool
 
-    public init(name: String, description: String? = nil, path: String? = nil, enabled: Bool = true) {
+    package init(name: String, description: String? = nil, path: String? = nil, enabled: Bool = true) {
         self.name = name
         self.description = description
         self.path = path
@@ -74,14 +74,14 @@ public struct CodexSkillInventoryItem: Codable, Equatable, Sendable {
     }
 }
 
-public struct CodexPluginInventoryItem: Codable, Equatable, Sendable {
-    public var name: String
-    public var displayName: String?
-    public var skillCount: Int
-    public var appCount: Int
-    public var mcpServerCount: Int
+package struct CodexPluginInventoryItem: Codable, Equatable, Sendable {
+    package var name: String
+    package var displayName: String?
+    package var skillCount: Int
+    package var appCount: Int
+    package var mcpServerCount: Int
 
-    public init(name: String, displayName: String? = nil, skillCount: Int = 0, appCount: Int = 0, mcpServerCount: Int = 0) {
+    package init(name: String, displayName: String? = nil, skillCount: Int = 0, appCount: Int = 0, mcpServerCount: Int = 0) {
         self.name = name
         self.displayName = displayName
         self.skillCount = skillCount
@@ -90,16 +90,16 @@ public struct CodexPluginInventoryItem: Codable, Equatable, Sendable {
     }
 }
 
-public struct CodexAppInventoryItem: Codable, Equatable, Sendable {
-    public var id: String
-    public var name: String
-    public var description: String?
-    public var isAccessible: Bool
-    public var isEnabled: Bool
-    public var pluginDisplayNames: [String]
-    public var labels: [String: String]
+package struct CodexAppInventoryItem: Codable, Equatable, Sendable {
+    package var id: String
+    package var name: String
+    package var description: String?
+    package var isAccessible: Bool
+    package var isEnabled: Bool
+    package var pluginDisplayNames: [String]
+    package var labels: [String: String]
 
-    public init(id: String, name: String, description: String? = nil, isAccessible: Bool = false, isEnabled: Bool = false, pluginDisplayNames: [String] = [], labels: [String: String] = [:]) {
+    package init(id: String, name: String, description: String? = nil, isAccessible: Bool = false, isEnabled: Bool = false, pluginDisplayNames: [String] = [], labels: [String: String] = [:]) {
         self.id = id
         self.name = name
         self.description = description
@@ -110,14 +110,14 @@ public struct CodexAppInventoryItem: Codable, Equatable, Sendable {
     }
 }
 
-public struct CodexMcpServerInventoryItem: Codable, Equatable, Sendable {
-    public var name: String
-    public var toolCount: Int
-    public var resourceCount: Int
-    public var resourceTemplateCount: Int
-    public var authStatus: String?
+package struct CodexMcpServerInventoryItem: Codable, Equatable, Sendable {
+    package var name: String
+    package var toolCount: Int
+    package var resourceCount: Int
+    package var resourceTemplateCount: Int
+    package var authStatus: String?
 
-    public init(name: String, toolCount: Int = 0, resourceCount: Int = 0, resourceTemplateCount: Int = 0, authStatus: String? = nil) {
+    package init(name: String, toolCount: Int = 0, resourceCount: Int = 0, resourceTemplateCount: Int = 0, authStatus: String? = nil) {
         self.name = name
         self.toolCount = toolCount
         self.resourceCount = resourceCount
@@ -126,32 +126,32 @@ public struct CodexMcpServerInventoryItem: Codable, Equatable, Sendable {
     }
 }
 
-public enum CapabilityInvocationStatus: String, Codable, Equatable, Sendable {
+package enum CapabilityInvocationStatus: String, Codable, Equatable, Sendable {
     case discovered
     case callable
     case blocked
     case unsupported
 }
 
-public struct CodexCapabilityInvocation: Codable, Equatable, Sendable {
-    public var name: String
-    public var status: CapabilityInvocationStatus
-    public var detail: String
+package struct CodexCapabilityInvocation: Codable, Equatable, Sendable {
+    package var name: String
+    package var status: CapabilityInvocationStatus
+    package var detail: String
 
-    public init(name: String, status: CapabilityInvocationStatus, detail: String) {
+    package init(name: String, status: CapabilityInvocationStatus, detail: String) {
         self.name = name
         self.status = status
         self.detail = detail
     }
 }
 
-public struct CodexCapabilitySnapshot: Equatable, Sendable {
-    public var capabilities: CodexCapabilities
-    public var cachedAt: String
-    public var refreshed: Bool
-    public var cacheAgeSeconds: Int?
+package struct CodexCapabilitySnapshot: Equatable, Sendable {
+    package var capabilities: CodexCapabilities
+    package var cachedAt: String
+    package var refreshed: Bool
+    package var cacheAgeSeconds: Int?
 
-    public init(capabilities: CodexCapabilities, cachedAt: String, refreshed: Bool, cacheAgeSeconds: Int?) {
+    package init(capabilities: CodexCapabilities, cachedAt: String, refreshed: Bool, cacheAgeSeconds: Int?) {
         self.capabilities = capabilities
         self.cachedAt = cachedAt
         self.refreshed = refreshed
@@ -159,20 +159,20 @@ public struct CodexCapabilitySnapshot: Equatable, Sendable {
     }
 }
 
-public let staleCodexCapabilityCacheAgeSeconds = 86_400
+internal let staleCodexCapabilityCacheAgeSeconds = 86_400
 
 private struct CodexCapabilityCacheEntry: Codable {
     var cachedAt: String
     var capabilities: CodexCapabilities
 }
 
-public struct CodexThreadTurnSummary: Equatable, Sendable {
-    public var status: String
-    public var updatedAt: String
-    public var userPreview: String
-    public var answerPreview: String
+package struct CodexThreadTurnSummary: Equatable, Sendable {
+    package var status: String
+    package var updatedAt: String
+    package var userPreview: String
+    package var answerPreview: String
 
-    public init(status: String, updatedAt: String, userPreview: String, answerPreview: String) {
+    package init(status: String, updatedAt: String, userPreview: String, answerPreview: String) {
         self.status = status
         self.updatedAt = updatedAt
         self.userPreview = userPreview
@@ -180,23 +180,23 @@ public struct CodexThreadTurnSummary: Equatable, Sendable {
     }
 }
 
-public struct CodexThreadHistory: Equatable, Sendable {
-    public var threadId: String
-    public var turns: [CodexThreadTurnSummary]
+package struct CodexThreadHistory: Equatable, Sendable {
+    package var threadId: String
+    package var turns: [CodexThreadTurnSummary]
 
-    public init(threadId: String, turns: [CodexThreadTurnSummary]) {
+    package init(threadId: String, turns: [CodexThreadTurnSummary]) {
         self.threadId = threadId
         self.turns = turns
     }
 }
 
-public enum CodexAppServerError: Error, CustomStringConvertible, Equatable, Sendable {
+package enum CodexAppServerError: Error, CustomStringConvertible, Equatable, Sendable {
     case invalidResponse(String)
     case processError(String)
     case rpcError(String)
     case timedOut(String)
 
-    public var description: String {
+    package var description: String {
         switch self {
         case .invalidResponse(let message), .processError(let message), .rpcError(let message), .timedOut(let message):
             return message
@@ -204,9 +204,9 @@ public enum CodexAppServerError: Error, CustomStringConvertible, Equatable, Send
     }
 }
 
-public typealias CodexInteractiveCallbackResponder = @Sendable (_ method: String, _ requestId: Any, _ params: [String: Any]?) throws -> [String: Any]
+package typealias CodexInteractiveCallbackResponder = @Sendable (_ method: String, _ requestId: Any, _ params: [String: Any]?) throws -> [String: Any]
 
-public protocol CodexAppServerConnection: AnyObject, Sendable {
+package protocol CodexAppServerConnection: AnyObject, Sendable {
     func start() throws
     func send(_ message: [String: Any]) throws
     func readLine(deadline: Date) throws -> String?
@@ -215,22 +215,22 @@ public protocol CodexAppServerConnection: AnyObject, Sendable {
     var diagnostics: String { get }
 }
 
-public final class CodexAppServerClient: @unchecked Sendable {
+package final class CodexAppServerClient: @unchecked Sendable {
     private let makeConnection: @Sendable () throws -> CodexAppServerConnection
     private let timeoutMs: Int
 
-    public convenience init(command: String, timeoutMs: Int = 15_000) {
+    package convenience init(command: String, timeoutMs: Int = 15_000) {
         self.init(timeoutMs: timeoutMs) {
             ProcessCodexAppServerConnection(command: command)
         }
     }
 
-    public init(timeoutMs: Int = 15_000, makeConnection: @escaping @Sendable () throws -> CodexAppServerConnection) {
+    package init(timeoutMs: Int = 15_000, makeConnection: @escaping @Sendable () throws -> CodexAppServerConnection) {
         self.timeoutMs = timeoutMs
         self.makeConnection = makeConnection
     }
 
-    public func threadRead(threadId: String, includeTurns: Bool = true) async throws -> CodexThreadHistory {
+    package func threadRead(threadId: String, includeTurns: Bool = true) async throws -> CodexThreadHistory {
         let timeoutMs = timeoutMs
         let makeConnection = makeConnection
         return try await Task.detached {
@@ -246,7 +246,7 @@ public final class CodexAppServerClient: @unchecked Sendable {
         }.value
     }
 
-    public func capabilityInventory(cwd: String, forceReload: Bool = false) async throws -> CodexToolInventory {
+    package func capabilityInventory(cwd: String, forceReload: Bool = false) async throws -> CodexToolInventory {
         let timeoutMs = timeoutMs
         let makeConnection = makeConnection
         return try await Task.detached {
@@ -281,32 +281,32 @@ public final class CodexAppServerClient: @unchecked Sendable {
     }
 }
 
-public final class CodexAppServerBackend: CodexBackend, @unchecked Sendable {
+package final class CodexAppServerBackend: CodexBackend, @unchecked Sendable {
     private let config: BridgeConfig
     private let paths: RuntimePaths
     private let makeConnection: @Sendable () throws -> CodexAppServerConnection
     private let interactiveCallbackResponder: CodexInteractiveCallbackResponder?
 
-    public convenience init(config: BridgeConfig, paths: RuntimePaths) {
+    package convenience init(config: BridgeConfig, paths: RuntimePaths) {
         self.init(config: config, paths: paths, interactiveCallbackResponder: nil) {
             ProcessCodexAppServerConnection(command: config.codex.command)
         }
     }
 
-    public convenience init(config: BridgeConfig, paths: RuntimePaths, interactiveCallbackResponder: CodexInteractiveCallbackResponder?) {
+    package convenience init(config: BridgeConfig, paths: RuntimePaths, interactiveCallbackResponder: CodexInteractiveCallbackResponder?) {
         self.init(config: config, paths: paths, interactiveCallbackResponder: interactiveCallbackResponder) {
             ProcessCodexAppServerConnection(command: config.codex.command)
         }
     }
 
-    public init(config: BridgeConfig, paths: RuntimePaths, interactiveCallbackResponder: CodexInteractiveCallbackResponder? = nil, makeConnection: @escaping @Sendable () throws -> CodexAppServerConnection) {
+    package init(config: BridgeConfig, paths: RuntimePaths, interactiveCallbackResponder: CodexInteractiveCallbackResponder? = nil, makeConnection: @escaping @Sendable () throws -> CodexAppServerConnection) {
         self.config = config
         self.paths = paths
         self.makeConnection = makeConnection
         self.interactiveCallbackResponder = interactiveCallbackResponder
     }
 
-    public func invoke(_ request: PromptRequest, sessionId: String?, onEvent: (@Sendable (CodexStreamEvent) -> Void)?) async throws -> CodexResponse {
+    package func invoke(_ request: PromptRequest, sessionId: String?, onEvent: (@Sendable (CodexStreamEvent) -> Void)?) async throws -> CodexResponse {
         let config = config
         let paths = paths
         let makeConnection = makeConnection
@@ -495,7 +495,7 @@ private func appendAppServerWarning(_ message: String, paths: RuntimePaths) {
 /// Every JSON-RPC method name the bridge matches on when talking to `codex app-server`.
 /// Server requests and notifications arrive as strings; parse them with
 /// `AppServerMethod(rawValue:)` and treat `nil` as an unknown method.
-public enum AppServerMethod: String, CaseIterable, Sendable {
+package enum AppServerMethod: String, CaseIterable, Sendable {
     case commandExecutionRequestApproval = "item/commandExecution/requestApproval"
     case fileChangeRequestApproval = "item/fileChange/requestApproval"
     case execCommandApproval
@@ -517,7 +517,7 @@ public enum AppServerMethod: String, CaseIterable, Sendable {
     case bridgeServerRequestUnsupported = "bridge/serverRequest/unsupported"
 }
 
-public func appServerInitializeParams() -> [String: Any] {
+internal func appServerInitializeParams() -> [String: Any] {
     [
         "clientInfo": [
             "name": "messages_codex_bridge_swift",
@@ -534,25 +534,25 @@ public func appServerInitializeParams() -> [String: Any] {
 /// long-running mid-turn server requests (for example forwarded `mcpServer/tool/call`
 /// work) keep the same deadline they had historically; an explicit
 /// `codex.rpcTimeoutMs` opts into a shorter per-request deadline.
-public func appServerRequestTimeoutMs(config: BridgeConfig) -> Int {
+internal func appServerRequestTimeoutMs(config: BridgeConfig) -> Int {
     config.codex.rpcTimeoutMs ?? config.timeoutMs
 }
 
 /// One-shot timeout guard for a blocking RPC read. `markCompleted()` (called when the read
 /// finishes) cancels the pending timer; a timer that still fires after completion becomes a
 /// no-op, so a finished request can never close the connection a second time.
-public final class AppServerRequestTimeout: @unchecked Sendable {
+package final class AppServerRequestTimeout: @unchecked Sendable {
     private let lock = NSLock()
     private var completed = false
     private var fired = false
     private var workItem: DispatchWorkItem?
     private let onTimeout: @Sendable () -> Void
 
-    public init(onTimeout: @escaping @Sendable () -> Void) {
+    package init(onTimeout: @escaping @Sendable () -> Void) {
         self.onTimeout = onTimeout
     }
 
-    public func schedule(afterMs: Int, on queue: DispatchQueue = .global()) {
+    package func schedule(afterMs: Int, on queue: DispatchQueue = .global()) {
         let item = DispatchWorkItem { [weak self] in self?.fire() }
         lock.lock()
         workItem = item
@@ -561,7 +561,7 @@ public final class AppServerRequestTimeout: @unchecked Sendable {
     }
 
     /// Runs `onTimeout` unless the request already completed or the timeout already fired.
-    public func fire() {
+    package func fire() {
         lock.lock()
         let shouldFire = !completed && !fired
         fired = true
@@ -572,7 +572,7 @@ public final class AppServerRequestTimeout: @unchecked Sendable {
     }
 
     /// Marks the request as completed and cancels the pending timer. Safe to call repeatedly.
-    public func markCompleted() {
+    package func markCompleted() {
         lock.lock()
         completed = true
         let item = workItem
@@ -749,25 +749,25 @@ private final class CodexAppServerRPC {
 
 /// Human-readable reason attached to automatic approval declines so the Codex side can
 /// explain why the bridge refused instead of failing silently.
-public let appServerApprovalDeclineReason = "Messages bridge runs with Codex approvals disabled; approval prompts are declined automatically."
+internal let appServerApprovalDeclineReason = "Messages bridge runs with Codex approvals disabled; approval prompts are declined automatically."
 
 /// Reason attached when a job's interactive callback is declined because a
 /// different job's callback already holds the single pending slot.
-public let interactiveCallbackBusyDeclineReason = "Another thread is already waiting for a Messages reply."
+internal let interactiveCallbackBusyDeclineReason = "Another thread is already waiting for a Messages reply."
 
 /// Automatic decline for an interactive callback that arrives while another
 /// job's callback is pending — the same auto-decline shape the bridge uses for
 /// interactive callbacks it cannot answer (JSON-RPC error carrying a
 /// human-readable reason, following the `appServerApprovalDeclineReason`
 /// precedent).
-public func interactiveCallbackBusyResponse() -> [String: Any] {
+internal func interactiveCallbackBusyResponse() -> [String: Any] {
     unsupportedInteractiveCallbackResponse(interactiveCallbackBusyDeclineReason)
 }
 
 /// The bridge's automatic reply for server requests it answers without user interaction.
 /// `item/tool/call` and responder-backed interactive callbacks are handled separately by the
 /// RPC loop before falling through to this function.
-public func appServerAutomaticServerRequestResponse(method: String) -> [String: Any] {
+internal func appServerAutomaticServerRequestResponse(method: String) -> [String: Any] {
     guard let known = AppServerMethod(rawValue: method) else {
         return unsupportedServerRequestResponse(method)
     }
@@ -918,16 +918,16 @@ private func serverRequestNotification(method: String, response: [String: Any]) 
 /// Bounded, insertion-ordered accumulation of `item/agentMessage/delta` text per item.
 /// The map is capped so a turn that streams deltas for many items (or never completes
 /// them) cannot grow memory without bound; the oldest in-flight item is evicted first.
-public struct AgentMessageDeltaBuffers: Sendable {
-    public let limit: Int
+package struct AgentMessageDeltaBuffers: Sendable {
+    package let limit: Int
     private var texts: [String: String] = [:]
     private var order: [String] = []
 
-    public init(limit: Int = 16) {
+    package init(limit: Int = 16) {
         self.limit = max(1, limit)
     }
 
-    public mutating func appendDelta(_ delta: String, forItem itemId: String) {
+    package mutating func appendDelta(_ delta: String, forItem itemId: String) {
         if texts[itemId] == nil {
             texts[itemId] = ""
             order.append(itemId)
@@ -939,26 +939,26 @@ public struct AgentMessageDeltaBuffers: Sendable {
         texts[itemId, default: ""] += delta
     }
 
-    public func text(forItem itemId: String) -> String? {
+    package func text(forItem itemId: String) -> String? {
         texts[itemId]
     }
 
-    public mutating func removeBuffer(forItem itemId: String) {
+    package mutating func removeBuffer(forItem itemId: String) {
         guard texts.removeValue(forKey: itemId) != nil else { return }
         order.removeAll { $0 == itemId }
     }
 
-    public mutating func removeAll() {
+    package mutating func removeAll() {
         texts.removeAll()
         order.removeAll()
     }
 
     /// Item ids currently buffered, oldest first.
-    public var itemIds: [String] { order }
-    public var isEmpty: Bool { order.isEmpty }
+    package var itemIds: [String] { order }
+    package var isEmpty: Bool { order.isEmpty }
 }
 
-public final class CodexAppServerTurnCollector: @unchecked Sendable {
+package final class CodexAppServerTurnCollector: @unchecked Sendable {
     private let lock = NSLock()
     private let onEvent: (@Sendable (CodexStreamEvent) -> Void)?
     private var threadId: String?
@@ -969,24 +969,24 @@ public final class CodexAppServerTurnCollector: @unchecked Sendable {
     private var agentMessageBuffers = AgentMessageDeltaBuffers()
     private var sessionPath: String?
 
-    public init(onEvent: (@Sendable (CodexStreamEvent) -> Void)?) {
+    package init(onEvent: (@Sendable (CodexStreamEvent) -> Void)?) {
         self.onEvent = onEvent
     }
 
-    public var isFinished: Bool {
+    package var isFinished: Bool {
         lock.lock()
         defer { lock.unlock() }
         return finished
     }
 
-    public var finalAnswer: String? {
+    package var finalAnswer: String? {
         lock.lock()
         defer { lock.unlock() }
         return finalText.map(cleanPlainText).flatMap { $0.isEmpty ? nil : $0 }
     }
 
     /// Item ids with buffered agent-message deltas, oldest first (exposed for tests).
-    public var bufferedAgentMessageItemIds: [String] {
+    package var bufferedAgentMessageItemIds: [String] {
         lock.lock()
         defer { lock.unlock() }
         return agentMessageBuffers.itemIds
@@ -1024,7 +1024,7 @@ public final class CodexAppServerTurnCollector: @unchecked Sendable {
         )
     }
 
-    public func handleNotification(_ message: [String: Any]) {
+    package func handleNotification(_ message: [String: Any]) {
         guard let method = message["method"] as? String else { return }
         let params = message["params"] as? [String: Any] ?? [:]
         var events: [CodexStreamEvent] = []
@@ -1112,7 +1112,7 @@ private func appServerItemIndicatesFailure(_ item: [String: Any]) -> Bool {
     return false
 }
 
-public func appServerThreadStartParams(config: BridgeConfig, paths: RuntimePaths) -> [String: Any] {
+internal func appServerThreadStartParams(config: BridgeConfig, paths: RuntimePaths) -> [String: Any] {
     var params: [String: Any] = [
         "cwd": config.codex.cwd,
         "approvalPolicy": config.codex.effectiveApprovalPolicy,
@@ -1127,7 +1127,7 @@ public func appServerThreadStartParams(config: BridgeConfig, paths: RuntimePaths
     return params
 }
 
-public func appServerThreadResumeParams(config: BridgeConfig, paths: RuntimePaths, threadId: String) -> [String: Any] {
+internal func appServerThreadResumeParams(config: BridgeConfig, paths: RuntimePaths, threadId: String) -> [String: Any] {
     var params: [String: Any] = [
         "threadId": threadId,
         "cwd": config.codex.cwd,
@@ -1147,7 +1147,7 @@ private func appServerThreadNameParams(threadId: String, name: String) -> [Strin
     ]
 }
 
-public func appServerTurnStartParams(config: BridgeConfig, request: PromptRequest, threadId: String) -> [String: Any] {
+internal func appServerTurnStartParams(config: BridgeConfig, request: PromptRequest, threadId: String) -> [String: Any] {
     var params: [String: Any] = [
         "threadId": threadId,
         "input": appServerInputItems(from: request),
@@ -1172,7 +1172,7 @@ public func appServerTurnStartParams(config: BridgeConfig, request: PromptReques
 /// Maps the kebab-case config sandbox policy to the camelCase `turn/start` payload casing
 /// (`danger-full-access` → `dangerFullAccess`, `workspace-write` → `workspaceWrite`,
 /// `read-only` → `readOnly`).
-public func appServerSandboxPolicyType(_ policy: String) -> String {
+internal func appServerSandboxPolicyType(_ policy: String) -> String {
     let parts = policy.split(separator: "-")
     guard let first = parts.first else { return policy }
     let tail = parts.dropFirst().map { $0.prefix(1).uppercased() + $0.dropFirst() }
@@ -1212,7 +1212,7 @@ private func bridgeDeveloperInstructions(config _: BridgeConfig, paths _: Runtim
     return text.isEmpty ? nil : text
 }
 
-public func capabilityInvocations(for inventory: CodexToolInventory) -> [CodexCapabilityInvocation] {
+internal func capabilityInvocations(for inventory: CodexToolInventory) -> [CodexCapabilityInvocation] {
     let mcpServers = Set(inventory.mcpServers.filter { $0.toolCount > 0 }.map { $0.name.lowercased() })
     let enabledSkills = Set(inventory.skills.filter(\.enabled).map { $0.name.lowercased() })
     var result: [CodexCapabilityInvocation] = []
@@ -1354,12 +1354,12 @@ private final class ProcessCodexAppServerConnection: CodexAppServerConnection, @
 /// Incremental splitter for newline-delimited pipe output. Chunks accumulate in an internal
 /// buffer; `append` emits every completed line (without its trailing `\n`) and keeps the
 /// partial remainder for the next chunk. `flush` drains the trailing partial line at EOF.
-public struct LineChunkBuffer: Sendable {
+package struct LineChunkBuffer: Sendable {
     private var buffer = Data()
 
-    public init() {}
+    package init() {}
 
-    public mutating func append(_ chunk: Data) -> [String] {
+    package mutating func append(_ chunk: Data) -> [String] {
         guard !chunk.isEmpty else { return [] }
         buffer.append(chunk)
         var lines: [String] = []
@@ -1370,7 +1370,7 @@ public struct LineChunkBuffer: Sendable {
         return lines
     }
 
-    public mutating func flush() -> String? {
+    package mutating func flush() -> String? {
         guard !buffer.isEmpty else { return nil }
         let line = String(decoding: buffer, as: UTF8.self)
         buffer.removeAll()
@@ -1421,15 +1421,15 @@ private final class LockedBool: @unchecked Sendable {
     }
 }
 
-public func codexThreadDeepLink(_ threadId: String) -> String {
+package func codexThreadDeepLink(_ threadId: String) -> String {
     "codex://threads/\(threadId.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? threadId)"
 }
 
-public func openCodexThread(_ threadId: String, runner: ProcessRunner = ProcessRunner()) async throws {
+internal func openCodexThread(_ threadId: String, runner: ProcessRunner = ProcessRunner()) async throws {
     _ = try await runner.run("/usr/bin/open", ["-g", codexThreadDeepLink(threadId)])
 }
 
-public func cachedCodexCapabilities(
+internal func cachedCodexCapabilities(
     command: String,
     runner: ProcessRunner = ProcessRunner(),
     paths: RuntimePaths = .current(),
@@ -1451,7 +1451,7 @@ public func cachedCodexCapabilities(
     return CodexCapabilitySnapshot(capabilities: capabilities, cachedAt: cachedAt, refreshed: true, cacheAgeSeconds: 0)
 }
 
-public func cachedCodexCapabilitiesBestEffort(
+package func cachedCodexCapabilitiesBestEffort(
     command: String,
     runner: ProcessRunner = ProcessRunner(),
     paths: RuntimePaths = .current(),
@@ -1475,7 +1475,7 @@ public func cachedCodexCapabilitiesBestEffort(
     }
 }
 
-public func probeCodexCapabilities(
+internal func probeCodexCapabilities(
     command: String,
     runner: ProcessRunner = ProcessRunner(),
     paths: RuntimePaths = .current(),
@@ -1533,7 +1533,7 @@ public func probeCodexCapabilities(
     )
 }
 
-public func formatCodexCapabilityLines(_ capabilities: CodexCapabilities) -> [String] {
+package func formatCodexCapabilityLines(_ capabilities: CodexCapabilities) -> [String] {
     var lines = [
         "Codex version: \(capabilities.version ?? "unknown")",
         "Codex app-server: \(capabilities.appServerAvailable ? "yes" : "no")",
@@ -1550,7 +1550,7 @@ public func formatCodexCapabilityLines(_ capabilities: CodexCapabilities) -> [St
     return lines
 }
 
-public func formatCodexToolInventoryLines(_ inventory: CodexToolInventory) -> [String] {
+internal func formatCodexToolInventoryLines(_ inventory: CodexToolInventory) -> [String] {
     var lines = [
         "Codex skills: \(inventory.enabledSkillCount) enabled / \(inventory.skills.count) total\(sampleSuffix(inventory.skills.map(\.name)))",
         "Codex plugins: \(inventory.plugins.count)\(sampleSuffix(inventory.plugins.map { $0.displayName ?? $0.name }))",
@@ -1571,11 +1571,11 @@ private func sampleSuffix(_ values: [String], limit: Int = 5) -> String {
     return names.count > limit ? " (\(shown), ...)" : " (\(shown))"
 }
 
-public func formatCodexCapabilityCacheLine(_ snapshot: CodexCapabilitySnapshot) -> String {
+package func formatCodexCapabilityCacheLine(_ snapshot: CodexCapabilitySnapshot) -> String {
     "Codex capability cache: \(formatCodexCapabilityCacheDetail(snapshot))"
 }
 
-public func formatCodexCapabilityCacheDetail(_ snapshot: CodexCapabilitySnapshot) -> String {
+internal func formatCodexCapabilityCacheDetail(_ snapshot: CodexCapabilitySnapshot) -> String {
     if snapshot.refreshed {
         return "refreshed at \(snapshot.cachedAt)"
     }
@@ -1587,12 +1587,12 @@ public func formatCodexCapabilityCacheDetail(_ snapshot: CodexCapabilitySnapshot
     return detail
 }
 
-public func readCodexThreadHistory(command: String, threadId: String, timeoutMs: Int = 15_000) async throws -> String {
+internal func readCodexThreadHistory(command: String, threadId: String, timeoutMs: Int = 15_000) async throws -> String {
     let history = try await CodexAppServerClient(command: command, timeoutMs: timeoutMs).threadRead(threadId: threadId, includeTurns: true)
     return formatCodexThreadHistory(history)
 }
 
-public func codexSkillInventoryItems(from result: [String: Any]) -> [CodexSkillInventoryItem] {
+internal func codexSkillInventoryItems(from result: [String: Any]) -> [CodexSkillInventoryItem] {
     let entries = result["data"] as? [[String: Any]] ?? []
     let skills = entries.flatMap { entry -> [[String: Any]] in
         if let skills = entry["skills"] as? [[String: Any]] {
@@ -1611,7 +1611,7 @@ public func codexSkillInventoryItems(from result: [String: Any]) -> [CodexSkillI
     }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
 }
 
-public func codexPluginInventoryItems(from result: [String: Any]) -> [CodexPluginInventoryItem] {
+internal func codexPluginInventoryItems(from result: [String: Any]) -> [CodexPluginInventoryItem] {
     let marketplaces = result["marketplaces"] as? [[String: Any]] ?? []
     var plugins: [CodexPluginInventoryItem] = []
     for marketplace in marketplaces {
@@ -1643,7 +1643,7 @@ private func codexPluginInventoryItem(from item: [String: Any]) -> CodexPluginIn
     )
 }
 
-public func codexAppInventoryItems(from result: [String: Any]) -> [CodexAppInventoryItem] {
+internal func codexAppInventoryItems(from result: [String: Any]) -> [CodexAppInventoryItem] {
     let apps = result["data"] as? [[String: Any]] ?? result["apps"] as? [[String: Any]] ?? []
     return apps.compactMap { item in
         guard let id = item["id"] as? String,
@@ -1664,7 +1664,7 @@ public func codexAppInventoryItems(from result: [String: Any]) -> [CodexAppInven
     }.sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
 }
 
-public func codexMcpServerInventoryItems(from result: [String: Any]) -> [CodexMcpServerInventoryItem] {
+internal func codexMcpServerInventoryItems(from result: [String: Any]) -> [CodexMcpServerInventoryItem] {
     let servers = result["data"] as? [[String: Any]] ?? result["servers"] as? [[String: Any]] ?? []
     return servers.compactMap { item in
         guard let name = item["name"] as? String, !name.isEmpty else { return nil }
@@ -1693,7 +1693,7 @@ private func stringDictionary(_ value: Any?) -> [String: String] {
     return result
 }
 
-public func codexThreadHistory(from result: [String: Any], fallbackThreadId: String) -> CodexThreadHistory {
+internal func codexThreadHistory(from result: [String: Any], fallbackThreadId: String) -> CodexThreadHistory {
     let thread = result["thread"] as? [String: Any] ?? result
     let threadId = thread["id"] as? String ?? thread["threadId"] as? String ?? fallbackThreadId
     let allTurns = thread["turns"] as? [[String: Any]] ?? result["turns"] as? [[String: Any]] ?? []
@@ -1701,7 +1701,7 @@ public func codexThreadHistory(from result: [String: Any], fallbackThreadId: Str
     return CodexThreadHistory(threadId: threadId, turns: turns)
 }
 
-public func formatCodexThreadHistory(_ history: CodexThreadHistory) -> String {
+internal func formatCodexThreadHistory(_ history: CodexThreadHistory) -> String {
     guard !history.turns.isEmpty else {
         return "Codex thread \(history.threadId) has no loaded turns yet.\nCodex thread link: \(codexThreadDeepLink(history.threadId))"
     }
@@ -1718,7 +1718,7 @@ public func formatCodexThreadHistory(_ history: CodexThreadHistory) -> String {
     return lines.joined(separator: "\n")
 }
 
-public func codexProgressSummary(from event: [String: Any]) -> String? {
+internal func codexProgressSummary(from event: [String: Any]) -> String? {
     guard let type = event["method"] as? String else { return nil }
     let params = event["params"] as? [String: Any] ?? event["payload"] as? [String: Any] ?? event
     switch type {

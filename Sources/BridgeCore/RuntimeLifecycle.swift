@@ -1,7 +1,7 @@
 import Darwin
 import Foundation
 
-public final class RuntimeTerminationController: @unchecked Sendable {
+package final class RuntimeTerminationController: @unchecked Sendable {
     private struct Waiter {
         let continuation: CheckedContinuation<Bool, Never>
         let timer: DispatchSourceTimer
@@ -11,15 +11,15 @@ public final class RuntimeTerminationController: @unchecked Sendable {
     private var requested = false
     private var waiters: [UUID: Waiter] = [:]
 
-    public init() {}
+    package init() {}
 
-    public var isTerminationRequested: Bool {
+    package var isTerminationRequested: Bool {
         lock.lock()
         defer { lock.unlock() }
         return requested
     }
 
-    public func requestTermination() {
+    package func requestTermination() {
         lock.lock()
         guard !requested else {
             lock.unlock()
@@ -38,7 +38,7 @@ public final class RuntimeTerminationController: @unchecked Sendable {
     /// Suspends without polling until termination, timeout, or task
     /// cancellation. Every race removes one waiter under the lock before its
     /// timer is cancelled and its continuation is resumed.
-    public func waitForTermination(timeoutNanoseconds: UInt64) async -> Bool {
+    package func waitForTermination(timeoutNanoseconds: UInt64) async -> Bool {
         let id = UUID()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
@@ -85,7 +85,7 @@ public final class RuntimeTerminationController: @unchecked Sendable {
 /// Runs a long-lived process loop until an explicit termination request,
 /// iteration-directed stop, or task cancellation. Cancellation is an orderly
 /// exit; all other iteration failures escape to the executable boundary.
-public func runOrderlyRuntimeLoop(
+package func runOrderlyRuntimeLoop(
     termination: RuntimeTerminationController,
     iteration: () async throws -> UInt64?
 ) async throws {
@@ -105,7 +105,7 @@ public func runOrderlyRuntimeLoop(
 /// composition. A thrown runtime failure deliberately bypasses the flush.
 @discardableResult
 @MainActor
-public func runRuntimeMetricsLifecycle<Result>(
+package func runRuntimeMetricsLifecycle<Result>(
     metrics: any RuntimeMetricsRecording,
     operation: () async throws -> Result
 ) async rethrows -> Result {
@@ -118,7 +118,7 @@ public func runRuntimeMetricsLifecycle<Result>(
 /// returns successfully. A thrown command remains a failed process run.
 @discardableResult
 @MainActor
-public func runCLIRuntimeMetricsLifecycle<Result>(
+package func runCLIRuntimeMetricsLifecycle<Result>(
     metrics: any RuntimeMetricsRecording,
     dispatch: () async throws -> Result
 ) async rethrows -> Result {
@@ -129,7 +129,7 @@ public func runCLIRuntimeMetricsLifecycle<Result>(
 /// update and periodic-flush check happen even when a tick throws, while the
 /// result and error semantics remain unchanged.
 @discardableResult
-public func measureBridgeRuntimeTick(
+internal func measureBridgeRuntimeTick(
     metrics: any RuntimeMetricsRecording,
     uptimeNanoseconds: @escaping @Sendable () -> UInt64 = { DispatchTime.now().uptimeNanoseconds },
     operation: () async throws -> Bool
@@ -147,10 +147,10 @@ public func measureBridgeRuntimeTick(
     return meaningful
 }
 
-public final class RuntimeTerminationSignalObserver: @unchecked Sendable {
+package final class RuntimeTerminationSignalObserver: @unchecked Sendable {
     private let sources: [DispatchSourceSignal]
 
-    public init(
+    package init(
         termination: RuntimeTerminationController,
         signals: [Int32] = [SIGTERM, SIGINT]
     ) {
@@ -163,7 +163,7 @@ public final class RuntimeTerminationSignalObserver: @unchecked Sendable {
         }
     }
 
-    public func cancel() {
+    package func cancel() {
         sources.forEach { $0.cancel() }
     }
 

@@ -1,6 +1,6 @@
 import Foundation
 
-public func buildBatchPreview(_ batch: PendingBatch) -> String {
+internal func buildBatchPreview(_ batch: PendingBatch) -> String {
     let joined = batch.items.map { item in
         if !item.text.isEmpty { return item.text }
         return item.attachments.first?.transferName ?? "(attachment only)"
@@ -8,7 +8,7 @@ public func buildBatchPreview(_ batch: PendingBatch) -> String {
     return String(joined.prefix(120))
 }
 
-public func isNotesToSelfBatch(_ batch: PendingBatch) -> Bool {
+internal func isNotesToSelfBatch(_ batch: PendingBatch) -> Bool {
     guard let text = batch.items.lazy.map(\.text).first(where: {
         !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }) else { return false }
@@ -17,7 +17,7 @@ public func isNotesToSelfBatch(_ batch: PendingBatch) -> Bool {
     return (try? NSRegularExpression(pattern: pattern).firstMatch(in: text, range: range)) != nil
 }
 
-public func promptLooksLikeCodexAutomationRequest(_ text: String) -> Bool {
+internal func promptLooksLikeCodexAutomationRequest(_ text: String) -> Bool {
     let normalized = canonicalPromptText(text)
     if promptExplicitlyTargetsBridgeSource(normalized) {
         return false
@@ -97,11 +97,11 @@ func containsAnyPattern(_ text: String, _ patterns: [String]) -> Bool {
     }
 }
 
-public func buildPromptRequest(from batch: PendingBatch) -> PromptRequest {
+internal func buildPromptRequest(from batch: PendingBatch) -> PromptRequest {
     buildPromptRequest(from: batch, recentMediaRefs: [])
 }
 
-public func buildPromptRequest(from batch: PendingBatch, recentMediaRefs: [RecentMediaRef]) -> PromptRequest {
+internal func buildPromptRequest(from batch: PendingBatch, recentMediaRefs: [RecentMediaRef]) -> PromptRequest {
     var lines = [
         "These Apple Messages arrived within one short window. Interpret them as a single prompt.",
         "Preserve chronological order and the combined intent across all message parts.",
@@ -128,7 +128,7 @@ public func buildPromptRequest(from batch: PendingBatch, recentMediaRefs: [Recen
     let combinedText = batch.items.map(\.text).joined(separator: "\n")
     if batch.items.allSatisfy({ $0.attachments.isEmpty }),
        promptReferencesPreviousImage(combinedText),
-       let recent = latestUsableImageRef(for: batch.handleId, service: batch.service, recentMediaRefs: recentMediaRefs) {
+       let recent = latestEligibleRecentImage(for: batch.handleId, service: batch.service, in: recentMediaRefs) {
         let attachment = AttachmentRef(
             attachmentId: Int64(abs(recent.path.hashValue)),
             transferName: recent.transferName ?? URL(fileURLWithPath: recent.path).lastPathComponent,
@@ -152,28 +152,17 @@ public func buildPromptRequest(from batch: PendingBatch, recentMediaRefs: [Recen
 /// earlier message the user is responding to, even inside the single sticky
 /// thread where reply anchoring alone changes nothing. Bounded so a quoted
 /// digest can't crowd out the actual request.
-public func repliedToContextLine(_ item: MessageItem) -> String? {
+internal func repliedToContextLine(_ item: MessageItem) -> String? {
     guard let quoted = item.repliedToText?.trimmingCharacters(in: .whitespacesAndNewlines), !quoted.isEmpty else { return nil }
     let bounded = quoted.count > 300 ? String(quoted.prefix(300)).trimmingCharacters(in: .whitespacesAndNewlines) + "…" : quoted
     let sender = (item.repliedToIsFromMe ?? false) ? "a message you sent earlier in this chat" : "an earlier message of their own"
     return "(This is a swipe-reply to \(sender): \"\(bounded)\")"
 }
 
-public func promptReferencesPreviousImage(_ text: String) -> Bool {
+internal func promptReferencesPreviousImage(_ text: String) -> Bool {
     let normalized = text.lowercased()
     let imageTerms = ["that image", "this image", "that picture", "this picture", "modify it", "edit it", "change it", "use it"]
     return imageTerms.contains { normalized.contains($0) }
-}
-
-public func latestUsableImageRef(for handleId: String, service: String, recentMediaRefs: [RecentMediaRef]) -> RecentMediaRef? {
-    recentMediaRefs.reversed().first { ref in
-        ref.handleId == handleId &&
-            ref.service == service &&
-            ref.kind == "image" &&
-            ref.exists &&
-            appServerSupportedLocalImagePath(ref.path) &&
-            FileManager.default.fileExists(atPath: ref.path)
-    }
 }
 
 private func mimeTypeForImagePath(_ path: String) -> String {

@@ -1,37 +1,36 @@
 import Foundation
 
-public struct RuntimePaths: Equatable, Sendable {
-    public var homeDir: URL
-    public var projectRoot: URL
-    public var defaultCodexCwd: URL
-    public var appSupportDir: URL
-    public var codexHomeDir: URL
-    public var codexAutomationsDir: URL
-    public var codexSessionsDir: URL
-    public var stateDir: URL
-    public var tmpDir: URL
-    public var logsDir: URL
-    public var launchAgentsDir: URL
-    public var configPath: URL
-    public var statePath: URL
-    public var permissionBrokerDir: URL
-    public var permissionBrokerStatusPath: URL
-    public var permissionBrokerEventsPath: URL
-    public var helperLaunchAgentPath: URL
-    public var permissionBrokerLaunchAgentPath: URL
-    public var builtAppPath: URL
-    public var builtHelperExecutablePath: URL
-    public var builtPermissionBrokerExecutablePath: URL
-    public var installedAppPath: URL
-    public var installedHelperExecutablePath: URL
-    public var installedPermissionBrokerExecutablePath: URL
-    public var defaultMessagesDbPath: URL
+package struct RuntimePaths: Equatable, Sendable {
+    package var homeDir: URL
+    package var projectRoot: URL
+    package var defaultCodexCwd: URL
+    package var appSupportDir: URL
+    package var codexAutomationsDir: URL
+    package var codexSessionsDir: URL
+    package var stateDir: URL
+    package var tmpDir: URL
+    package var logsDir: URL
+    package var launchAgentsDir: URL
+    package var configPath: URL
+    package var statePath: URL
+    package var permissionBrokerDir: URL
+    package var permissionBrokerStatusPath: URL
+    package var permissionBrokerEventsPath: URL
+    package var helperLaunchAgentPath: URL
+    package var permissionBrokerLaunchAgentPath: URL
+    package var builtAppPath: URL
+    package var builtHelperExecutablePath: URL
+    package var builtPermissionBrokerExecutablePath: URL
+    package var installedAppPath: URL
+    package var installedHelperExecutablePath: URL
+    package var installedPermissionBrokerExecutablePath: URL
+    package var defaultMessagesDbPath: URL
 
-    public var runtimeMetricsDir: URL {
+    package var runtimeMetricsDir: URL {
         stateDir.appendingPathComponent("runtime-metrics", isDirectory: true)
     }
 
-    public static func current(projectRoot: URL? = nil, environment: [String: String] = ProcessInfo.processInfo.environment) -> RuntimePaths {
+    package static func current(projectRoot: URL? = nil, environment: [String: String] = ProcessInfo.processInfo.environment) -> RuntimePaths {
         let home = URL(fileURLWithPath: NSHomeDirectory())
         let root = projectRoot ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
         let appSupport = URL(fileURLWithPath: environment["MESSAGES_LLM_BRIDGE_HOME"] ?? home.appendingPathComponent("Library/Application Support/\(BridgeConstants.appName)").path)
@@ -44,7 +43,6 @@ public struct RuntimePaths: Equatable, Sendable {
             projectRoot: root,
             defaultCodexCwd: root,
             appSupportDir: appSupport,
-            codexHomeDir: codexHome,
             codexAutomationsDir: codexHome.appendingPathComponent("automations"),
             codexSessionsDir: codexHome.appendingPathComponent("sessions"),
             stateDir: state,
@@ -69,18 +67,18 @@ public struct RuntimePaths: Equatable, Sendable {
     }
 }
 
-public enum DateCodec {
+package enum DateCodec {
     private static func formatter() -> ISO8601DateFormatter {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return formatter
     }
 
-    public static func iso(_ date: Date = Date()) -> String {
+    package static func iso(_ date: Date = Date()) -> String {
         formatter().string(from: date)
     }
 
-    public static func parse(_ value: String?) -> Date? {
+    package static func parse(_ value: String?) -> Date? {
         guard let value else { return nil }
         return formatter().date(from: value) ?? ISO8601DateFormatter().date(from: value)
     }

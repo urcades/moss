@@ -1,12 +1,12 @@
 import Foundation
 
-public struct BridgeRepairOptions: Equatable, Sendable {
-    public var dryRun: Bool
-    public var replay: Bool
-    public var maxReplay: Int
-    public var reloadLaunchAgents: Bool
+package struct BridgeRepairOptions: Equatable, Sendable {
+    package var dryRun: Bool
+    package var replay: Bool
+    package var maxReplay: Int
+    package var reloadLaunchAgents: Bool
 
-    public init(dryRun: Bool = false, replay: Bool = true, maxReplay: Int = 50, reloadLaunchAgents: Bool = true) {
+    package init(dryRun: Bool = false, replay: Bool = true, maxReplay: Int = 50, reloadLaunchAgents: Bool = true) {
         self.dryRun = dryRun
         self.replay = replay
         self.maxReplay = max(0, maxReplay)
@@ -14,33 +14,33 @@ public struct BridgeRepairOptions: Equatable, Sendable {
     }
 }
 
-public struct MissedMessageReplayPlan: Equatable, Sendable {
-    public var recoverableRows: [Int64]
-    public var missedRows: [Int64]
-    public var replayRows: [Int64]
-    public var replayBatch: PendingBatch?
+package struct MissedMessageReplayPlan: Equatable, Sendable {
+    package var recoverableRows: [Int64]
+    package var missedRows: [Int64]
+    package var replayRows: [Int64]
+    package var replayBatch: PendingBatch?
 }
 
-public struct BridgeRepairReport: Equatable, Sendable {
-    public var dryRun: Bool
-    public var staleJobRecovered: Bool
-    public var staleJobThreadId: String?
-    public var staleJobTurnId: String?
-    public var helperLaunchAgentState: LaunchAgentLoadState
-    public var permissionBrokerLaunchAgentState: LaunchAgentLoadState
-    public var missedMessageRowIds: [Int64]
-    public var replayRowIds: [Int64]
-    public var replayStaged: Bool
-    public var cursorAdvancedTo: Int64?
-    public var reloadError: String?
-    public var summary: String
+package struct BridgeRepairReport: Equatable, Sendable {
+    package var dryRun: Bool
+    package var staleJobRecovered: Bool
+    package var staleJobThreadId: String?
+    package var staleJobTurnId: String?
+    package var helperLaunchAgentState: LaunchAgentLoadState
+    package var permissionBrokerLaunchAgentState: LaunchAgentLoadState
+    package var missedMessageRowIds: [Int64]
+    package var replayRowIds: [Int64]
+    package var replayStaged: Bool
+    package var cursorAdvancedTo: Int64?
+    package var reloadError: String?
+    package var summary: String
 }
 
-public typealias LaunchAgentStateProvider = () async -> (LaunchAgentLoadState, LaunchAgentLoadState)
-public typealias LaunchAgentReloader = () async throws -> Void
-public typealias ProcessRunningChecker = (Int32) -> Bool
+package typealias LaunchAgentStateProvider = () async -> (LaunchAgentLoadState, LaunchAgentLoadState)
+package typealias LaunchAgentReloader = () async throws -> Void
+package typealias ProcessRunningChecker = (Int32) -> Bool
 
-public func runBridgeRepair(
+package func runBridgeRepair(
     paths: RuntimePaths = .current(),
     stores: RuntimeStores? = nil,
     options: BridgeRepairOptions = BridgeRepairOptions(),
@@ -145,7 +145,7 @@ public func runBridgeRepair(
     return report
 }
 
-public func buildMissedMessageReplayPlan(
+internal func buildMissedMessageReplayPlan(
     recoverableBatch: PendingBatch?,
     missedMessages: [MessageItem],
     maxMissedRows: Int
@@ -186,7 +186,7 @@ private func staleActiveJob(in state: BridgeState, processIsRunning: ProcessRunn
     return processIsRunning(pid) ? nil : job
 }
 
-public func bridgeRepairSummaryText(
+internal func bridgeRepairSummaryText(
     dryRun: Bool,
     staleJob: ActiveJob?,
     helperState: LaunchAgentLoadState,

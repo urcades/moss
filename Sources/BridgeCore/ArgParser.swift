@@ -6,31 +6,31 @@ import Foundation
 /// flags, valued options passed as separate tokens ("--safety standard"),
 /// ordered positionals, and unknown-argument errors that name both the
 /// offending token and the subcommand. Usage/help text stays with the caller.
-public struct ArgParserError: Error, CustomStringConvertible, Equatable, Sendable {
-    public let description: String
+package struct ArgParserError: Error, CustomStringConvertible, Equatable, Sendable {
+    package let description: String
 
-    public init(_ description: String) {
+    package init(_ description: String) {
         self.description = description
     }
 }
 
-public struct CommandOption: Sendable {
-    public let name: String
-    public let takesValue: Bool
+package struct CommandOption: Sendable {
+    package let name: String
+    package let takesValue: Bool
 
-    public init(_ name: String, takesValue: Bool = false) {
+    package init(_ name: String, takesValue: Bool = false) {
         self.name = name
         self.takesValue = takesValue
     }
 }
 
-public struct CommandSpec: Sendable {
+package struct CommandSpec: Sendable {
     /// Subcommand name used in error messages (e.g. "smoke").
-    public let command: String
-    public let options: [CommandOption]
-    public let allowsPositionals: Bool
+    package let command: String
+    package let options: [CommandOption]
+    package let allowsPositionals: Bool
 
-    public init(command: String, options: [CommandOption] = [], allowsPositionals: Bool = false) {
+    package init(command: String, options: [CommandOption] = [], allowsPositionals: Bool = false) {
         self.command = command
         self.options = options
         self.allowsPositionals = allowsPositionals
@@ -41,21 +41,21 @@ public struct CommandSpec: Sendable {
     }
 }
 
-public struct ParsedArgs: Sendable {
-    public let command: String
-    public var flags: Set<String> = []
-    public var options: [String: String] = [:]
-    public var positionals: [String] = []
+package struct ParsedArgs: Sendable {
+    package let command: String
+    package var flags: Set<String> = []
+    package var options: [String: String] = [:]
+    package var positionals: [String] = []
 
-    public func has(_ flag: String) -> Bool {
+    package func has(_ flag: String) -> Bool {
         flags.contains(flag)
     }
 
-    public func value(_ option: String) -> String? {
+    package func value(_ option: String) -> String? {
         options[option]
     }
 
-    public func intValue(_ option: String) throws -> Int? {
+    package func intValue(_ option: String) throws -> Int? {
         guard let raw = options[option] else { return nil }
         guard let parsed = Int(raw) else {
             throw ArgParserError("Option '\(option)' for '\(command)' expects an integer value, got '\(raw)'.")
@@ -64,7 +64,7 @@ public struct ParsedArgs: Sendable {
     }
 }
 
-public func parseCommandArgs(_ args: [String], spec: CommandSpec) throws -> ParsedArgs {
+package func parseCommandArgs(_ args: [String], spec: CommandSpec) throws -> ParsedArgs {
     var parsed = ParsedArgs(command: spec.command)
     var index = args.startIndex
     while index < args.endIndex {
@@ -96,17 +96,17 @@ public func parseCommandArgs(_ args: [String], spec: CommandSpec) throws -> Pars
     return parsed
 }
 
-public struct ConfigureCommandResult: Sendable {
-    public let config: BridgeConfig
-    public let safetyProfile: SafetyProfile
+package struct ConfigureCommandResult: Sendable {
+    package let config: BridgeConfig
+    package let safetyProfile: SafetyProfile
 
-    public init(config: BridgeConfig, safetyProfile: SafetyProfile) {
+    package init(config: BridgeConfig, safetyProfile: SafetyProfile) {
         self.config = config
         self.safetyProfile = safetyProfile
     }
 }
 
-public func configureSafetyProfile(_ parsed: ParsedArgs) throws -> SafetyProfile {
+internal func configureSafetyProfile(_ parsed: ParsedArgs) throws -> SafetyProfile {
     if parsed.has("--preserve-safety") {
         return .preserve
     }
@@ -122,7 +122,7 @@ public func configureSafetyProfile(_ parsed: ParsedArgs) throws -> SafetyProfile
     return .standard
 }
 
-public func validatedCodexCwd(_ path: String, fileManager: FileManager = .default) throws -> String {
+internal func validatedCodexCwd(_ path: String, fileManager: FileManager = .default) throws -> String {
     guard NSString(string: path).isAbsolutePath else {
         throw StoreError.validation("Codex cwd must be an absolute path: \(path)")
     }
@@ -138,7 +138,7 @@ public func validatedCodexCwd(_ path: String, fileManager: FileManager = .defaul
 }
 
 @discardableResult
-public func applyConfigureCommand(
+package func applyConfigureCommand(
     _ parsed: ParsedArgs,
     paths: RuntimePaths,
     stores: RuntimeStores
@@ -159,17 +159,17 @@ public func applyConfigureCommand(
 }
 
 /// Argument specs for every codexmsgctl-swift (mossctl) subcommand.
-public enum CodexMsgCtlSpec {
-    public static let install = CommandSpec(
+package enum CodexMsgCtlSpec {
+    package static let install = CommandSpec(
         command: "install",
         options: [CommandOption("--probe-computer-use")]
     )
-    public static let start = CommandSpec(command: "start")
-    public static let stop = CommandSpec(
+    package static let start = CommandSpec(command: "start")
+    package static let stop = CommandSpec(
         command: "stop",
         options: [CommandOption("--remove-plist")]
     )
-    public static let repair = CommandSpec(
+    package static let repair = CommandSpec(
         command: "repair",
         options: [
             CommandOption("--dry-run"),
@@ -177,8 +177,8 @@ public enum CodexMsgCtlSpec {
             CommandOption("--max-replay", takesValue: true)
         ]
     )
-    public static let status = CommandSpec(command: "status")
-    public static let configure = CommandSpec(
+    package static let status = CommandSpec(command: "status")
+    package static let configure = CommandSpec(
         command: "configure",
         options: [
             CommandOption("--help"),
@@ -188,18 +188,18 @@ public enum CodexMsgCtlSpec {
             CommandOption("--codex-cwd", takesValue: true)
         ]
     )
-    public static let doctor = CommandSpec(
+    package static let doctor = CommandSpec(
         command: "doctor",
         options: [CommandOption("--probe-computer-use")]
     )
-    public static let gates = CommandSpec(
+    package static let gates = CommandSpec(
         command: "gates",
         options: [
             CommandOption("--strict"),
             CommandOption("--service", takesValue: true)
         ]
     )
-    public static let trustedGates = CommandSpec(
+    package static let trustedGates = CommandSpec(
         command: "trusted-gates",
         options: [
             CommandOption("--runbook"),
@@ -207,7 +207,7 @@ public enum CodexMsgCtlSpec {
             CommandOption("--service", takesValue: true)
         ]
     )
-    public static let smoke = CommandSpec(
+    package static let smoke = CommandSpec(
         command: "smoke",
         options: [
             CommandOption("--recipient", takesValue: true),
@@ -217,15 +217,15 @@ public enum CodexMsgCtlSpec {
         ],
         allowsPositionals: true
     )
-    public static let automationForward = CommandSpec(
+    package static let automationForward = CommandSpec(
         command: "automation-forward",
         options: [CommandOption("--max-files", takesValue: true)],
         allowsPositionals: true
     )
-    public static let broker = CommandSpec(
+    package static let broker = CommandSpec(
         command: "broker",
         options: [CommandOption("--remove-plist")],
         allowsPositionals: true
     )
-    public static let reset = CommandSpec(command: "reset")
+    package static let reset = CommandSpec(command: "reset")
 }

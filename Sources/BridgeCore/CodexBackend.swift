@@ -1,20 +1,20 @@
 import Foundation
 
-public struct CodexBackendFailure: Error, CustomStringConvertible {
-    public var message: String
-    public var stdout: String
-    public var stderr: String
-    public var timedOut: Bool
-    public var blockedText: String?
+package struct CodexBackendFailure: Error, CustomStringConvertible {
+    package var message: String
+    package var stdout: String
+    package var stderr: String
+    package var timedOut: Bool
+    package var blockedText: String?
 
-    public var description: String { message }
+    package var description: String { message }
 }
 
-public protocol CodexBackend: AnyObject, Sendable {
+package protocol CodexBackend: AnyObject, Sendable {
     func invoke(_ request: PromptRequest, sessionId: String?, onEvent: (@Sendable (CodexStreamEvent) -> Void)?) async throws -> CodexResponse
 }
 
-public enum CodexStreamEvent: Equatable, Sendable {
+package enum CodexStreamEvent: Equatable, Sendable {
     case processStarted(Int32)
     case sessionStarted(String)
     case turnStarted(String)

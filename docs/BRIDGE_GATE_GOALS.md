@@ -300,7 +300,7 @@ Success means the bridge cannot break silently when Codex updates — the exact 
 Before this workstream is complete, the installed helper must satisfy:
 
 - `swift test`
-- `swift run BridgeCoreSelfTest`
+- `./BuildSupport/check-package-surface.zsh`
 - `swift run codexmsgctl-swift doctor --probe-computer-use`
 - `swift run codexmsgctl-swift gates`
 - `swift run codexmsgctl-swift gates --strict`

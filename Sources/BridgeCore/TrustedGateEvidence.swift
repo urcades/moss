@@ -1,25 +1,25 @@
 import Foundation
 
-public struct TrustedGateEvidence: Codable, Equatable, Sendable {
-    public var command: String
-    public var inboundRowId: Int64?
-    public var inboundGuid: String?
-    public var inboundAt: String?
-    public var outboundRowId: Int64?
-    public var outboundGuid: String?
-    public var outboundError: Int?
-    public var outboundDateDelivered: Int64?
-    public var outboundSnippet: String?
-    public var followUpInboundRowId: Int64?
-    public var followUpInboundGuid: String?
-    public var followUpInboundAt: String?
-    public var completionOutboundRowId: Int64?
-    public var completionOutboundGuid: String?
-    public var completionOutboundError: Int?
-    public var completionOutboundDateDelivered: Int64?
-    public var completionOutboundSnippet: String?
+package struct TrustedGateEvidence: Codable, Equatable, Sendable {
+    package var command: String
+    package var inboundRowId: Int64?
+    package var inboundGuid: String?
+    package var inboundAt: String?
+    package var outboundRowId: Int64?
+    package var outboundGuid: String?
+    package var outboundError: Int?
+    package var outboundDateDelivered: Int64?
+    package var outboundSnippet: String?
+    package var followUpInboundRowId: Int64?
+    package var followUpInboundGuid: String?
+    package var followUpInboundAt: String?
+    package var completionOutboundRowId: Int64?
+    package var completionOutboundGuid: String?
+    package var completionOutboundError: Int?
+    package var completionOutboundDateDelivered: Int64?
+    package var completionOutboundSnippet: String?
 
-    public init(
+    package init(
         command: String,
         inboundRowId: Int64? = nil,
         inboundGuid: String? = nil,
@@ -57,7 +57,7 @@ public struct TrustedGateEvidence: Codable, Equatable, Sendable {
         self.completionOutboundSnippet = completionOutboundSnippet
     }
 
-    public var status: String {
+    package var status: String {
         guard inboundRowId != nil else { return "missing-inbound" }
         guard outboundRowId != nil else { return "missing-outbound" }
         if let outboundError, outboundError != 0 { return "outbound-error-\(outboundError)" }
@@ -72,7 +72,7 @@ public struct TrustedGateEvidence: Codable, Equatable, Sendable {
     }
 }
 
-public let defaultTrustedGateCommands: [String] = [
+internal let defaultTrustedGateCommands: [String] = [
     "/codex status",
     "/codex gates",
     "/codex smoke text",
@@ -94,7 +94,7 @@ public let defaultTrustedGateCommands: [String] = [
 
 /// Two-step commands that require a trusted follow-up reply and a completion
 /// outbound message before they count as observed.
-public let trustedGateCallbackCommands: [String] = [
+internal let trustedGateCallbackCommands: [String] = [
     trustedGateCallbackSmokeCommand,
     trustedGateAppServerCallbackCommand,
     trustedGateMCPElicitationCallbackCommand
@@ -104,7 +104,7 @@ private let trustedGateCallbackSmokeCommand = "/codex smoke callback"
 private let trustedGateAppServerCallbackCommand = "/codex smoke app-server-callback"
 private let trustedGateMCPElicitationCallbackCommand = "/codex smoke mcp-elicitation-callback"
 
-public func trustedGateEvidence(
+package func trustedGateEvidence(
     config: BridgeConfig,
     recipient: String? = nil,
     service: String = "iMessage",
@@ -150,7 +150,7 @@ public func trustedGateEvidence(
     }
 }
 
-public func formatTrustedGateEvidence(_ evidence: [TrustedGateEvidence]) -> String {
+package func formatTrustedGateEvidence(_ evidence: [TrustedGateEvidence]) -> String {
     guard !evidence.isEmpty else { return "Trusted Messages gate evidence: no commands configured." }
     var lines = ["Trusted Messages gate evidence:"]
     for item in evidence {
@@ -197,7 +197,7 @@ public func formatTrustedGateEvidence(_ evidence: [TrustedGateEvidence]) -> Stri
     return lines.joined(separator: "\n")
 }
 
-public func trustedGateSummaryText(_ evidence: [TrustedGateEvidence]) -> String {
+package func trustedGateSummaryText(_ evidence: [TrustedGateEvidence]) -> String {
     guard !evidence.isEmpty else { return "no commands configured" }
     let observed = evidence.filter { $0.status == "observed" }.count
     let missingInbound = evidence.filter { $0.status == "missing-inbound" }.count
@@ -215,7 +215,7 @@ public func trustedGateSummaryText(_ evidence: [TrustedGateEvidence]) -> String 
     return parts.joined(separator: "; ")
 }
 
-public func trustedGateRunbookText(commands: [String] = defaultTrustedGateCommands) -> String {
+package func trustedGateRunbookText(commands: [String] = defaultTrustedGateCommands) -> String {
     var lines = [
         "Trusted Messages gate runbook",
         "Send these exact messages from the trusted Apple Messages chat, one at a time. After each command finishes, run /codex trusted-gates to inspect evidence."
@@ -238,7 +238,7 @@ public func trustedGateRunbookText(commands: [String] = defaultTrustedGateComman
 /// reply after it, and — for two-step callback commands — the trusted
 /// follow-up inbound row and the completion outbound row. All injected values
 /// flow through `sqlQuotedLiteral`.
-public func trustedGateEvidenceSQL(commands: [String], service: String, senderValues: [String]) -> String {
+internal func trustedGateEvidenceSQL(commands: [String], service: String, senderValues: [String]) -> String {
     let serviceLiteral = sqlQuotedLiteral(service)
     let commandList = commands.map { sqlQuotedLiteral($0.lowercased()) }.joined(separator: ", ")
     let callbackCommandList = trustedGateCallbackCommands.map { sqlQuotedLiteral($0) }.joined(separator: ", ")
@@ -408,7 +408,7 @@ private func commandRequiresTrustedFollowUp(_ command: String) -> Bool {
 /// OR-joined equality clause matching a Messages handle column against the
 /// trusted sender comparison values. Numeric values compare against the
 /// punctuation-stripped handle; everything else compares lowercased text.
-public func trustedSenderSQLClause(column: String, values: [String]) -> String {
+internal func trustedSenderSQLClause(column: String, values: [String]) -> String {
     let phoneExpression = normalizedSQLHandleExpression(column)
     let textExpression = "lower(coalesce(\(column), ''))"
     return values.map { value in

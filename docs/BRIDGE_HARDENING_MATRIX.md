@@ -85,7 +85,7 @@ Before claiming bridge reliability work is complete, run:
 
 - `swift test list`
 - `swift test`
-- `swift run BridgeCoreSelfTest`
+- `./BuildSupport/check-package-surface.zsh`
 - `swift run codexmsgctl-swift doctor --probe-computer-use`
 - `swift run codexmsgctl-swift smoke text`
 - `swift run codexmsgctl-swift smoke attachment`

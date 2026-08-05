@@ -1,11 +1,11 @@
 import Foundation
 
-public typealias BridgeDefaultCodexFactory = (_ config: BridgeConfig, _ interactiveCallbackResponder: CodexInteractiveCallbackResponder?) -> any CodexBackend
+package typealias BridgeDefaultCodexFactory = (_ config: BridgeConfig, _ interactiveCallbackResponder: CodexInteractiveCallbackResponder?) -> any CodexBackend
 
 private let notesToSelfThreadKey = "notes-to-self"
 private let notesToSelfDisplayName = "Notes to Self"
 
-public final class BridgeService: @unchecked Sendable {
+package final class BridgeService: @unchecked Sendable {
     let paths: RuntimePaths
     let stores: RuntimeStores
     private let makeSource: (BridgeConfig) -> MessageSource
@@ -37,7 +37,7 @@ public final class BridgeService: @unchecked Sendable {
         set { stateBox.replace(newValue) }
     }
 
-    public init(
+    package init(
         paths: RuntimePaths = .current(),
         stores: RuntimeStores? = nil,
         makeSource: @escaping (BridgeConfig) -> MessageSource,
@@ -68,7 +68,7 @@ public final class BridgeService: @unchecked Sendable {
         self.stateBox = BridgeStateBox(defaultBridgeState())
     }
 
-    public convenience init(
+    package convenience init(
         paths: RuntimePaths = .current(),
         metrics: any RuntimeMetricsRecording = RuntimeMetricsRegistry.current
     ) {
@@ -82,7 +82,7 @@ public final class BridgeService: @unchecked Sendable {
         )
     }
 
-    public func initialize() async throws {
+    package func initialize() async throws {
         try ensureRuntimeDirectories(paths)
         var config = try stores.config.ensureExists()
         migrateTrustedSenders(&config)
@@ -116,7 +116,7 @@ public final class BridgeService: @unchecked Sendable {
         try stores.state.save(state)
     }
 
-    public func runForever(
+    package func runForever(
         termination: RuntimeTerminationController = RuntimeTerminationController()
     ) async throws {
         try await initialize()
@@ -141,7 +141,7 @@ public final class BridgeService: @unchecked Sendable {
         }
     }
 
-    public func stop() {
+    package func stop() {
         stopped = true
         cancelAllActiveCodexTasks()
     }
@@ -174,7 +174,7 @@ public final class BridgeService: @unchecked Sendable {
     }
 
     @discardableResult
-    public func tick() async throws -> Bool {
+    package func tick() async throws -> Bool {
         try await measureBridgeRuntimeTick(
             metrics: metrics,
             uptimeNanoseconds: tickUptimeNanoseconds,
@@ -502,7 +502,7 @@ public final class BridgeService: @unchecked Sendable {
     /// Existing callback/cancel/status gestures retain their bridge-control
     /// meanings; every other add/remove event becomes conversational input
     /// for the owning Codex task.
-    public func handleTapback(_ message: MessageItem) async {
+    package func handleTapback(_ message: MessageItem) async {
         guard let event = TapbackEvent(associatedMessageType: message.associatedMessageType, emoji: message.associatedMessageEmoji) else {
             logBridgeServiceInfo("Ignoring associated message \(message.guid) with type \(message.associatedMessageType?.description ?? "none"): not a tapback event.")
             return
@@ -786,7 +786,7 @@ public final class BridgeService: @unchecked Sendable {
 
     /// Public for tests (mirrors the sendReplyRecording precedent): decides
     /// whether an inbound message is consumed as the pending callback's answer.
-    public func shouldRouteToPendingInteractiveCallback(_ message: MessageItem) -> Bool {
+    package func shouldRouteToPendingInteractiveCallback(_ message: MessageItem) -> Bool {
         guard let callback = state.pendingInteractiveCallback,
               callback.status == "pending",
               callback.recipient == message.handleId,
@@ -1438,7 +1438,7 @@ public final class BridgeService: @unchecked Sendable {
         return result.text
     }
 
-    public func sendOutgoingReply(_ text: String, replySink: ReplySink, recipient: String, service: String, config: BridgeConfig, request: PromptRequest, threadKey: String? = nil) async throws {
+    package func sendOutgoingReply(_ text: String, replySink: ReplySink, recipient: String, service: String, config: BridgeConfig, request: PromptRequest, threadKey: String? = nil) async throws {
         let safeText = safeUserVisibleText(text)
         let outgoing = prepareOutgoingReply(safeText, config: config)
         // Tag after directive parsing so 【thread】 prefixes never corrupt
@@ -1473,7 +1473,7 @@ public final class BridgeService: @unchecked Sendable {
     /// evidence carries none), so callers can bind follow-up behavior — like
     /// tapback answers — to the exact message that was sent.
     @discardableResult
-    public func sendReplyRecording(_ replySink: ReplySink, recipient: String, service: String, text: String, threadKey: String? = nil, kind: SentMessageKind = .reply) async throws -> String? {
+    package func sendReplyRecording(_ replySink: ReplySink, recipient: String, service: String, text: String, threadKey: String? = nil, kind: SentMessageKind = .reply) async throws -> String? {
         let attemptId = recordOutboundSendStarted(kind: "text", recipient: recipient, service: service, artifact: nil, body: text)
         do {
             let evidence = try await replySink.sendReply(recipient: recipient, service: service, text: text)
@@ -1486,7 +1486,7 @@ public final class BridgeService: @unchecked Sendable {
         }
     }
 
-    public func sendAttachmentRecording(_ replySink: ReplySink, recipient: String, service: String, filePath: String, threadKey: String? = nil) async throws {
+    package func sendAttachmentRecording(_ replySink: ReplySink, recipient: String, service: String, filePath: String, threadKey: String? = nil) async throws {
         let attemptId = recordOutboundSendStarted(kind: "attachment", recipient: recipient, service: service, artifact: filePath)
         do {
             let evidence = try await replySink.sendAttachment(recipient: recipient, service: service, filePath: filePath)
@@ -1609,7 +1609,7 @@ public final class BridgeService: @unchecked Sendable {
         guard batch.items.allSatisfy({ $0.attachments.isEmpty }) else { return false }
         let text = batch.items.map(\.text).joined(separator: "\n")
         guard promptReferencesPreviousImage(text) else { return false }
-        return latestUsableImageRef(for: batch.handleId, service: batch.service, recentMediaRefs: state.recentMediaRefs ?? []) == nil
+        return latestEligibleRecentImage(for: batch.handleId, service: batch.service, in: state.recentMediaRefs ?? []) == nil
     }
 
     private func recoverPreviousImageReferenceIfNeeded(for batch: PendingBatch) async throws {
@@ -1636,13 +1636,12 @@ public final class BridgeService: @unchecked Sendable {
     }
 
     private func latestExistingImageRef(for handleId: String, service: String) -> RecentMediaRef? {
-        state.recentMediaRefs?.reversed().first { ref in
-            ref.handleId == handleId &&
-                ref.service == service &&
-                ref.kind == "image" &&
-                ref.exists &&
-                FileManager.default.fileExists(atPath: ref.path)
-        }
+        latestEligibleRecentImage(
+            for: handleId,
+            service: service,
+            in: state.recentMediaRefs ?? [],
+            requiresAppServerCompatibility: false
+        )
     }
 
     private func imageKindForPath(_ path: String) -> String? {
@@ -1651,15 +1650,12 @@ public final class BridgeService: @unchecked Sendable {
     }
 
     func hasUsableRecentMedia(direction: String, recipient: String, service: String) -> Bool {
-        state.recentMediaRefs?.contains(where: { ref in
-            ref.direction == direction &&
-                ref.handleId == recipient &&
-                ref.service == service &&
-                ref.kind == "image" &&
-                ref.exists &&
-                appServerSupportedLocalImagePath(ref.path) &&
-                FileManager.default.fileExists(atPath: ref.path)
-        }) == true
+        latestEligibleRecentImage(
+            for: recipient,
+            service: service,
+            direction: direction,
+            in: state.recentMediaRefs ?? []
+        ) != nil
     }
 
     private func handleCodexStreamEvent(_ event: CodexStreamEvent, jobId: String, threadKey: String, config: BridgeConfig, replySink: ReplySink, recipient: String, service: String) {
@@ -1966,7 +1962,7 @@ private struct CancelTransition {
     var cancelTaskJobId: String?
 }
 
-public func bridgeLocalCommandName(_ text: String) -> String? {
+internal func bridgeLocalCommandName(_ text: String) -> String? {
     let normalized = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     if ["/codex status", "/codex status verbose", "/codex open", "/codex history", "/codex automations", "/codex gates", "/codex gates verbose", "/codex trusted-gates", "/codex trusted-gates runbook", "/codex retry-last-send"].contains(normalized) || isCodexSmokeCommand(normalized) {
         return "/codex"
@@ -2040,7 +2036,7 @@ private func isRetryLastPromptText(_ text: String) -> Bool {
     return exact.contains(normalized)
 }
 
-public func configForPrompt(_ config: BridgeConfig, request: PromptRequest) -> BridgeConfig {
+internal func configForPrompt(_ config: BridgeConfig, request: PromptRequest) -> BridgeConfig {
     guard usesLongTaskTimeout(request.promptText) else { return config }
     var adjusted = config
     adjusted.timeoutMs = max(config.timeoutMs, config.sessionTtlMs)
@@ -2060,7 +2056,7 @@ public func configForPrompt(_ config: BridgeConfig, request: PromptRequest) -> B
 // TODO: Scope this digest to the sender for multi-sender setups, following
 // the dispatcher's precedent (its registry digest filters threads by
 // batch.handleId/service before prompting).
-public func bridgeContextDigest(state: BridgeState, staleAfterMs: Int, now: Date) -> String? {
+internal func bridgeContextDigest(state: BridgeState, staleAfterMs: Int, now: Date) -> String? {
     func describe(_ thread: BridgeThread) -> String {
         let summary = thread.summary?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         guard !summary.isEmpty else { return thread.displayName }
@@ -2091,12 +2087,12 @@ public func bridgeContextDigest(state: BridgeState, staleAfterMs: Int, now: Date
 }
 
 /// Prepends the digest exactly once, separated from the user prompt.
-public func promptTextWithBridgeContext(digest: String?, promptText: String) -> String {
+internal func promptTextWithBridgeContext(digest: String?, promptText: String) -> String {
     guard let digest, !digest.isEmpty else { return promptText }
     return "\(digest)\n\n\(promptText)"
 }
 
-public func usesLongTaskTimeout(_ promptText: String) -> Bool {
+internal func usesLongTaskTimeout(_ promptText: String) -> Bool {
     let text = promptText.lowercased()
     let longTaskHints = [
         "long-running",
@@ -2120,9 +2116,9 @@ public func usesLongTaskTimeout(_ promptText: String) -> Bool {
     return longTaskHints.contains { text.contains($0) }
 }
 
-public let missingInboundAttachmentDeferWindowSeconds: TimeInterval = 30
+internal let missingInboundAttachmentDeferWindowSeconds: TimeInterval = 30
 
-public func shouldDeferMessageForMissingAttachments(
+internal func shouldDeferMessageForMissingAttachments(
     _ message: MessageItem,
     now: Date,
     deferWindowSeconds: TimeInterval = missingInboundAttachmentDeferWindowSeconds
@@ -2139,21 +2135,21 @@ public func shouldDeferMessageForMissingAttachments(
 }
 
 /// Follow-up prompt queued when a 👎 lands on an idle thread's reply.
-public let tapbackRethinkPromptText = "The user rejected your previous answer with a thumbs-down. Stop and rethink the approach, then revise."
+internal let tapbackRethinkPromptText = "The user rejected your previous answer with a thumbs-down. Stop and rethink the approach, then revise."
 
 /// One-line acknowledgment texted (once per batch open) when an anchored
 /// message is queued behind a RUNNING thread's current job.
-public let steeringQueuedAckText = "(queued — applies when the current step finishes)"
+internal let steeringQueuedAckText = "(queued — applies when the current step finishes)"
 
-public let emptyTrustedSendersWarningText = "No trusted senders configured: the bridge is running but will ignore all inbound messages until one is added via Trusted Senders or mossctl."
+internal let emptyTrustedSendersWarningText = "No trusted senders configured: the bridge is running but will ignore all inbound messages until one is added via Trusted Senders or mossctl."
 
-public func shouldWarnEmptyTrustedSenders(config: BridgeConfig) -> Bool {
+internal func shouldWarnEmptyTrustedSenders(config: BridgeConfig) -> Bool {
     config.effectiveTrustedSenders.isEmpty
 }
 
-public let pollIdleBackoffThresholdTicks = 30
+internal let pollIdleBackoffThresholdTicks = 30
 
-public func nextPollIntervalMs(currentMs: Int, idleTicks: Int, config: BridgeConfig, hasPendingWork: Bool) -> Int {
+internal func nextPollIntervalMs(currentMs: Int, idleTicks: Int, config: BridgeConfig, hasPendingWork: Bool) -> Int {
     let base = config.pollIntervalMs
     guard config.effectivePollIdleBackoffEnabled, !hasPendingWork, idleTicks > pollIdleBackoffThresholdTicks else {
         return base
@@ -2163,13 +2159,13 @@ public func nextPollIntervalMs(currentMs: Int, idleTicks: Int, config: BridgeCon
     return min(cap, max(base, Int(grown.rounded())))
 }
 
-public let streamPublishLedgerTTLSeconds: TimeInterval = 7 * 24 * 60 * 60
+internal let streamPublishLedgerTTLSeconds: TimeInterval = 7 * 24 * 60 * 60
 
-public func streamPublishStatusIsTerminal(_ status: String) -> Bool {
+internal func streamPublishStatusIsTerminal(_ status: String) -> Bool {
     status == StreamPublishStatus.succeeded || status == StreamPublishStatus.failed
 }
 
-public func prunedStreamPublishLedger(
+internal func prunedStreamPublishLedger(
     _ ledger: [String: StreamPublishRecord],
     now: Date,
     maxAgeSeconds: TimeInterval = streamPublishLedgerTTLSeconds
@@ -2181,7 +2177,7 @@ public func prunedStreamPublishLedger(
     }
 }
 
-public func outgoingAttachmentsWereRequested(in promptText: String) -> Bool {
+internal func outgoingAttachmentsWereRequested(in promptText: String) -> Bool {
     let text = promptText.lowercased()
     let attachmentRequestHints = [
         "send me ",

@@ -1,11 +1,11 @@
 import Foundation
 
 extension BridgeState {
-    public func thread(forKey key: String) -> BridgeThread? {
+    package func thread(forKey key: String) -> BridgeThread? {
         threads?.first { $0.key == key }
     }
 
-    public func liveThreads(now: Date) -> [BridgeThread] {
+    package func liveThreads(now: Date) -> [BridgeThread] {
         (threads ?? []).filter { $0.isLive(now: now) }
     }
 
@@ -13,20 +13,20 @@ extension BridgeState {
     /// expiry is deliberately ignored: a thread whose `expiresAt` passes
     /// mid-job must keep holding its concurrency slot, or queued batches for
     /// the same key would pass drainQueue gating and clobber the running job.
-    public func runningThreadKeys() -> Set<String> {
+    package func runningThreadKeys() -> Set<String> {
         Set(runningThreads().map(\.key))
     }
 
     /// Threads currently running a job, oldest job first. Status renderers
     /// use `oldestRunningJob` where legacy output showed the singular
     /// "Active job" — the same value the retired mirror field held.
-    public func runningThreads() -> [BridgeThread] {
+    package func runningThreads() -> [BridgeThread] {
         (threads ?? [])
             .filter { $0.activeJob != nil && $0.closedAt == nil }
             .sorted { ($0.activeJob?.startedAt ?? "") < ($1.activeJob?.startedAt ?? "") }
     }
 
-    public var oldestRunningJob: ActiveJob? {
+    package var oldestRunningJob: ActiveJob? {
         runningThreads().first?.activeJob
     }
 
@@ -34,14 +34,14 @@ extension BridgeState {
     /// thread while it is open, otherwise the most recently active open
     /// thread. Nil when no open thread remains, so /codex open and /codex
     /// history stop advertising a resumable session.
-    public var primarySessionThread: BridgeThread? {
+    package var primarySessionThread: BridgeThread? {
         let open = (threads ?? []).filter { $0.closedAt == nil }
         return open.first { $0.key == "main" } ?? open.max { $0.lastActivityAt < $1.lastActivityAt }
     }
 
     /// Replaces or appends a thread as-is: the caller owns every timestamp,
     /// which is what migration and concurrent-save merge code rely on.
-    public mutating func upsertThread(_ thread: BridgeThread) {
+    package mutating func upsertThread(_ thread: BridgeThread) {
         var registry = threads ?? []
         if let index = registry.firstIndex(where: { $0.key == thread.key }) {
             registry[index] = thread
@@ -55,7 +55,7 @@ extension BridgeState {
     /// assigns to it is overwritten. Code that must preserve caller-supplied
     /// timestamps (merge, migration) should use `upsertThread` instead.
     @discardableResult
-    public mutating func updateThread(key: String, now: Date, _ update: (inout BridgeThread) -> Void) -> BridgeThread? {
+    package mutating func updateThread(key: String, now: Date, _ update: (inout BridgeThread) -> Void) -> BridgeThread? {
         guard var registry = threads, let index = registry.firstIndex(where: { $0.key == key }) else { return nil }
         update(&registry[index])
         registry[index].lastActivityAt = DateCodec.iso(now)
@@ -63,7 +63,7 @@ extension BridgeState {
         return registry[index]
     }
 
-    public mutating func closeThread(key: String, now: Date) {
+    package mutating func closeThread(key: String, now: Date) {
         _ = updateThread(key: key, now: now) { thread in
             thread.closedAt = DateCodec.iso(now)
             thread.activeJob = nil
@@ -71,7 +71,7 @@ extension BridgeState {
         }
     }
 
-    public mutating func expireIdleThreads(now: Date) {
+    package mutating func expireIdleThreads(now: Date) {
         guard var registry = threads else { return }
         for index in registry.indices where registry[index].activeJob == nil
             && registry[index].closedAt == nil
@@ -81,7 +81,7 @@ extension BridgeState {
         threads = registry
     }
 
-    public mutating func appendSentMessageRef(_ ref: SentMessageRef) {
+    package mutating func appendSentMessageRef(_ ref: SentMessageRef) {
         var index = sentMessageIndex ?? []
         index.removeAll { $0.guid == ref.guid }
         index.append(ref)
@@ -91,7 +91,7 @@ extension BridgeState {
         sentMessageIndex = index
     }
 
-    public func threadKey(forSentGuid guid: String) -> String? {
+    package func threadKey(forSentGuid guid: String) -> String? {
         sentMessageIndex?.last { $0.guid == guid }?.threadKey
     }
 
@@ -99,7 +99,7 @@ extension BridgeState {
     /// thread registry. This is the only code allowed to read
     /// `activeJob`/`pendingBatch`/`codexSession.sessionId` off `BridgeState`;
     /// after it runs the legacy fields are nil and never maintained again.
-    public mutating func migrateLegacySessionToThreadRegistryIfNeeded(recipient: String, service: String, now: Date) {
+    package mutating func migrateLegacySessionToThreadRegistryIfNeeded(recipient: String, service: String, now: Date) {
         // The fold runs even for already-migrated states: an older repair
         // build could stage a replay into the legacy singular slot on a
         // registry state, and nothing folds it steady-state anymore.

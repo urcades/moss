@@ -315,15 +315,12 @@ struct CodexMsgCtlSwift {
     }
 
     private static func hasUsableRecentMedia(direction: String, recipient: String, service: String, state: BridgeState) -> Bool {
-        state.recentMediaRefs?.contains(where: { ref in
-            ref.direction == direction &&
-                ref.handleId == recipient &&
-                ref.service == service &&
-                ref.kind == "image" &&
-                ref.exists &&
-                appServerSupportedLocalImagePath(ref.path) &&
-                FileManager.default.fileExists(atPath: ref.path)
-        }) == true
+        latestEligibleRecentImage(
+            for: recipient,
+            service: service,
+            direction: direction,
+            in: state.recentMediaRefs ?? []
+        ) != nil
     }
 
     private static func runTextSmoke(recipient: String, service: String, config: BridgeConfig) async throws {

@@ -1,13 +1,13 @@
 import Foundation
 
-public struct CodexAutomationRunResult: Equatable, Sendable {
-    public var automationId: String
-    public var sessionId: String
-    public var completedAt: String?
-    public var message: String
-    public var path: String
+package struct CodexAutomationRunResult: Equatable, Sendable {
+    package var automationId: String
+    package var sessionId: String
+    package var completedAt: String?
+    package var message: String
+    package var path: String
 
-    public init(automationId: String, sessionId: String, completedAt: String?, message: String, path: String) {
+    package init(automationId: String, sessionId: String, completedAt: String?, message: String, path: String) {
         self.automationId = automationId
         self.sessionId = sessionId
         self.completedAt = completedAt
@@ -16,23 +16,23 @@ public struct CodexAutomationRunResult: Equatable, Sendable {
     }
 }
 
-public struct CodexAutomationScanOptions: Equatable, Sendable {
-    public var sessionIdLowerBound: String?
-    public var maximumFilesToRead: Int?
+package struct CodexAutomationScanOptions: Equatable, Sendable {
+    package var sessionIdLowerBound: String?
+    package var maximumFilesToRead: Int?
 
-    public init(sessionIdLowerBound: String? = nil, maximumFilesToRead: Int? = nil) {
+    package init(sessionIdLowerBound: String? = nil, maximumFilesToRead: Int? = nil) {
         self.sessionIdLowerBound = sessionIdLowerBound
         self.maximumFilesToRead = maximumFilesToRead
     }
 }
 
-public struct CodexAutomationScanResult: Equatable, Sendable {
-    public var runs: [CodexAutomationRunResult]
-    public var candidateFileCount: Int
-    public var skippedFileCount: Int
-    public var readFileCount: Int
+package struct CodexAutomationScanResult: Equatable, Sendable {
+    package var runs: [CodexAutomationRunResult]
+    package var candidateFileCount: Int
+    package var skippedFileCount: Int
+    package var readFileCount: Int
 
-    public init(runs: [CodexAutomationRunResult], candidateFileCount: Int, skippedFileCount: Int, readFileCount: Int) {
+    package init(runs: [CodexAutomationRunResult], candidateFileCount: Int, skippedFileCount: Int, readFileCount: Int) {
         self.runs = runs
         self.candidateFileCount = candidateFileCount
         self.skippedFileCount = skippedFileCount
@@ -40,23 +40,23 @@ public struct CodexAutomationScanResult: Equatable, Sendable {
     }
 }
 
-public struct CodexAutomationForwardingResult: Equatable, Sendable {
-    public var scan: CodexAutomationScanResult
-    public var forwardedCount: Int
+package struct CodexAutomationForwardingResult: Equatable, Sendable {
+    package var scan: CodexAutomationScanResult
+    package var forwardedCount: Int
 
-    public init(scan: CodexAutomationScanResult, forwardedCount: Int) {
+    package init(scan: CodexAutomationScanResult, forwardedCount: Int) {
         self.scan = scan
         self.forwardedCount = forwardedCount
     }
 }
 
-public struct CodexAutomationFileSummary: Equatable, Sendable {
-    public var id: String
-    public var name: String
-    public var status: String
-    public var path: String
+package struct CodexAutomationFileSummary: Equatable, Sendable {
+    package var id: String
+    package var name: String
+    package var status: String
+    package var path: String
 
-    public init(id: String, name: String, status: String, path: String) {
+    package init(id: String, name: String, status: String, path: String) {
         self.id = id
         self.name = name
         self.status = status
@@ -64,19 +64,19 @@ public struct CodexAutomationFileSummary: Equatable, Sendable {
     }
 }
 
-public struct BridgeSmokeAutomationCleanupResult: Equatable, Sendable {
-    public var dryRun: Bool
-    public var targets: [CodexAutomationFileSummary]
-    public var changedPaths: [String]
+package struct BridgeSmokeAutomationCleanupResult: Equatable, Sendable {
+    package var dryRun: Bool
+    package var targets: [CodexAutomationFileSummary]
+    package var changedPaths: [String]
 
-    public init(dryRun: Bool, targets: [CodexAutomationFileSummary], changedPaths: [String]) {
+    package init(dryRun: Bool, targets: [CodexAutomationFileSummary], changedPaths: [String]) {
         self.dryRun = dryRun
         self.targets = targets
         self.changedPaths = changedPaths
     }
 }
 
-public func upsertCodexAutomationRoute(_ route: CodexAutomationRoute, into routes: [CodexAutomationRoute]) -> [CodexAutomationRoute] {
+internal func upsertCodexAutomationRoute(_ route: CodexAutomationRoute, into routes: [CodexAutomationRoute]) -> [CodexAutomationRoute] {
     var updated = routes
     if let index = updated.firstIndex(where: { $0.automationId == route.automationId }) {
         var existing = updated[index]
@@ -93,7 +93,7 @@ public func upsertCodexAutomationRoute(_ route: CodexAutomationRoute, into route
     return updated.sorted { $0.automationId < $1.automationId }
 }
 
-public func sanitizedAutomationMessage(_ text: String) -> String {
+internal func sanitizedAutomationMessage(_ text: String) -> String {
     let withoutDirectives = text
         .components(separatedBy: .newlines)
         .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("::") }
@@ -109,14 +109,14 @@ public func sanitizedAutomationMessage(_ text: String) -> String {
 
 /// One deliverable automation run, resolved against its route and (when the
 /// thread registry is migrated) the pinned registry thread anchoring it.
-public struct CodexAutomationDelivery: Sendable {
-    public var route: CodexAutomationRoute
-    public var run: CodexAutomationRunResult
+package struct CodexAutomationDelivery: Sendable {
+    package var route: CodexAutomationRoute
+    package var run: CodexAutomationRunResult
     /// Key of the route's pinned registry thread, or nil when the state has
     /// no thread registry yet (pre-migration) and the send stays un-anchored.
-    public var threadKey: String?
+    package var threadKey: String?
 
-    public init(route: CodexAutomationRoute, run: CodexAutomationRunResult, threadKey: String?) {
+    package init(route: CodexAutomationRoute, run: CodexAutomationRunResult, threadKey: String?) {
         self.route = route
         self.run = run
         self.threadKey = threadKey
@@ -128,7 +128,7 @@ public struct CodexAutomationDelivery: Sendable {
 /// standalone callers such as `codexmsgctl automation-forward`; the bridge
 /// helper passes its own applier so the mutation also lands in the service's
 /// in-memory state box.
-public typealias BridgeStateMutationApplier = ((inout BridgeState) -> Void) throws -> BridgeState
+package typealias BridgeStateMutationApplier = ((inout BridgeState) -> Void) throws -> BridgeState
 
 /// Forwards each newly completed automation run to its Messages route with
 /// **at-most-once** delivery semantics:
@@ -159,7 +159,7 @@ public typealias BridgeStateMutationApplier = ((inout BridgeState) -> Void) thro
 /// the plain `replySink.sendReply` behavior for standalone callers, whose
 /// sends stay un-indexed by design.
 @discardableResult
-public func forwardCompletedAutomationRunsOnce(
+package func forwardCompletedAutomationRunsOnce(
     paths: RuntimePaths,
     stores: RuntimeStores,
     replySink: any ReplySink,
@@ -224,7 +224,7 @@ public func forwardCompletedAutomationRunsOnce(
 /// missing or declares no non-empty `target_thread_id` (legacy cron
 /// automations), in which case the route's registry thread carries no
 /// Codex session until a reply-to-digest turn creates one.
-public func automationHeartbeatTargetThreadId(automationsDir: URL, automationId: String) -> String? {
+internal func automationHeartbeatTargetThreadId(automationsDir: URL, automationId: String) -> String? {
     let file = automationsDir.appendingPathComponent("\(automationId)/automation.toml")
     guard let text = try? String(contentsOf: file, encoding: .utf8) else { return nil }
     let target = tomlScalarValues(from: text)["target_thread_id"]?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -235,12 +235,12 @@ public func automationHeartbeatTargetThreadId(automationsDir: URL, automationId:
 /// A route is stale when its last delivered run — or, never delivered, its
 /// creation — is older than the threshold. An unparseable basis stamp fails
 /// open (not stale), matching the thread-expiry convention.
-public func codexAutomationRouteIsStale(_ route: CodexAutomationRoute, staleAfterMs: Int, now: Date) -> Bool {
+internal func codexAutomationRouteIsStale(_ route: CodexAutomationRoute, staleAfterMs: Int, now: Date) -> Bool {
     guard let basis = DateCodec.parse(route.lastDeliveredAt ?? route.createdAt) else { return false }
     return now.timeIntervalSince(basis) * 1_000 > Double(staleAfterMs)
 }
 
-public func staleAutomationWarningText(route: CodexAutomationRoute, now: Date) -> String {
+internal func staleAutomationWarningText(route: CodexAutomationRoute, now: Date) -> String {
     let age = plainWordsRelativeAge(of: route.lastDeliveredAt ?? route.createdAt, now: now)
     return "⚠️ 【\(route.name)】 hasn't produced a run since \(age). Check /codex automations or the Codex app."
 }
@@ -252,7 +252,7 @@ public func staleAutomationWarningText(route: CodexAutomationRoute, now: Date) -
 /// the forward-biased merge would resurrect a rolled-back stamp anyway).
 /// A successful delivery clears the stamp and re-arms the alarm.
 @discardableResult
-public func warnStaleAutomationRoutesOnce(
+internal func warnStaleAutomationRoutesOnce(
     stores: RuntimeStores,
     staleAfterMs: Int,
     now: Date = Date(),
@@ -319,9 +319,9 @@ private func rollBackAutomationDeliveryWatermark(
 /// How often the bridge re-scans `~/.codex/automations` for out-of-band
 /// automations (agent-created via CLI/files, or made in the Codex app)
 /// that have no route yet — once per few minutes, not per tick.
-public let codexAutomationAdoptionScanIntervalMs = 5 * 60 * 1_000
+internal let codexAutomationAdoptionScanIntervalMs = 5 * 60 * 1_000
 
-public func adoptedAutomationAnnouncementText(_ route: CodexAutomationRoute) -> String {
+internal func adoptedAutomationAnnouncementText(_ route: CodexAutomationRoute) -> String {
     "Watching new automation 【\(route.name)】 — results will arrive here."
 }
 
@@ -332,7 +332,7 @@ public func adoptedAutomationAnnouncementText(_ route: CodexAutomationRoute) -> 
 /// passes its state-box-aware applier (mutateStateAndSave) so the very
 /// same automation-forwarding pass sees the new routes; a route is only
 /// reported adopted when it is visible in the persisted state.
-public func adoptOutOfBandAutomationRoutes(
+internal func adoptOutOfBandAutomationRoutes(
     automationsDir: URL,
     stores: RuntimeStores,
     recipient: String,
@@ -368,7 +368,7 @@ public func adoptOutOfBandAutomationRoutes(
     return adopted
 }
 
-public func completedCodexAutomationRunScan(
+internal func completedCodexAutomationRunScan(
     in sessionsDir: URL,
     routes: [CodexAutomationRoute],
     options: CodexAutomationScanOptions? = nil,
@@ -424,7 +424,7 @@ public func completedCodexAutomationRunScan(
     )
 }
 
-public func completedCodexAutomationRun(in file: URL, routeIds: Set<String>) -> CodexAutomationRunResult? {
+internal func completedCodexAutomationRun(in file: URL, routeIds: Set<String>) -> CodexAutomationRunResult? {
     completedCodexAutomationRun(in: file, routeIds: routeIds, onRead: { _ in })
 }
 
@@ -482,7 +482,7 @@ private func completedCodexAutomationRun(
     return runs.sorted { $0.completedAt ?? "" < $1.completedAt ?? "" }.last
 }
 
-public func automationMetadata(at url: URL) -> (id: String, name: String, createdAt: String?)? {
+internal func automationMetadata(at url: URL) -> (id: String, name: String, createdAt: String?)? {
     guard let text = try? String(contentsOf: url, encoding: .utf8) else { return nil }
     let values = tomlScalarValues(from: text)
     guard let id = values["id"], let name = values["name"] else { return nil }
@@ -495,7 +495,7 @@ public func automationMetadata(at url: URL) -> (id: String, name: String, create
     return (id, name, createdAt)
 }
 
-public func activeBridgeSmokeAutomations(in automationsDir: URL) -> [CodexAutomationFileSummary] {
+package func activeBridgeSmokeAutomations(in automationsDir: URL) -> [CodexAutomationFileSummary] {
     automationFileSummaries(in: automationsDir)
         .filter { summary in
             isBridgeSmokeAutomation(summary) && summary.status != "INACTIVE"
@@ -506,7 +506,7 @@ public func activeBridgeSmokeAutomations(in automationsDir: URL) -> [CodexAutoma
         }
 }
 
-public func bridgeSmokeAutomationStatusText(_ summaries: [CodexAutomationFileSummary]) -> String {
+package func bridgeSmokeAutomationStatusText(_ summaries: [CodexAutomationFileSummary]) -> String {
     guard !summaries.isEmpty else {
         return "No active bridge smoke automations found."
     }
@@ -517,7 +517,7 @@ public func bridgeSmokeAutomationStatusText(_ summaries: [CodexAutomationFileSum
     return "warning: \(summaries.count) active bridge smoke automation(s): \(detail)\(suffix)"
 }
 
-public func deactivateActiveBridgeSmokeAutomations(in automationsDir: URL, dryRun: Bool) throws -> BridgeSmokeAutomationCleanupResult {
+package func deactivateActiveBridgeSmokeAutomations(in automationsDir: URL, dryRun: Bool) throws -> BridgeSmokeAutomationCleanupResult {
     let targets = activeBridgeSmokeAutomations(in: automationsDir)
     guard !dryRun else {
         return BridgeSmokeAutomationCleanupResult(dryRun: true, targets: targets, changedPaths: [])
@@ -535,7 +535,7 @@ public func deactivateActiveBridgeSmokeAutomations(in automationsDir: URL, dryRu
     return BridgeSmokeAutomationCleanupResult(dryRun: false, targets: targets, changedPaths: changedPaths)
 }
 
-public func bridgeSmokeAutomationCleanupStatusText(_ result: BridgeSmokeAutomationCleanupResult) -> String {
+package func bridgeSmokeAutomationCleanupStatusText(_ result: BridgeSmokeAutomationCleanupResult) -> String {
     guard !result.targets.isEmpty else {
         return "No active bridge smoke automations found."
     }

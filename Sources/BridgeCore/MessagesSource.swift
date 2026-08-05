@@ -1,31 +1,31 @@
 import Foundation
 
-public protocol MessageSource {
+package protocol MessageSource {
     func initializeCursor(state: inout BridgeState) async throws
     func fetchNewMessages(afterRowId: Int64) async throws -> [MessageItem]
 }
 
-public final class SQLiteMessageSource: MessageSource {
+package final class SQLiteMessageSource: MessageSource {
     private let dbPath: String
     private let trustedSenders: [String]
     private let homeDir: String
     private let runner: ProcessRunner
 
-    public init(dbPath: String, allowedSender: String, homeDir: String = NSHomeDirectory(), runner: ProcessRunner = ProcessRunner()) {
+    package init(dbPath: String, allowedSender: String, homeDir: String = NSHomeDirectory(), runner: ProcessRunner = ProcessRunner()) {
         self.dbPath = dbPath
         self.trustedSenders = normalizedTrustedSenderList([allowedSender])
         self.homeDir = homeDir
         self.runner = runner
     }
 
-    public init(dbPath: String, trustedSenders: [String], homeDir: String = NSHomeDirectory(), runner: ProcessRunner = ProcessRunner()) {
+    package init(dbPath: String, trustedSenders: [String], homeDir: String = NSHomeDirectory(), runner: ProcessRunner = ProcessRunner()) {
         self.dbPath = dbPath
         self.trustedSenders = normalizedTrustedSenderList(trustedSenders)
         self.homeDir = homeDir
         self.runner = runner
     }
 
-    public func initializeCursor(state: inout BridgeState) async throws {
+    package func initializeCursor(state: inout BridgeState) async throws {
         if state.lastProcessedRowId > 0 || state.lastProcessedGuid != nil { return }
         if let latest = try await latestMatchingMessage() {
             state.lastProcessedRowId = latest.rowId
@@ -33,7 +33,7 @@ public final class SQLiteMessageSource: MessageSource {
         }
     }
 
-    public func latestMatchingMessage() async throws -> (rowId: Int64, guid: String)? {
+    package func latestMatchingMessage() async throws -> (rowId: Int64, guid: String)? {
         let whereClause = senderWhereClause()
         let sql = """
         SELECT m.ROWID AS rowid, m.guid AS guid
@@ -54,7 +54,7 @@ public final class SQLiteMessageSource: MessageSource {
         return (id, guid)
     }
 
-    public func fetchNewMessages(afterRowId: Int64) async throws -> [MessageItem] {
+    package func fetchNewMessages(afterRowId: Int64) async throws -> [MessageItem] {
         let sql = """
         SELECT
           m.ROWID AS rowid,
@@ -149,7 +149,7 @@ public final class SQLiteMessageSource: MessageSource {
 
     private func attachment(from row: SQLiteRow) -> AttachmentRef? {
         guard let id = row.int64("attachmentId") else { return nil }
-        let absolutePath = normalizeAttachmentPath(row.string("filename"))
+        let absolutePath = normalizedAttachmentPath(row.string("filename"), homeDirectory: homeDir)
         let exists = absolutePath.map { FileManager.default.fileExists(atPath: $0) } ?? false
         let name = row.string("transferName") ?? absolutePath.map { URL(fileURLWithPath: $0).lastPathComponent }
         return AttachmentRef(
@@ -163,22 +163,16 @@ public final class SQLiteMessageSource: MessageSource {
         )
     }
 
-    private func normalizeAttachmentPath(_ filename: String?) -> String? {
-        guard let filename, !filename.isEmpty else { return nil }
-        if filename == "~" { return homeDir }
-        if filename.hasPrefix("~/") { return URL(fileURLWithPath: homeDir).appendingPathComponent(String(filename.dropFirst(2))).path }
-        return URL(fileURLWithPath: filename).standardized.path
-    }
 }
 
-public struct SQLiteRow: Decodable {
-    public var values: [String: SQLiteValue]
+package struct SQLiteRow: Decodable {
+    package var values: [String: SQLiteValue]
 
-    public init(from decoder: Decoder) throws {
+    package init(from decoder: Decoder) throws {
         values = try [String: SQLiteValue](from: decoder)
     }
 
-    public func string(_ key: String) -> String? {
+    package func string(_ key: String) -> String? {
         guard let value = values[key] else { return nil }
         switch value {
         case .string(let value): return value
@@ -188,7 +182,7 @@ public struct SQLiteRow: Decodable {
         }
     }
 
-    public func int64(_ key: String) -> Int64? {
+    package func int64(_ key: String) -> Int64? {
         guard let value = values[key] else { return nil }
         switch value {
         case .int(let value): return value
@@ -199,13 +193,13 @@ public struct SQLiteRow: Decodable {
     }
 }
 
-public enum SQLiteValue: Decodable {
+package enum SQLiteValue: Decodable {
     case string(String)
     case int(Int64)
     case double(Double)
     case null
 
-    public init(from decoder: Decoder) throws {
+    package init(from decoder: Decoder) throws {
         let container = try decoder.singleValueContainer()
         if container.decodeNil() { self = .null }
         else if let value = try? container.decode(Int64.self) { self = .int(value) }
@@ -214,13 +208,13 @@ public enum SQLiteValue: Decodable {
     }
 }
 
-public func appleTimestampToISO(_ rawValue: String?) -> String? {
+internal func appleTimestampToISO(_ rawValue: String?) -> String? {
     guard let rawValue, let ns = Int64(rawValue), ns != 0 else { return nil }
     let appleEpoch = Date(timeIntervalSince1970: 978_307_200)
     return DateCodec.iso(appleEpoch.addingTimeInterval(Double(ns) / 1_000_000_000))
 }
 
-public func classifyAttachment(mimeType: String?, uti: String?, absolutePath: String?) -> String {
+internal func classifyAttachment(mimeType: String?, uti: String?, absolutePath: String?) -> String {
     let mime = (mimeType ?? "").lowercased()
     let uti = (uti ?? "").lowercased()
     let ext = absolutePath.map { URL(fileURLWithPath: $0).pathExtension.lowercased() } ?? ""

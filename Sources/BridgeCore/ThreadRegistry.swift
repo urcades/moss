@@ -2,33 +2,33 @@ import Foundation
 
 /// Typed view of `BridgeThread.status` — stored raw so on-disk state keeps
 /// exact strings, mirroring the ActiveJobStatus pattern.
-public enum ThreadStatus: String, CaseIterable, Codable, Equatable, Sendable {
+package enum ThreadStatus: String, CaseIterable, Codable, Equatable, Sendable {
     case idle
     case running
     case waitingForUser
     case failed
 }
 
-public struct BridgeThread: Codable, Equatable, Sendable {
-    public var key: String
-    public var displayName: String
-    public var recipient: String
-    public var service: String
-    public var cwd: String?
-    public var codexThreadId: String?
+package struct BridgeThread: Codable, Equatable, Sendable {
+    package var key: String
+    package var displayName: String
+    package var recipient: String
+    package var service: String
+    package var cwd: String?
+    package var codexThreadId: String?
     /// Stable receipt-time routing identity for fixed Day/Night conversation
     /// tasks. Nil keeps pre-v0.10.0 and pinned automation records decodable.
-    public var timeSliceId: String?
-    public var status: String
-    public var summary: String?
-    public var createdAt: String
-    public var lastActivityAt: String
-    public var expiresAt: String?
-    public var pinned: Bool?
-    public var activeJob: ActiveJob?
-    public var closedAt: String?
+    package var timeSliceId: String?
+    package var status: String
+    package var summary: String?
+    package var createdAt: String
+    package var lastActivityAt: String
+    package var expiresAt: String?
+    package var pinned: Bool?
+    package var activeJob: ActiveJob?
+    package var closedAt: String?
 
-    public init(
+    package init(
         key: String,
         displayName: String,
         recipient: String,
@@ -62,55 +62,55 @@ public struct BridgeThread: Codable, Equatable, Sendable {
         self.closedAt = closedAt
     }
 
-    public var threadStatus: ThreadStatus { ThreadStatus(rawValue: status) ?? .idle }
+    package var threadStatus: ThreadStatus { ThreadStatus(rawValue: status) ?? .idle }
 
     /// An unparseable `expiresAt` fails open (never expires) by design.
-    public func isExpired(now: Date) -> Bool {
+    package func isExpired(now: Date) -> Bool {
         if pinned == true { return false }
         guard let expiresAt, let deadline = DateCodec.parse(expiresAt) else { return false }
         return deadline <= now
     }
 
-    public func isLive(now: Date) -> Bool {
+    package func isLive(now: Date) -> Bool {
         closedAt == nil && !isExpired(now: now)
     }
 }
 
 /// Typed view of `SentMessageRef.kind` — stored raw so on-disk state keeps
 /// exact strings, mirroring the ThreadStatus pattern.
-public enum SentMessageKind: String, CaseIterable, Codable, Equatable, Sendable {
+package enum SentMessageKind: String, CaseIterable, Codable, Equatable, Sendable {
     case reply
     case progress
     case question
     case automation
 }
 
-public struct SentMessageRef: Codable, Equatable, Sendable {
-    public var guid: String
-    public var threadKey: String
-    public var sentAt: String
-    public var kind: String
+package struct SentMessageRef: Codable, Equatable, Sendable {
+    package var guid: String
+    package var threadKey: String
+    package var sentAt: String
+    package var kind: String
 
-    public init(guid: String, threadKey: String, sentAt: String, kind: String) {
+    package init(guid: String, threadKey: String, sentAt: String, kind: String) {
         self.guid = guid
         self.threadKey = threadKey
         self.sentAt = sentAt
         self.kind = kind
     }
 
-    public init(guid: String, threadKey: String, sentAt: String, kind: SentMessageKind) {
+    package init(guid: String, threadKey: String, sentAt: String, kind: SentMessageKind) {
         self.init(guid: guid, threadKey: threadKey, sentAt: sentAt, kind: kind.rawValue)
     }
 
-    public var messageKind: SentMessageKind? { SentMessageKind(rawValue: kind) }
+    package var messageKind: SentMessageKind? { SentMessageKind(rawValue: kind) }
 }
 
 /// Bounds the `BridgeState.sentMessageIndex` ring buffer of bridge-sent
 /// message GUIDs used for inline-reply/tapback anchoring.
-public let maxSentMessageIndexEntries = 200
+internal let maxSentMessageIndexEntries = 200
 
 /// Reserved keys that slug generation must never produce for new threads.
-public let reservedThreadKeys: Set<String> = ["desktop"]
+internal let reservedThreadKeys: Set<String> = ["desktop"]
 
 /// Builds a stable thread key from a prompt preview: whole words are
 /// kebab-cased and accumulated up to a 32-char base cap (a first word longer
@@ -118,7 +118,7 @@ public let reservedThreadKeys: Set<String> = ["desktop"]
 /// fallback only for empty/unslugable previews. Collisions with existing or
 /// reserved keys append a counter suffix (-2, -3, …), which may exceed the
 /// base cap deliberately.
-public func threadKeySlug(from preview: String, existingKeys: some Collection<String>) -> String {
+internal func threadKeySlug(from preview: String, existingKeys: some Collection<String>) -> String {
     let lowered = preview.lowercased()
     let scalars = lowered.unicodeScalars.map { scalar -> Character in
         CharacterSet.alphanumerics.contains(scalar) ? Character(scalar) : " "
@@ -143,7 +143,7 @@ public func threadKeySlug(from preview: String, existingKeys: some Collection<St
 
 /// Apple's six built-in tapback add-codes. Type 2006 carries a custom emoji
 /// in `associated_message_emoji`; removal events mirror these as 3000-3006.
-public enum TapbackKind: Int, Sendable {
+package enum TapbackKind: Int, Sendable {
     case loved = 2000
     case liked = 2001
     case disliked = 2002
@@ -152,17 +152,17 @@ public enum TapbackKind: Int, Sendable {
     case questioned = 2005
 }
 
-public enum TapbackAction: String, Sendable {
+package enum TapbackAction: String, Sendable {
     case added
     case removed
 }
 
-public struct TapbackEvent: Equatable, Sendable {
-    public var action: TapbackAction
-    public var kind: TapbackKind?
-    public var reaction: String
+package struct TapbackEvent: Equatable, Sendable {
+    package var action: TapbackAction
+    package var kind: TapbackKind?
+    package var reaction: String
 
-    public init?(associatedMessageType: Int?, emoji: String?) {
+    package init?(associatedMessageType: Int?, emoji: String?) {
         guard let type = associatedMessageType else { return nil }
         let addCode: Int
         switch type {
@@ -194,7 +194,7 @@ private extension String {
 }
 
 /// Messages stores tapback targets as "p:<part>/<guid>"; strip the part prefix.
-public func normalizedAssociatedMessageGuid(_ raw: String?) -> String? {
+internal func normalizedAssociatedMessageGuid(_ raw: String?) -> String? {
     guard let raw, !raw.isEmpty else { return nil }
     if let slash = raw.firstIndex(of: "/"), raw.hasPrefix("p:") {
         return String(raw[raw.index(after: slash)...])

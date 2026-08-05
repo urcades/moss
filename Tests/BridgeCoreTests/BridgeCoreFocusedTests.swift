@@ -1,4 +1,4 @@
-import BridgeCore
+@testable import BridgeCore
 import Foundation
 import Testing
 
@@ -861,8 +861,8 @@ struct BridgeCoreFocusedTests {
         VALUES (11, 'multi-attachment', 'Here are files', 0, 0, 'iMessage', 1);
         INSERT INTO attachment (ROWID, transfer_name, filename, mime_type, uti, transfer_state)
         VALUES
-          (101, 'paper.pdf', \(sqliteStringLiteral(pdf.path)), 'application/pdf', 'com.adobe.pdf', 5),
-          (102, 'archive.weird', \(sqliteStringLiteral(unsupported.path)), 'application/octet-stream', 'public.data', 5);
+          (101, 'paper.pdf', \(sqlQuotedLiteral(pdf.path)), 'application/pdf', 'com.adobe.pdf', 5),
+          (102, 'archive.weird', \(sqlQuotedLiteral(unsupported.path)), 'application/octet-stream', 'public.data', 5);
         INSERT INTO message_attachment_join (message_id, attachment_id)
         VALUES (11, 101), (11, 102);
         """)
@@ -952,7 +952,7 @@ struct BridgeCoreFocusedTests {
         let request = buildPromptRequest(from: batch, recentMediaRefs: [olderSupported, newerUnsupported])
 
         try expect(request.attachments.map(\.absolutePath) == [supportedPath], "previous image reference skips unsupported newer image and attaches older compatible image")
-        try expect(latestUsableImageRef(for: "+1", service: "iMessage", recentMediaRefs: [newerUnsupported]) == nil, "unsupported recent image is not usable for app-server image input")
+        try expect(latestEligibleRecentImage(for: "+1", service: "iMessage", in: [newerUnsupported]) == nil, "unsupported recent image is not usable for app-server image input")
         try expect(recentMediaRefsStatusText([newerUnsupported]).contains("app-server-unsupported"), "status marks unsupported image refs")
     }
 
@@ -3003,7 +3003,7 @@ struct BridgeCoreFocusedTests {
         var config = defaultBridgeConfig(paths: testPaths(), codexCommand: "/bin/echo")
         config.timeoutMs = 1_000
         let backend = CodexAppServerBackend(config: config, paths: testPaths()) { fake }
-        let eventCollector = CodexEventCollector()
+        let eventCollector = SynchronizedCollector<CodexStreamEvent>()
         let response = try await backend.invoke(PromptRequest(promptText: "hello", attachments: []), sessionId: nil) { event in
             eventCollector.append(event)
         }
@@ -3288,7 +3288,7 @@ struct BridgeCoreFocusedTests {
         ])
         var config = defaultBridgeConfig(paths: testPaths(), codexCommand: "/bin/echo")
         config.timeoutMs = 1_000
-        let callbackMethods = StringCollector()
+        let callbackMethods = SynchronizedCollector<String>()
         let backend = CodexAppServerBackend(
             config: config,
             paths: testPaths(),
@@ -3328,7 +3328,7 @@ struct BridgeCoreFocusedTests {
         var config = defaultBridgeConfig(paths: testPaths(), codexCommand: "/bin/echo")
         config.timeoutMs = 1_000
         let backend = CodexAppServerBackend(config: config, paths: testPaths()) { fake }
-        let eventCollector = CodexEventCollector()
+        let eventCollector = SynchronizedCollector<CodexStreamEvent>()
 
         do {
             _ = try await backend.invoke(PromptRequest(promptText: "Exercise structured prompt callbacks.", attachments: []), sessionId: nil) { event in
@@ -3386,7 +3386,7 @@ struct BridgeCoreFocusedTests {
         var config = defaultBridgeConfig(paths: testPaths(), codexCommand: "/bin/echo")
         config.timeoutMs = 1_000
         let backend = CodexAppServerBackend(config: config, paths: testPaths()) { fake }
-        let eventCollector = CodexEventCollector()
+        let eventCollector = SynchronizedCollector<CodexStreamEvent>()
 
         do {
             _ = try await backend.invoke(PromptRequest(promptText: "Exercise unsupported server request.", attachments: []), sessionId: nil) { event in
@@ -3519,9 +3519,11 @@ struct BridgeCoreFocusedTests {
     private static func testCodexProgressSummaryHandlesAppServerNotifications() throws {
         try expect(codexProgressSummary(from: ["method": "turn/started", "params": ["turnId": "turn-1"]]) == "Codex turn started.", "turn started summary")
         try expect(codexProgressSummary(from: ["method": "item/started", "params": ["item": ["type": "mcp_tool_call", "tool": "computer-use"]]]) == "Started computer-use", "tool started summary")
-        let parser = CodexStreamParser()
-        let events = parser.consume(#"{"method":"item/completed","params":{"item":{"type":"command_execution","command":"swift test","status":"completed"}}}"# + "\n", stream: .stdout)
-        try expect(events == [.progress("Completed swift test (completed)")], "parser emits app-server progress")
+        let summary = codexProgressSummary(from: [
+            "method": "item/completed",
+            "params": ["item": ["type": "command_execution", "command": "swift test", "status": "completed"]]
+        ])
+        try expect(summary == "Completed swift test (completed)", "app-server progress formatter emits command completion")
     }
 
     private static func testCodexProgressSummaryUsesCommentaryText() throws {
@@ -4848,40 +4850,6 @@ private final class FakeCodexAppServerConnection: CodexAppServerConnection, @unc
     }
 }
 
-private final class CodexEventCollector: @unchecked Sendable {
-    private let lock = NSLock()
-    private var events: [CodexStreamEvent] = []
-
-    func append(_ event: CodexStreamEvent) {
-        lock.lock()
-        events.append(event)
-        lock.unlock()
-    }
-
-    func snapshot() -> [CodexStreamEvent] {
-        lock.lock()
-        defer { lock.unlock() }
-        return events
-    }
-}
-
-private final class StringCollector: @unchecked Sendable {
-    private let lock = NSLock()
-    private var values: [String] = []
-
-    func append(_ value: String) {
-        lock.lock()
-        values.append(value)
-        lock.unlock()
-    }
-
-    func snapshot() -> [String] {
-        lock.lock()
-        defer { lock.unlock() }
-        return values
-    }
-}
-
 private final class FakeProgressCodexBackend: CodexBackend {
     let events: [CodexStreamEvent]
     let response: String
@@ -5222,21 +5190,7 @@ private func parseStreamPublishResultForTest(_ json: String) throws -> StreamPub
 }
 
 func testPaths() -> RuntimePaths {
-    let root = URL(fileURLWithPath: NSTemporaryDirectory())
-        .appendingPathComponent("MessagesCodexBridgeTests")
-        .appendingPathComponent(UUID().uuidString)
-    let appSupport = root.appendingPathComponent("app-support")
-    let logs = root.appendingPathComponent("logs")
-    let launchAgents = root.appendingPathComponent("launch-agents")
-    return RuntimePaths.current(
-        projectRoot: root,
-        environment: [
-            "MESSAGES_LLM_BRIDGE_HOME": appSupport.path,
-            "MESSAGES_LLM_BRIDGE_LOG_DIR": logs.path,
-            "MESSAGES_LLM_BRIDGE_LAUNCH_AGENTS_DIR": launchAgents.path,
-            "CODEX_HOME": root.appendingPathComponent(".codex").path
-        ]
-    )
+    makeTestRuntimePaths()
 }
 
 func makeSmokeMessagesDb(paths: RuntimePaths) throws -> URL {
