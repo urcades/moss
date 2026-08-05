@@ -116,12 +116,14 @@ public final class BridgeService: @unchecked Sendable {
         try stores.state.save(state)
     }
 
-    public func runForever() async throws {
-        defer { metrics.flushForCleanShutdown() }
+    public func runForever(
+        termination: RuntimeTerminationController = RuntimeTerminationController()
+    ) async throws {
         try await initialize()
         var idleTicks = 0
         var currentIntervalMs = 0
-        while !stopped {
+        try await runOrderlyRuntimeLoop(termination: termination) {
+            guard !self.stopped else { return nil }
             let didMeaningfulWork = try await tick()
             let config = try stores.config.load()
             idleTicks = didMeaningfulWork ? 0 : idleTicks + 1
@@ -134,14 +136,14 @@ public final class BridgeService: @unchecked Sendable {
                 config: config,
                 hasPendingWork: didMeaningfulWork
             )
-            try await Task.sleep(nanoseconds: UInt64(currentIntervalMs) * 1_000_000)
+            guard !self.stopped else { return nil }
+            return UInt64(currentIntervalMs) * 1_000_000
         }
     }
 
     public func stop() {
         stopped = true
         cancelAllActiveCodexTasks()
-        metrics.flushForCleanShutdown()
     }
 
     private func registerActiveCodexTask(jobId: String, task: Task<Void, Never>) {
@@ -173,13 +175,14 @@ public final class BridgeService: @unchecked Sendable {
 
     @discardableResult
     public func tick() async throws -> Bool {
-        let tickStartedAt = tickUptimeNanoseconds()
-        var meaningful = false
-        defer {
-            let endedAt = tickUptimeNanoseconds()
-            metrics.recordTick(meaningful: meaningful, durationNanoseconds: endedAt &- tickStartedAt)
-            metrics.flushIfDue()
-        }
+        try await measureBridgeRuntimeTick(
+            metrics: metrics,
+            uptimeNanoseconds: tickUptimeNanoseconds,
+            operation: performTick
+        )
+    }
+
+    private func performTick() async throws -> Bool {
         let config = try stores.config.load()
         try await expireAndRecover(config: config)
         let fetchedMessages = try await processInboundMessages(config: config)
@@ -189,8 +192,7 @@ public final class BridgeService: @unchecked Sendable {
         maybeStartCodexSurfaceCheck(config: config)
         try pruneExpiredStreamPublishLedger()
         try saveStateSnapshot()
-        meaningful = fetchedMessages || ranQueuedJobs || hasPendingTickWork(stateBox.snapshot())
-        return meaningful
+        return fetchedMessages || ranQueuedJobs || hasPendingTickWork(stateBox.snapshot())
     }
 
     private func expireAndRecover(config: BridgeConfig) async throws {

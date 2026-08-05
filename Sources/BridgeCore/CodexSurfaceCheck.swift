@@ -423,18 +423,23 @@ public func runCodexSurfaceCheck(
         .flatMap { $0.isEmpty ? nil : $0 }
     let outDir = tmpDir.appendingPathComponent("codex-surface-\(UUID().uuidString)")
     var createdTemporaryDirectory = false
+    var ownedTemporaryFiles: [(url: URL, bytes: UInt64)] = []
     defer {
         if createdTemporaryDirectory {
-            let bytes = aggregateRegularFileBytes(in: outDir)
-            metrics.recordTemporaryFileCreated(bytes: bytes)
+            if ownedTemporaryFiles.isEmpty {
+                ownedTemporaryFiles = bridgeOwnedTemporaryFiles(in: outDir)
+                recordBridgeOwnedTemporaryFilesCreated(ownedTemporaryFiles, metrics: metrics)
+            }
             try? FileManager.default.removeItem(at: outDir)
-            metrics.recordTemporaryFileRemoved(bytes: bytes)
+            recordBridgeOwnedTemporaryFilesRemovedIfConfirmed(ownedTemporaryFiles, metrics: metrics)
         }
     }
     do {
         try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
         createdTemporaryDirectory = true
         _ = try await runner.run(codexCommand, ["app-server", "generate-json-schema", "--out", outDir.path], timeoutMs: timeoutMs)
+        ownedTemporaryFiles = bridgeOwnedTemporaryFiles(in: outDir)
+        recordBridgeOwnedTemporaryFilesCreated(ownedTemporaryFiles, metrics: metrics)
     } catch let error as ProcessRunnerError {
         switch error {
         case .nonZero(_, let result):
@@ -464,21 +469,6 @@ public func runCodexSurfaceCheck(
     } catch {
         return .generationFailed(detail: String(describing: error), version: version)
     }
-}
-
-private func aggregateRegularFileBytes(in directory: URL) -> UInt64 {
-    guard let enumerator = FileManager.default.enumerator(
-        at: directory,
-        includingPropertiesForKeys: [.isRegularFileKey, .fileSizeKey],
-        options: [.skipsHiddenFiles]
-    ) else { return 0 }
-    var total: UInt64 = 0
-    for case let file as URL in enumerator {
-        guard let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey]),
-              values.isRegularFile == true else { continue }
-        total &+= UInt64(max(0, values.fileSize ?? 0))
-    }
-    return total
 }
 
 /// Older codex builds reject the subcommand with a usage error; match the

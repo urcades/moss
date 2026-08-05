@@ -9,23 +9,26 @@ struct MessagesCodexPermissionBroker {
         let paths = RuntimePaths.current()
         let metrics = RuntimeMetricsRecorder(role: .broker, snapshotDirectory: paths.runtimeMetricsDir)
         RuntimeMetricsRegistry.configure(metrics)
-        defer { metrics.flushForCleanShutdown() }
         let stores = RuntimeStores(paths: paths)
         let config = ((try? stores.config.load()) ?? defaultBridgeConfig(paths: paths)).effectivePermissionBroker
         let broker = PermissionBroker(paths: paths, config: config, metrics: metrics)
+        let termination = RuntimeTerminationController()
+        let signalObserver = RuntimeTerminationSignalObserver(termination: termination)
+        defer { signalObserver.cancel() }
 
-        if CommandLine.arguments.contains("--dry-run-scan") {
-            broker.scan(dryRun: true)
-            return
+        await runRuntimeMetricsLifecycle(metrics: metrics) {
+            if CommandLine.arguments.contains("--dry-run-scan") {
+                broker.scan(dryRun: true)
+            } else if CommandLine.arguments.contains("--once") {
+                broker.scan(dryRun: false)
+            } else {
+                await broker.runForever(termination: termination)
+            }
         }
-        if CommandLine.arguments.contains("--once") {
-            broker.scan(dryRun: false)
-            return
-        }
-        await broker.runForever()
     }
 }
 
+@MainActor
 private final class PermissionBroker {
     private let paths: RuntimePaths
     private let config: PermissionBrokerConfig
@@ -39,13 +42,14 @@ private final class PermissionBroker {
         self.metrics = metrics
     }
 
-    func runForever() async {
-        defer { metrics.flushForCleanShutdown() }
-        while true {
-            autoreleasepool {
-                scan(dryRun: false)
+    nonisolated func runForever(termination: RuntimeTerminationController) async {
+        try? await runOrderlyRuntimeLoop(termination: termination) {
+            await MainActor.run {
+                autoreleasepool {
+                    self.scan(dryRun: false)
+                }
+                return UInt64(max(self.config.scanIntervalMs, 100)) * 1_000_000
             }
-            try? await Task.sleep(nanoseconds: UInt64(max(config.scanIntervalMs, 100)) * 1_000_000)
         }
     }
 

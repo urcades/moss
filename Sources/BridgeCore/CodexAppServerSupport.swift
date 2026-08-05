@@ -1477,7 +1477,12 @@ public func probeCodexCapabilities(command: String, runner: ProcessRunner = Proc
 
     let appServerAvailable = (try? await runner.run(command, ["app-server", "--help"], timeoutMs: 10_000)) != nil
     let remoteControlAvailable = (try? await runner.run(command, ["remote-control", "--help"], timeoutMs: 10_000)) != nil
-    let threadReadAvailable = await codexThreadReadAvailable(command: command, runner: runner, paths: paths)
+    let threadReadAvailable = await codexThreadReadAvailable(
+        command: command,
+        runner: runner,
+        paths: paths,
+        metrics: RuntimeMetricsRegistry.current
+    )
     var inventory: CodexToolInventory?
 
     if !appServerAvailable {
@@ -1887,13 +1892,28 @@ private final class CodexTimeoutResumeOnce: @unchecked Sendable {
     }
 }
 
-private func codexThreadReadAvailable(command: String, runner: ProcessRunner, paths: RuntimePaths) async -> Bool {
+private func codexThreadReadAvailable(
+    command: String,
+    runner: ProcessRunner,
+    paths: RuntimePaths,
+    metrics: any RuntimeMetricsRecording
+) async -> Bool {
     let tmp = paths.tmpDir.appendingPathComponent("codex-app-server-schema-\(UUID().uuidString)")
     try? FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
-    defer { try? FileManager.default.removeItem(at: tmp) }
+    var ownedTemporaryFiles: [(url: URL, bytes: UInt64)] = []
+    defer {
+        if ownedTemporaryFiles.isEmpty {
+            ownedTemporaryFiles = bridgeOwnedTemporaryFiles(in: tmp)
+            recordBridgeOwnedTemporaryFilesCreated(ownedTemporaryFiles, metrics: metrics)
+        }
+        try? FileManager.default.removeItem(at: tmp)
+        recordBridgeOwnedTemporaryFilesRemovedIfConfirmed(ownedTemporaryFiles, metrics: metrics)
+    }
     guard (try? await runner.run(command, ["app-server", "generate-ts", "--out", tmp.path], timeoutMs: 20_000)) != nil else {
         return false
     }
+    ownedTemporaryFiles = bridgeOwnedTemporaryFiles(in: tmp)
+    recordBridgeOwnedTemporaryFilesCreated(ownedTemporaryFiles, metrics: metrics)
     let clientRequest = tmp.appendingPathComponent("ClientRequest.ts")
     guard let text = try? String(contentsOf: clientRequest, encoding: .utf8) else {
         return false

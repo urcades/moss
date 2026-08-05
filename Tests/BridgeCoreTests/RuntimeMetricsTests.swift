@@ -95,7 +95,7 @@ struct RuntimeMetricsTests {
             writer: writer
         )
         let broker = RuntimeMetricsRecorder(
-            role: .broker,
+            role: .helper,
             snapshotDirectory: directory,
             processIdentifier: 200,
             now: clock.now,
@@ -118,7 +118,7 @@ struct RuntimeMetricsTests {
         broker.flushForCleanShutdown()
         helper.flushForCleanShutdown()
         #expect(writes.value.count == 3)
-        #expect(Set(writes.value.map(\.lastPathComponent)) == ["helper-100.json", "broker-200.json"])
+        #expect(Set(writes.value.map(\.lastPathComponent)) == ["helper-100.json", "helper-200.json"])
 
         let snapshots = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
             .filter { $0.pathExtension == "json" }
@@ -126,11 +126,11 @@ struct RuntimeMetricsTests {
         let roles = try Set(snapshots.map { url in
             try JSONDecoder().decode(RuntimeMetricsSnapshot.self, from: Data(contentsOf: url)).processRole
         })
-        #expect(roles == [.helper, .broker])
+        #expect(roles == [.helper])
     }
 
     @Test
-    func snapshotOutputIsAtomicRestrictiveAndPrivate() throws {
+    func snapshotOutputIsAtomicRestrictiveAndPrivate() async throws {
         let directory = temporaryMetricsDirectory()
         let recorder = RuntimeMetricsRecorder(
             role: .cli,
@@ -139,8 +139,16 @@ struct RuntimeMetricsTests {
             processStartedAt: Date(timeIntervalSince1970: 1_600_000_000),
             now: { Date(timeIntervalSince1970: 1_700_000_000) }
         )
-        recorder.recordAutomationScan(filesEnumerated: 1, filesOpened: 1, rolloutBytesRead: 20)
-        recorder.recordProcessOutput(stdoutBytes: 8, stderrBytes: 9)
+        let sentinelPath = directory.appendingPathComponent("private-secret-rollout.jsonl")
+        let sentinelText = "SENSITIVE MESSAGE TEXT +15551234567"
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try Data(sentinelText.utf8).write(to: sentinelPath)
+        recordBridgeOwnedTemporaryFileWrite(at: sentinelPath, previousBytes: nil, metrics: recorder)
+        _ = try await ProcessRunner(metrics: recorder).run(
+            "/usr/bin/printf",
+            ["%s%s", "--secret-argument", sentinelText]
+        )
+        recorder.recordAutomationScan(filesEnumerated: 1, filesOpened: 1, rolloutBytesRead: UInt64(sentinelText.utf8.count))
         recorder.flushForCleanShutdown()
 
         let url = directory.appendingPathComponent("cli-300.json")
@@ -152,11 +160,13 @@ struct RuntimeMetricsTests {
         #expect(snapshot.generatedAt == Date(timeIntervalSince1970: 1_700_000_000))
         let mode = try FileManager.default.attributesOfItem(atPath: url.path)[.posixPermissions] as? NSNumber
         #expect(mode?.intValue == 0o600)
+        let directoryMode = try FileManager.default.attributesOfItem(atPath: directory.path)[.posixPermissions] as? NSNumber
+        #expect(directoryMode?.intValue == 0o700)
         let names = try FileManager.default.contentsOfDirectory(atPath: directory.path)
-        #expect(names == ["cli-300.json"])
+        #expect(Set(names) == ["cli-300.json", "private-secret-rollout.jsonl"])
 
         let encoded = String(decoding: data, as: UTF8.self)
-        for sentinel in ["/Users/secret/private.jsonl", "SENSITIVE MESSAGE TEXT", "+15551234567", "--secret-argument"] {
+        for sentinel in [sentinelPath.path, "private-secret-rollout.jsonl", "SENSITIVE MESSAGE TEXT", "+15551234567", "--secret-argument"] {
             #expect(!encoded.contains(sentinel))
         }
         for forbiddenKey in ["path", "filename", "message", "sender", "recipient", "prompt", "arguments", "stdoutContent", "stderrContent"] {
@@ -186,6 +196,136 @@ struct RuntimeMetricsTests {
         recorder.flushForCleanShutdown()
         #expect(attempts.value == 2)
         #expect(recorder.snapshot().metrics.tickCount == 1)
+    }
+
+    @Test
+    func orderlyLifecycleFlushesExactlyOnceAndFailureDoesNotFlush() async throws {
+        let directory = temporaryMetricsDirectory()
+        let writes = LockedValue(0)
+        let recorder = RuntimeMetricsRecorder(
+            role: .helper,
+            snapshotDirectory: directory,
+            processIdentifier: 401,
+            writer: { data, url in
+                writes.withValue { $0 += 1 }
+                try RuntimeMetricsRecorder.atomicSnapshotWriter(data, url)
+            }
+        )
+        let termination = RuntimeTerminationController()
+        var iterations = 0
+        try await runRuntimeMetricsLifecycle(metrics: recorder) {
+            try await runOrderlyRuntimeLoop(
+                termination: termination,
+                sleep: { _ in throw TestMetricsError.unexpectedSleep }
+            ) {
+                iterations += 1
+                termination.requestTermination()
+                return 1
+            }
+        }
+        #expect(iterations == 1)
+        #expect(writes.value == 1)
+
+        let failingWrites = LockedValue(0)
+        let failingRecorder = RuntimeMetricsRecorder(
+            role: .helper,
+            snapshotDirectory: directory,
+            processIdentifier: 402,
+            writer: { _, _ in failingWrites.withValue { $0 += 1 } }
+        )
+        do {
+            try await runRuntimeMetricsLifecycle(metrics: failingRecorder) {
+                throw TestMetricsError.expectedRuntimeFailure
+            }
+            Issue.record("Expected runtime failure to escape the lifecycle boundary")
+        } catch TestMetricsError.expectedRuntimeFailure {
+            // Expected: failed helper work is not a clean shutdown.
+        }
+        #expect(failingWrites.value == 0)
+    }
+
+    @Test
+    func ownedTemporaryFilesTrackCreationOverwriteAndConfirmedRemoval() throws {
+        let directory = temporaryMetricsDirectory()
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let file = directory.appendingPathComponent("owned-private-file.txt")
+        let recorder = RuntimeMetricsRecorder(role: .helper, snapshotDirectory: directory, processIdentifier: 403)
+
+        try Data(repeating: 1, count: 10).write(to: file)
+        recordBridgeOwnedTemporaryFileWrite(at: file, previousBytes: nil, metrics: recorder)
+        #expect(recorder.snapshot().metrics.temporaryFilesCreated == 1)
+        #expect(recorder.snapshot().metrics.temporaryFilesCurrent == 1)
+        #expect(recorder.snapshot().metrics.temporaryFileBytesCurrent == 10)
+
+        try Data(repeating: 2, count: 4).write(to: file)
+        recordBridgeOwnedTemporaryFileWrite(at: file, previousBytes: 10, metrics: recorder)
+        #expect(recorder.snapshot().metrics.temporaryFilesCreated == 1)
+        #expect(recorder.snapshot().metrics.temporaryFilesCurrent == 1)
+        #expect(recorder.snapshot().metrics.temporaryFileBytesCurrent == 4)
+
+        recordBridgeOwnedTemporaryFileRemovalIfConfirmed(at: file, previousBytes: 4, metrics: recorder)
+        #expect(recorder.snapshot().metrics.temporaryFilesRemoved == 0)
+        #expect(recorder.snapshot().metrics.temporaryFilesCurrent == 1)
+        #expect(recorder.snapshot().metrics.temporaryFileBytesCurrent == 4)
+
+        try FileManager.default.removeItem(at: file)
+        recordBridgeOwnedTemporaryFileRemovalIfConfirmed(at: file, previousBytes: 4, metrics: recorder)
+        #expect(recorder.snapshot().metrics.temporaryFilesRemoved == 1)
+        #expect(recorder.snapshot().metrics.temporaryFilesCurrent == 0)
+        #expect(recorder.snapshot().metrics.temporaryFileBytesCurrent == 0)
+    }
+
+    @Test
+    func concurrentReadersSeeOnlyCompleteAtomicSnapshots() throws {
+        let directory = temporaryMetricsDirectory()
+        let recorder = RuntimeMetricsRecorder(role: .helper, snapshotDirectory: directory, processIdentifier: 404)
+        recorder.recordTick(meaningful: false, durationNanoseconds: 1)
+        recorder.flushForCleanShutdown()
+        let url = directory.appendingPathComponent("helper-404.json")
+        let failures = LockedValue<[String]>([])
+
+        DispatchQueue.concurrentPerform(iterations: 200) { index in
+            if index.isMultiple(of: 2) {
+                recorder.recordTick(meaningful: true, durationNanoseconds: UInt64(index + 1))
+                recorder.flushForCleanShutdown()
+            } else {
+                do {
+                    _ = try JSONDecoder().decode(RuntimeMetricsSnapshot.self, from: Data(contentsOf: url))
+                } catch {
+                    failures.withValue { $0.append(String(describing: error)) }
+                }
+            }
+        }
+        #expect(failures.value.isEmpty)
+    }
+
+    @Test
+    func replacementFailureLeavesPreviousSnapshotReadable() throws {
+        let directory = temporaryMetricsDirectory()
+        let writes = LockedValue(0)
+        let recorder = RuntimeMetricsRecorder(
+            role: .helper,
+            snapshotDirectory: directory,
+            processIdentifier: 405,
+            writer: { data, url in
+                let call = writes.value
+                writes.withValue { $0 += 1 }
+                if call == 0 {
+                    try RuntimeMetricsRecorder.atomicSnapshotWriter(data, url)
+                } else {
+                    throw TestMetricsError.expectedWriteFailure
+                }
+            }
+        )
+        recorder.recordTick(meaningful: false, durationNanoseconds: 1)
+        recorder.flushForCleanShutdown()
+        recorder.recordTick(meaningful: true, durationNanoseconds: 2)
+        recorder.flushForCleanShutdown()
+
+        let data = try Data(contentsOf: directory.appendingPathComponent("helper-405.json"))
+        let snapshot = try JSONDecoder().decode(RuntimeMetricsSnapshot.self, from: data)
+        #expect(snapshot.metrics.tickCount == 1)
+        #expect(snapshot.metrics.meaningfulTickCount == 0)
     }
 
     @Test
@@ -255,13 +395,15 @@ struct RuntimeMetricsTests {
 
 @Suite("Runtime metrics benchmark", .serialized)
 struct RuntimeMetricsBenchmarkTests {
+#if DEBUG
+    @Test(.disabled("The overhead gate requires an optimized build; run with swift test -c release."))
+#else
     @Test
-    func enabledRecordingMedianOverheadStaysBelowOnePercent() throws {
-        let payload = String(repeating: "a", count: 512)
-        let object = #"{"type":"event_msg","payload":{"type":"task_complete","last_agent_message":"\#(payload)"}}"#
-        let fixture = Data(("[" + Array(repeating: object, count: 160).joined(separator: ",") + "]").utf8)
-        let iterations = 120
-        let samples = 9
+#endif
+    func enabledRecordingMedianOverheadStaysBelowOnePercent() async throws {
+        let fixture = try RuntimeMetricsTickBenchmarkFixture()
+        let iterations = 60
+        let samples = 11
         let recorder = RuntimeMetricsRecorder(
             role: .helper,
             snapshotDirectory: temporaryMetricsDirectory(),
@@ -269,45 +411,97 @@ struct RuntimeMetricsBenchmarkTests {
         )
 
         for _ in 0..<2 {
-            _ = try benchmarkFixture(fixture: fixture, iterations: iterations, metrics: NoopRuntimeMetricsRecorder.shared)
-            _ = try benchmarkFixture(fixture: fixture, iterations: iterations, metrics: recorder)
+            _ = try await benchmarkFixture(fixture: fixture, iterations: iterations, metrics: NoopRuntimeMetricsRecorder.shared)
+            _ = try await benchmarkFixture(fixture: fixture, iterations: iterations, metrics: recorder)
         }
-        var baselineSamples: [UInt64] = []
-        var instrumentedSamples: [UInt64] = []
+        var pairedSamples: [(baseline: UInt64, instrumented: UInt64, overhead: Double)] = []
         for sample in 0..<samples {
+            let halfIterations = iterations / 2
+            let firstBaseline: (elapsed: UInt64, checksum: Int)
+            let secondBaseline: (elapsed: UInt64, checksum: Int)
+            let firstInstrumented: (elapsed: UInt64, checksum: Int)
+            let secondInstrumented: (elapsed: UInt64, checksum: Int)
             if sample.isMultiple(of: 2) {
-                baselineSamples.append(try benchmarkFixture(fixture: fixture, iterations: iterations, metrics: NoopRuntimeMetricsRecorder.shared).elapsed)
-                instrumentedSamples.append(try benchmarkFixture(fixture: fixture, iterations: iterations, metrics: recorder).elapsed)
+                firstBaseline = try await benchmarkFixture(fixture: fixture, iterations: halfIterations, metrics: NoopRuntimeMetricsRecorder.shared)
+                firstInstrumented = try await benchmarkFixture(fixture: fixture, iterations: halfIterations, metrics: recorder)
+                secondInstrumented = try await benchmarkFixture(fixture: fixture, iterations: halfIterations, metrics: recorder)
+                secondBaseline = try await benchmarkFixture(fixture: fixture, iterations: halfIterations, metrics: NoopRuntimeMetricsRecorder.shared)
             } else {
-                instrumentedSamples.append(try benchmarkFixture(fixture: fixture, iterations: iterations, metrics: recorder).elapsed)
-                baselineSamples.append(try benchmarkFixture(fixture: fixture, iterations: iterations, metrics: NoopRuntimeMetricsRecorder.shared).elapsed)
+                firstInstrumented = try await benchmarkFixture(fixture: fixture, iterations: halfIterations, metrics: recorder)
+                firstBaseline = try await benchmarkFixture(fixture: fixture, iterations: halfIterations, metrics: NoopRuntimeMetricsRecorder.shared)
+                secondBaseline = try await benchmarkFixture(fixture: fixture, iterations: halfIterations, metrics: NoopRuntimeMetricsRecorder.shared)
+                secondInstrumented = try await benchmarkFixture(fixture: fixture, iterations: halfIterations, metrics: recorder)
             }
+            let baselineElapsed = firstBaseline.elapsed + secondBaseline.elapsed
+            let instrumentedElapsed = firstInstrumented.elapsed + secondInstrumented.elapsed
+            let baselineChecksum = firstBaseline.checksum + secondBaseline.checksum
+            let instrumentedChecksum = firstInstrumented.checksum + secondInstrumented.checksum
+            #expect(baselineChecksum == instrumentedChecksum)
+            #expect(baselineChecksum == iterations)
+            let overhead = (Double(instrumentedElapsed) - Double(baselineElapsed)) / Double(baselineElapsed) * 100
+            pairedSamples.append((baselineElapsed, instrumentedElapsed, overhead))
         }
-        let baseline = median(baselineSamples)
-        let instrumented = median(instrumentedSamples)
-        let overhead = (Double(instrumented) - Double(baseline)) / Double(baseline) * 100
-        print("METRICS_BENCHMARK samples=\(samples) iterations=\(iterations) baseline_ns=\(baseline) instrumented_ns=\(instrumented) overhead_percent=\(overhead)")
-        #expect(overhead < 1.0)
+        let medianPair = pairedSamples.sorted { $0.overhead < $1.overhead }[samples / 2]
+        print("METRICS_BENCHMARK samples=\(samples) iterations=\(iterations) baseline_ns=\(medianPair.baseline) instrumented_ns=\(medianPair.instrumented) overhead_percent=\(medianPair.overhead)")
+        #expect(medianPair.overhead < 1.0)
     }
 }
 
 private func benchmarkFixture(
-    fixture: Data,
+    fixture: RuntimeMetricsTickBenchmarkFixture,
     iterations: Int,
     metrics: any RuntimeMetricsRecording
-) throws -> (elapsed: UInt64, checksum: Int) {
+) async throws -> (elapsed: UInt64, checksum: Int) {
     let start = DispatchTime.now().uptimeNanoseconds
     var checksum = 0
     for _ in 0..<iterations {
-        let decoded = try JSONSerialization.jsonObject(with: fixture) as? [[String: Any]]
-        checksum &+= decoded?.count ?? 0
-        metrics.recordTick(meaningful: decoded?.isEmpty == false, durationNanoseconds: UInt64(fixture.count))
+        let result = try await measureBridgeRuntimeTick(metrics: metrics) {
+            try fixture.performRepresentativeTickWork(metrics: metrics)
+        }
+        checksum &+= result ? 1 : 0
     }
     return (DispatchTime.now().uptimeNanoseconds - start, checksum)
 }
 
-private func median(_ samples: [UInt64]) -> UInt64 {
-    samples.sorted()[samples.count / 2]
+private struct RuntimeMetricsTickBenchmarkFixture {
+    let sessionsDirectory: URL
+    let route: CodexAutomationRoute
+    let stateData: Data
+
+    init() throws {
+        let directory = temporaryMetricsDirectory()
+        sessionsDirectory = directory.appendingPathComponent("sessions")
+        try FileManager.default.createDirectory(at: sessionsDirectory, withIntermediateDirectories: true)
+        route = CodexAutomationRoute(
+            automationId: "benchmark-fixture",
+            name: "Benchmark",
+            recipient: "+1",
+            service: "iMessage",
+            createdFromGuid: nil,
+            createdFromRowId: nil,
+            createdAt: "2026-08-05T00:00:00.000Z"
+        )
+        var lines = [#"{"type":"session_meta","payload":{"id":"019fd389-c420-7502-afaa-5a7b910c9825"}}"#]
+        for index in 0..<320 {
+            lines.append(#"{"type":"event_msg","payload":{"type":"user_message","message":"<heartbeat><automation_id>benchmark-fixture</automation_id></heartbeat>"}}"#)
+            lines.append(#"{"timestamp":"2026-08-05T00:00:01.000Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-\#(index)","last_agent_message":"benchmark result \#(index)"}}"#)
+        }
+        let session = sessionsDirectory.appendingPathComponent("rollout-2026-08-05T00-00-00-019fd389-c420-7502-afaa-5a7b910c9825.jsonl")
+        try Data(lines.joined(separator: "\n").utf8).write(to: session)
+        stateData = try JSONEncoder().encode(defaultBridgeState())
+    }
+
+    func performRepresentativeTickWork(metrics: any RuntimeMetricsRecording) throws -> Bool {
+        let state = try JSONDecoder().decode(BridgeState.self, from: stateData)
+        let encodedState = try JSONEncoder().encode(state)
+        let scan = completedCodexAutomationRunScan(
+            in: sessionsDirectory,
+            routes: [route],
+            options: CodexAutomationScanOptions(sessionIdLowerBound: ""),
+            metrics: metrics
+        )
+        return state.lastProcessedRowId == 0 && !encodedState.isEmpty && scan.readFileCount == 1
+    }
 }
 
 private final class TestMetricsClock: @unchecked Sendable {
@@ -350,6 +544,8 @@ private final class LockedValue<Value>: @unchecked Sendable {
 
 private enum TestMetricsError: Error {
     case expectedWriteFailure
+    case expectedRuntimeFailure
+    case unexpectedSleep
 }
 
 private func temporaryMetricsDirectory() -> URL {

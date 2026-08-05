@@ -171,7 +171,7 @@ public func writeStreamPublishEvent(
         var media: [StreamPublishEventMedia]
     }
     try FileManager.default.createDirectory(at: eventJson.deletingLastPathComponent(), withIntermediateDirectories: true)
-    let existed = FileManager.default.fileExists(atPath: eventJson.path)
+    let previousBytes = bridgeOwnedTemporaryFileSize(at: eventJson)
     let event = Event(
         id: eventId ?? message.guid,
         source: "imessage",
@@ -182,9 +182,7 @@ public func writeStreamPublishEvent(
     )
     let data = try JSONEncoder.pretty.encode(event)
     try data.write(to: eventJson, options: .atomic)
-    if !existed {
-        metrics.recordTemporaryFileCreated(bytes: UInt64(data.count))
-    }
+    recordBridgeOwnedTemporaryFileWrite(at: eventJson, previousBytes: previousBytes, metrics: metrics)
 }
 
 public func waitForStableStreamPublishMedia(

@@ -11,8 +11,14 @@ struct MessagesCodexBridgeHelper {
         try? FileManager.default.createDirectory(at: paths.logsDir, withIntermediateDirectories: true)
         append("Helper starting.", to: logURL)
 
+        let termination = RuntimeTerminationController()
+        let signalObserver = RuntimeTerminationSignalObserver(termination: termination)
+        defer { signalObserver.cancel() }
+
         do {
-            try await BridgeService(paths: paths).runForever()
+            try await runRuntimeMetricsLifecycle(metrics: metrics) {
+                try await BridgeService(paths: paths).runForever(termination: termination)
+            }
         } catch {
             append("Helper failed: \(error)", to: logURL)
             fputs("MessagesCodexBridgeHelper failed: \(error)\n", stderr)

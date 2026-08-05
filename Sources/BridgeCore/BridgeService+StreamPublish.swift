@@ -197,11 +197,20 @@ extension BridgeService {
             record.resultJsonPath = resultJsonPath
         }
         let resultURL = URL(fileURLWithPath: resultJsonPath)
-        let resultExisted = FileManager.default.fileExists(atPath: resultJsonPath)
+        let previousResultBytes = bridgeOwnedTemporaryFileSize(at: resultURL)
         let processResult = await streamPublisher(invocation)
-        if !resultExisted,
-           let size = (try? resultURL.resourceValues(forKeys: [.fileSizeKey]))?.fileSize {
-            metrics.recordTemporaryFileCreated(bytes: UInt64(max(0, size)))
+        if FileManager.default.fileExists(atPath: resultJsonPath) {
+            recordBridgeOwnedTemporaryFileWrite(
+                at: resultURL,
+                previousBytes: previousResultBytes,
+                metrics: metrics
+            )
+        } else if let previousResultBytes {
+            recordBridgeOwnedTemporaryFileRemovalIfConfirmed(
+                at: resultURL,
+                previousBytes: previousResultBytes,
+                metrics: metrics
+            )
         }
         let summary = parseStreamPublishResult(resultJsonPath: resultJsonPath, processResult: processResult)
         if summary.success, let publicUrl = summary.publicUrl {
