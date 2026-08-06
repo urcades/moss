@@ -40,7 +40,7 @@ package final class BridgeService: @unchecked Sendable {
     let streamPublisher: StreamPublisherRunner
     let resolveStreamPublisherNPM: StreamPublishNPMResolver
     let useDefaultCodexBackend: Bool
-    private let appServerImageConversion: AppServerImageConversion?
+    let appServerImageConversion: AppServerImageConversion?
     let now: () -> Date
     let metrics: any RuntimeMetricsRecording
     private let tickUptimeNanoseconds: @Sendable () -> UInt64
@@ -492,11 +492,11 @@ package final class BridgeService: @unchecked Sendable {
         return false
     }
 
-    private func logBridgeServiceWarning(_ message: String) {
+    func logBridgeServiceWarning(_ message: String) {
         logBridgeService(level: "WARNING", message)
     }
 
-    private func logBridgeServiceInfo(_ message: String) {
+    func logBridgeServiceInfo(_ message: String) {
         logBridgeService(level: "INFO", message)
     }
 
@@ -617,182 +617,6 @@ package final class BridgeService: @unchecked Sendable {
     /// Existing callback/cancel/status gestures retain their bridge-control
     /// meanings; every other add/remove event becomes conversational input
     /// for the owning Codex task.
-    package func handleTapback(_ message: MessageItem) async {
-        guard let event = TapbackEvent(associatedMessageType: message.associatedMessageType, emoji: message.associatedMessageEmoji) else {
-            logBridgeServiceInfo("Ignoring associated message \(message.guid) with type \(message.associatedMessageType?.description ?? "none"): not a tapback event.")
-            return
-        }
-        guard let targetGuid = normalizedAssociatedMessageGuid(message.associatedMessageGuid) else {
-            logBridgeServiceInfo("Ignoring \(event.reaction) tapback \(message.guid): it carries no associated message guid.")
-            return
-        }
-        guard let ref = state.sentMessageIndex?.last(where: { $0.guid == targetGuid }) else {
-            logBridgeServiceInfo("Ignoring \(event.reaction) tapback \(message.guid): target \(targetGuid) is not an indexed bridge-sent message (aged out or not bridge-sent).")
-            return
-        }
-        guard let thread = state.thread(forKey: ref.threadKey), thread.closedAt == nil else {
-            logBridgeServiceInfo("Ignoring \(event.reaction) tapback \(message.guid): thread \(ref.threadKey) is closed.")
-            return
-        }
-        if event.action == .removed {
-            await queueConversationalTapback(event, message: message, targetGuid: targetGuid, threadKey: thread.key)
-            return
-        }
-        switch (event.kind, ref.messageKind) {
-        case (.liked, .some(.question)):
-            await answerPendingCallback(fromTapback: message, thread: thread, anchorGuid: targetGuid, answer: "yes")
-        case (.disliked, .some(.question)):
-            await answerPendingCallback(fromTapback: message, thread: thread, anchorGuid: targetGuid, answer: "no")
-        case (.disliked, .some(.reply)), (.disliked, .some(.progress)):
-            await steerThreadForDislike(fromTapback: message, threadKey: thread.key)
-        case (.questioned, _):
-            await sendThreadStatus(forTapback: message, threadKey: thread.key)
-        default:
-            await queueConversationalTapback(event, message: message, targetGuid: targetGuid, threadKey: thread.key)
-        }
-    }
-
-    private func queueConversationalTapback(_ event: TapbackEvent, message: MessageItem, targetGuid: String, threadKey: String) async {
-        let config: BridgeConfig
-        do {
-            config = try configProvider.load()
-        } catch {
-            logBridgeServiceWarning("Dropping tapback \(message.guid): could not load config (\(error)).")
-            return
-        }
-        var synthetic = message
-        synthetic.text = "The user \(event.action.rawValue) the \(event.reaction) reaction to one of your messages (target message GUID: \(targetGuid)). Treat this reaction as a first-class conversational message. Infer its meaning from the conversation and respond only if a reply is useful."
-        synthetic.attachments = []
-        appendToPendingBatch(config: config, message: synthetic, threadKey: threadKey)
-    }
-
-    /// 👍/👎 on a still-pending question answers the callback with a
-    /// synthesized yes/no through the normal reply path, so the blocking
-    /// waiter, job bookkeeping, and tagged confirmation all behave exactly
-    /// as if the user had texted the word. Binding is message-level: when
-    /// the callback recorded its question send's guid, the tapback must be
-    /// anchored to that exact message — a 👍 on an OLDER question can never
-    /// answer a newer callback. A nil questionGuid (legacy state, or a sink
-    /// without delivery guids) keeps the thread-level behavior.
-    private func answerPendingCallback(fromTapback message: MessageItem, thread: BridgeThread, anchorGuid: String, answer: String) async {
-        guard let callback = state.pendingInteractiveCallback,
-              callback.status == "pending",
-              let jobId = thread.activeJob?.jobId,
-              callback.jobId == jobId else {
-            logBridgeServiceInfo("Ignoring tapback answer \"\(answer)\" for thread \(thread.key): no pending interactive callback belongs to that thread's job.")
-            return
-        }
-        guard callback.questionGuid == nil || callback.questionGuid == anchorGuid else {
-            logBridgeServiceInfo("Ignoring tapback answer \"\(answer)\" for thread \(thread.key): the tapback anchors to \(anchorGuid), not the pending callback's question \(callback.questionGuid ?? "?").")
-            return
-        }
-        var synthetic = message
-        synthetic.text = answer
-        synthetic.attachments = []
-        do {
-            try await handleInteractiveCallbackReply(synthetic)
-        } catch {
-            logBridgeServiceWarning("Tapback answer \"\(answer)\" for thread \(thread.key) failed: \(error)")
-        }
-    }
-
-    /// 👎 on a reply/progress message: cancel the thread's running job, or
-    /// queue a rethink follow-up turn when the thread is idle and live.
-    private func steerThreadForDislike(fromTapback message: MessageItem, threadKey: String) async {
-        let config: BridgeConfig
-        do {
-            config = try configProvider.load()
-        } catch {
-            logBridgeServiceWarning("Dropping dislike tapback \(message.guid): could not load config (\(error)).")
-            return
-        }
-        if state.runningThreadKeys().contains(threadKey) {
-            let text = cancelJob(threadKey: threadKey)
-            do {
-                _ = try await sendReplyRecording(makeReplySink(config), recipient: message.handleId, service: message.service, text: text, threadKey: threadKey, kind: .reply)
-            } catch {
-                reportNonpropagatingOperationError(error)
-            }
-            return
-        }
-        guard let thread = state.thread(forKey: threadKey), thread.isLive(now: now()), thread.threadStatus == .idle else {
-            logBridgeServiceInfo("No dislike action for thread \(threadKey): it is neither running nor idle and live (vocabulary v1); ignoring.")
-            return
-        }
-        // Dedup: a second 👎 while the rethink is still queued would just
-        // double the same prompt in the next turn; skip it.
-        let rethinkAlreadyQueued = state.pendingBatches?.contains { batch in
-            batch.threadKey == threadKey && batch.items.contains { $0.text == tapbackRethinkPromptText }
-        } ?? false
-        if rethinkAlreadyQueued {
-            logBridgeServiceInfo("Skipping rethink for thread \(threadKey): a pending batch already carries the rethink prompt.")
-            return
-        }
-        var synthetic = message
-        synthetic.text = tapbackRethinkPromptText
-        synthetic.attachments = []
-        appendToPendingBatch(config: config, message: synthetic, threadKey: threadKey)
-    }
-
-    /// ❓ on any bridge message: reply immediately (bridge-side, no Codex
-    /// call) with a plain-words status of the target thread.
-    private func sendThreadStatus(forTapback message: MessageItem, threadKey: String) async {
-        guard let thread = state.thread(forKey: threadKey) else { return }
-        let config: BridgeConfig
-        do {
-            config = try configProvider.load()
-        } catch {
-            logBridgeServiceWarning("Dropping question tapback \(message.guid): could not load config (\(error)).")
-            return
-        }
-        do {
-            _ = try await sendReplyRecording(
-                makeReplySink(config), recipient: message.handleId, service: message.service,
-                text: tapbackThreadStatusText(thread), threadKey: threadKey, kind: .progress
-            )
-        } catch {
-            reportNonpropagatingOperationError(error)
-        }
-    }
-
-    /// The status body always opens with the 【name】 tag (regardless of live
-    /// thread count, since the answer is about one specific thread), so it is
-    /// not additionally wrapped in taggedText.
-    private func tapbackThreadStatusText(_ thread: BridgeThread) -> String {
-        var lines = ["【\(thread.displayName)】 is \(plainWordsThreadStatus(thread.threadStatus))."]
-        if let job = thread.activeJob {
-            lines.append("Working on: \(job.promptPreview)")
-            if let summary = job.lastObservedSummary, !summary.isEmpty {
-                lines.append("Latest: \(summary)")
-            }
-        } else {
-            if let summary = thread.summary, !summary.isEmpty {
-                lines.append("Summary: \(summary)")
-            }
-            lines.append("Last activity: \(plainWordsRelativeAge(of: thread.lastActivityAt))")
-        }
-        return lines.joined(separator: "\n")
-    }
-
-    /// Plain-words age against the injected clock; the shared formatter
-    /// lives in TextUtils so automation staleness text can reuse it.
-    func plainWordsRelativeAge(of stamp: String) -> String {
-        BridgeCore.plainWordsRelativeAge(of: stamp, now: now())
-    }
-
-    private func plainWordsThreadStatus(_ status: ThreadStatus) -> String {
-        switch status {
-        case .idle:
-            return "idle"
-        case .running:
-            return "running"
-        case .waitingForUser:
-            return "waiting for your reply"
-        case .failed:
-            return "failed"
-        }
-    }
-
     private func replayLastRecoverableBatchIfRequested(_ message: MessageItem) throws -> Bool {
         guard message.attachments.isEmpty, isRetryLastPromptText(message.text) else { return false }
         let anchorKey = resolveAnchoredThreadKey(message)
@@ -812,7 +636,7 @@ package final class BridgeService: @unchecked Sendable {
     /// destination (its item count is 1 after the mutation) — the once-per-
     /// batch-open signal the steering ack keys on.
     @discardableResult
-    private func appendToPendingBatch(config: BridgeConfig, message: MessageItem, threadKey: String?, messageDate: Date? = nil) -> Bool {
+    func appendToPendingBatch(config: BridgeConfig, message: MessageItem, threadKey: String?, messageDate: Date? = nil) -> Bool {
         let messageDate = messageDate ?? DateCodec.parse(message.receivedAt) ?? now()
         let (finalized, openedBatch) = stateBox.mutate { state -> (PendingBatch?, Bool) in
             let finalized = state.appendPendingBatchMessage(message, threadKey: threadKey, batchWindowMs: config.batchWindowMs, messageDate: messageDate)
@@ -927,7 +751,7 @@ package final class BridgeService: @unchecked Sendable {
         return true
     }
 
-    private func handleInteractiveCallbackReply(_ message: MessageItem) async throws {
+    func handleInteractiveCallbackReply(_ message: MessageItem) async throws {
         guard let callback = stateBox.mutate({ state in
             state.markPendingInteractiveCallbackAnswered(message: message, answeredAt: DateCodec.iso(now()))
         }) else { return }
@@ -1408,7 +1232,7 @@ package final class BridgeService: @unchecked Sendable {
     /// only while more than one non-pinned thread is live — a pinned
     /// automation thread never expires, so counting it would keep ordinary
     /// single-conversation chat tagged forever.
-    private func taggedText(_ text: String, threadKey: String) -> String {
+    func taggedText(_ text: String, threadKey: String) -> String {
         guard let thread = state.thread(forKey: threadKey) else { return text }
         if thread.pinned == true {
             return "【\(thread.displayName)】 \(text)"
@@ -1618,241 +1442,6 @@ package final class BridgeService: @unchecked Sendable {
         return result.text
     }
 
-    package func sendOutgoingReply(_ text: String, replySink: ReplySink, recipient: String, service: String, config: BridgeConfig, request: PromptRequest, threadKey: String? = nil) async throws {
-        let safeText = safeUserVisibleText(text)
-        let outgoing = prepareOutgoingReply(safeText, config: config)
-        // Tag after directive parsing so 【thread】 prefixes never corrupt
-        // BRIDGE_ATTACH extraction; taggedText no-ops while a single thread
-        // is live.
-        let tag = { (body: String) -> String in
-            guard let threadKey else { return body }
-            return self.taggedText(body, threadKey: threadKey)
-        }
-        if !outgoing.attachments.isEmpty {
-            for attachment in outgoing.attachments {
-                do {
-                    try await sendAttachmentRecording(replySink, recipient: recipient, service: service, filePath: attachment, threadKey: threadKey)
-                } catch let error as OutboundPostTransportPersistenceError {
-                    throw error
-                } catch {
-                    throw StoreError.validation("Could not send attachment \(attachment): \(error)")
-                }
-            }
-            if !outgoing.text.isEmpty {
-                try await sendReplyRecording(replySink, recipient: recipient, service: service, text: tag(outgoing.text), threadKey: threadKey)
-            }
-        } else {
-            if !outgoing.text.isEmpty {
-                try await sendReplyRecording(replySink, recipient: recipient, service: service, text: tag(outgoing.text), threadKey: threadKey)
-            }
-            if outgoing.text.isEmpty {
-                try await sendReplyRecording(replySink, recipient: recipient, service: service, text: tag(safeText), threadKey: threadKey)
-            }
-        }
-    }
-
-    /// Returns the delivery guid recorded for the send (nil when the sink's
-    /// evidence carries none), so callers can bind follow-up behavior — like
-    /// tapback answers — to the exact message that was sent.
-    @discardableResult
-    package func sendReplyRecording(_ replySink: ReplySink, recipient: String, service: String, text: String, threadKey: String? = nil, kind: SentMessageKind = .reply) async throws -> String? {
-        let attemptId = try recordOutboundSendStarted(kind: "text", recipient: recipient, service: service, artifact: nil, body: text)
-        let evidence: OutboundDeliveryEvidence
-        do {
-            evidence = try await replySink.sendReply(recipient: recipient, service: service, text: text)
-        } catch {
-            try recordOutboundSendFailed(attemptId: attemptId, error: error, retryable: true)
-            throw error
-        }
-        do {
-            try recordOutboundSendCompleted(attemptId: attemptId, evidence: evidence)
-            try indexSentMessageGuid(evidence: evidence, threadKey: threadKey, kind: kind)
-        } catch {
-            throw OutboundPostTransportPersistenceError(error)
-        }
-        return evidence.dbGuid
-    }
-
-    package func sendAttachmentRecording(_ replySink: ReplySink, recipient: String, service: String, filePath: String, threadKey: String? = nil) async throws {
-        let attemptId = try recordOutboundSendStarted(kind: "attachment", recipient: recipient, service: service, artifact: filePath)
-        let evidence: OutboundDeliveryEvidence
-        do {
-            evidence = try await replySink.sendAttachment(recipient: recipient, service: service, filePath: filePath)
-        } catch {
-            try recordOutboundSendFailed(attemptId: attemptId, error: error, retryable: true)
-            throw error
-        }
-        do {
-            try recordOutboundSendCompleted(attemptId: attemptId, evidence: evidence)
-            try recordOutboundMediaRef(recipient: recipient, service: service, filePath: filePath, evidence: evidence)
-            try indexSentMessageGuid(evidence: evidence, threadKey: threadKey, kind: .reply)
-        } catch {
-            throw OutboundPostTransportPersistenceError(error)
-        }
-    }
-
-    private func indexSentMessageGuid(evidence: OutboundDeliveryEvidence, threadKey: String?, kind: SentMessageKind) throws {
-        if let threadKey, let guid = evidence.dbGuid {
-            try mutateStateAndSave { state in
-                state.appendSentMessageRef(SentMessageRef(guid: guid, threadKey: threadKey, sentAt: DateCodec.iso(now()), kind: kind))
-            }
-        }
-    }
-
-    private func recordOutboundSendStarted(kind: String, recipient: String, service: String, artifact: String?, body: String? = nil) throws -> String {
-        let attemptId = UUID().uuidString
-        try mutateStateAndSave { state in
-            state.lastOutboundSend = OutboundSendRecord(
-                attemptId: attemptId,
-                kind: kind,
-                recipient: recipient,
-                service: service,
-                artifact: artifact,
-                body: body,
-                status: "queued",
-                startedAt: DateCodec.iso(now()),
-                retryable: false
-            )
-        }
-        return attemptId
-    }
-
-    private func recordOutboundSendCompleted(attemptId: String, evidence: OutboundDeliveryEvidence) throws {
-        try mutateStateAndSave { state in
-            guard state.lastOutboundSend?.attemptId == attemptId else { return }
-            state.lastOutboundSend?.status = outboundSendCompletedStatus(evidence)
-            state.lastOutboundSend?.completedAt = DateCodec.iso(now())
-            state.lastOutboundSend?.retryable = false
-            state.lastOutboundSend?.evidence = evidence
-            state.lastOutboundSend?.error = nil
-        }
-    }
-
-    private func recordOutboundSendFailed(attemptId: String, error: Error, retryable: Bool) throws {
-        try mutateStateAndSave { state in
-            guard state.lastOutboundSend?.attemptId == attemptId else { return }
-            state.lastOutboundSend?.status = "failed"
-            state.lastOutboundSend?.completedAt = DateCodec.iso(now())
-            state.lastOutboundSend?.retryable = retryable
-            if let failure = error as? OutboundDeliveryFailure {
-                state.lastOutboundSend?.evidence = failure.evidence
-                state.lastOutboundSend?.error = failure.description
-            } else {
-                state.lastOutboundSend?.error = String(describing: error)
-            }
-        }
-    }
-
-    private func outboundSendCompletedStatus(_ evidence: OutboundDeliveryEvidence) -> String {
-        if let error = evidence.dbError, error != 0 { return "failed" }
-        if let rowId = evidence.dbRowId, rowId > 0 {
-            if let delivered = evidence.dateDelivered, delivered > 0 { return "delivered" }
-            return "dbObserved"
-        }
-        return "sentToMessages"
-    }
-
-    func lastOutboundSendStatusText() -> String {
-        outboundSendStatusText(state.lastOutboundSend)
-    }
-
-    func recordInboundMediaRefs(_ message: MessageItem) throws {
-        for attachment in message.attachments where attachment.kind == "image" {
-            guard let path = attachment.absolutePath else { continue }
-            try appendRecentMediaRef(RecentMediaRef(
-                direction: "inbound",
-                rowId: message.rowId,
-                handleId: message.handleId,
-                service: message.service,
-                path: path,
-                transferName: attachment.transferName,
-                kind: attachment.kind,
-                createdAt: message.receivedAt ?? DateCodec.iso(now()),
-                exists: FileManager.default.fileExists(atPath: path)
-            ))
-        }
-    }
-
-    private func recordOutboundMediaRef(recipient: String, service: String, filePath: String, evidence: OutboundDeliveryEvidence) throws {
-        guard imageKindForPath(filePath) == "image" else { return }
-        try appendRecentMediaRef(RecentMediaRef(
-            direction: "outbound",
-            rowId: evidence.dbRowId,
-            handleId: recipient,
-            service: service,
-            path: filePath,
-            transferName: URL(fileURLWithPath: filePath).lastPathComponent,
-            kind: "image",
-            createdAt: DateCodec.iso(now()),
-            exists: FileManager.default.fileExists(atPath: filePath)
-        ))
-    }
-
-    private func appendRecentMediaRef(_ ref: RecentMediaRef) throws {
-        try mutateStateAndSave { state in
-            var refs = state.recentMediaRefs ?? []
-            refs.removeAll { $0.direction == ref.direction && $0.rowId == ref.rowId && $0.path == ref.path && $0.handleId == ref.handleId }
-            refs.append(ref)
-            state.recentMediaRefs = Array(refs.suffix(30))
-        }
-    }
-
-    private func shouldAskForMissingSourceImage(_ batch: PendingBatch) -> Bool {
-        guard batch.items.allSatisfy({ $0.attachments.isEmpty }) else { return false }
-        let text = batch.items.map(\.text).joined(separator: "\n")
-        guard promptReferencesPreviousImage(text) else { return false }
-        return latestEligibleRecentImage(for: batch.handleId, service: batch.service, in: state.recentMediaRefs ?? []) == nil
-    }
-
-    private func recoverPreviousImageReferenceIfNeeded(for batch: PendingBatch) async throws {
-        guard batch.items.allSatisfy({ $0.attachments.isEmpty }) else { return }
-        let text = batch.items.map(\.text).joined(separator: "\n")
-        guard promptReferencesPreviousImage(text) else { return }
-        guard let latest = latestExistingImageRef(for: batch.handleId, service: batch.service) else { return }
-        if appServerSupportedLocalImagePath(latest.path) {
-            return
-        }
-        guard let convertedPath = try await appServerCompatibleImagePath(
-            latest.path,
-            conversion: appServerImageConversion
-        ) else { return }
-        try appendRecentMediaRef(RecentMediaRef(
-            direction: latest.direction,
-            rowId: latest.rowId,
-            handleId: latest.handleId,
-            service: latest.service,
-            path: convertedPath,
-            transferName: URL(fileURLWithPath: convertedPath).lastPathComponent,
-            kind: latest.kind,
-            createdAt: DateCodec.iso(now()),
-            exists: FileManager.default.fileExists(atPath: convertedPath)
-        ))
-        state = try stores.state.load()
-    }
-
-    private func latestExistingImageRef(for handleId: String, service: String) -> RecentMediaRef? {
-        latestEligibleRecentImage(
-            for: handleId,
-            service: service,
-            in: state.recentMediaRefs ?? [],
-            requiresAppServerCompatibility: false
-        )
-    }
-
-    private func imageKindForPath(_ path: String) -> String? {
-        let imageExtensions = ["png", "jpg", "jpeg", "gif", "heic", "tif", "tiff", "bmp", "webp"]
-        return imageExtensions.contains(URL(fileURLWithPath: path).pathExtension.lowercased()) ? "image" : nil
-    }
-
-    func hasUsableRecentMedia(direction: String, recipient: String, service: String) -> Bool {
-        latestEligibleRecentImage(
-            for: recipient,
-            service: service,
-            direction: direction,
-            in: state.recentMediaRefs ?? []
-        ) != nil
-    }
-
     private func handleCodexStreamEvent(_ event: CodexStreamEvent, jobId: String, threadKey: String, config: BridgeConfig, replySink: ReplySink, recipient: String, service: String) {
         let message: String?
         let immediate: Bool
@@ -1995,7 +1584,7 @@ package final class BridgeService: @unchecked Sendable {
     /// matching the legacy single-job behavior); a different running job's
     /// pending prompt is left untouched. Smoke callbacks are created with a
     /// nil jobId and are deliberately swept by any targeted cancel.
-    private func cancelJob(threadKey: String?) -> String {
+    func cancelJob(threadKey: String?) -> String {
         let pendingCallback = state.pendingInteractiveCallback
         let targetJobId = threadKey.flatMap { state.thread(forKey: $0)?.activeJob?.jobId }
         let callbackWasPending = pendingCallback?.status == "pending"

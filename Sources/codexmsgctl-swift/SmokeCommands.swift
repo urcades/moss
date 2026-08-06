@@ -1,0 +1,586 @@
+import BridgeCore
+import Foundation
+
+enum SmokeCommands {
+    static func run(_ args: [String], paths: RuntimePaths, stores: RuntimeStores) async throws {
+        let first = args.first ?? "help"
+        if first == "help" || first == "--help" || first == "-h" {
+            print("Usage: codexmsgctl-swift smoke text|attachment|bridge-attach|generated-image|edit-image-check|automation|app-server|app-server-callback|mcp-elicitation-callback|inbound-image-check|outbound-image-check|chrome|browser|computer-use [--recipient HANDLE] [--service iMessage|SMS]")
+            return
+        }
+        let parsed = try parseCommandArgs(args, spec: CodexMsgCtlSpec.smoke)
+        guard let subcommand = parsed.positionals.first else {
+            throw StoreError.validation("Unknown smoke command: \(first)")
+        }
+        let config = try stores.config.load()
+        let recipient = parsed.value("--recipient") ?? config.allowedSender
+        let service = parsed.value("--service") ?? "iMessage"
+        guard !recipient.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw StoreError.validation("Smoke requires --recipient or a configured allowedSender.")
+        }
+        switch subcommand {
+        case "text":
+            try await runTextSmoke(recipient: recipient, service: service, config: config)
+        case "attachment":
+            try await runAttachmentSmoke(recipient: recipient, service: service, config: config, paths: paths)
+        case "bridge-attach":
+            try await runBridgeAttachSmoke(recipient: recipient, service: service, config: config, paths: paths)
+        case "generated-image":
+            try await runGeneratedImageSmoke(recipient: recipient, service: service, config: config, paths: paths, stores: stores)
+        case "edit-image-check":
+            try await runEditImageCheckSmoke(recipient: recipient, service: service, config: config, paths: paths, stores: stores)
+        case "automation":
+            if parsed.has("--deactivate-active") {
+                let result = try deactivateActiveBridgeSmokeAutomations(in: paths.codexAutomationsDir, dryRun: parsed.has("--dry-run"))
+                print(bridgeSmokeAutomationCleanupStatusText(result))
+            } else {
+                try runAutomationSmoke(recipient: recipient, service: service, config: config, paths: paths, stores: stores)
+            }
+        case "app-server":
+            try await runAppServerFinalAnswerSmoke(config: config, paths: paths, stores: stores)
+        case "app-server-callback":
+            try await runAppServerCallbackSmoke(config: config, paths: paths, stores: stores, elicitation: false)
+        case "mcp-elicitation-callback":
+            try await runAppServerCallbackSmoke(config: config, paths: paths, stores: stores, elicitation: true)
+        case "inbound-image-check":
+            try await runInboundImageCheckSmoke(recipient: recipient, service: service, config: config, paths: paths, stores: stores)
+        case "outbound-image-check":
+            try await runOutboundImageCheckSmoke(recipient: recipient, service: service, config: config, paths: paths, stores: stores)
+        case "chrome", "browser", "computer-use":
+            try await runCapabilitySmoke(subcommand, config: config, paths: paths, stores: stores)
+        default:
+            throw StoreError.validation("Unknown smoke command: \(subcommand)")
+        }
+    }
+
+    private static func runTextSmoke(recipient: String, service: String, config: BridgeConfig) async throws {
+        let marker = "CODEXMSGCTL_SMOKE_TEXT_\(UUID().uuidString)"
+        let beforeRowId = try await latestOutgoingMessageRowId(config: config)
+        print("Smoke text marker: \(marker)")
+        print("Recipient: \(recipient) via \(service)")
+        print("Messages DB baseline row: \(beforeRowId)")
+        let sendError = await smokeSendError {
+            let evidence = try await AppleMessagesReplySink(osascriptCommand: config.osascriptCommand, chunkSize: config.chunkSize, messagesDbPath: config.messagesDbPath, databaseMode: config.effectiveMessagesDatabaseMode)
+                .sendReply(recipient: recipient, service: service, text: marker)
+            print("Send result: \(outboundDeliveryEvidenceText(evidence))")
+        }
+        if let sendError {
+            print("Send result: FAIL \(sendError)")
+        }
+        let matched = try await waitForSmokeEvidence {
+            try await outboundSmokeTextEvidence(marker: marker, afterRowId: beforeRowId, config: config)
+        }
+        printSmokeEvidence(matched)
+        if let sendError {
+            throw StoreError.validation("Smoke text send failed before DB evidence could pass: \(sendError)")
+        }
+        guard let matched, matched.dbError == 0 else {
+            throw StoreError.validation("Smoke text failed: marker was not found in a successful outgoing Messages DB row.")
+        }
+        print("Smoke text passed.")
+    }
+
+    private static func runAttachmentSmoke(recipient: String, service: String, config: BridgeConfig, paths: RuntimePaths) async throws {
+        let marker = "CODEXMSGCTL_SMOKE_ATTACHMENT_\(UUID().uuidString)"
+        try FileManager.default.createDirectory(at: paths.tmpDir, withIntermediateDirectories: true)
+        let attachment = paths.tmpDir.appendingPathComponent("codexmsgctl-smoke-\(marker).png")
+        try bridgeSmokePNGData().write(to: attachment)
+        let beforeRowId = try await latestOutgoingMessageRowId(config: config)
+        print("Smoke attachment marker: \(marker)")
+        print("Attachment path: \(attachment.path)")
+        print("Recipient: \(recipient) via \(service)")
+        print("Messages DB baseline row: \(beforeRowId)")
+        let sendError = await smokeSendError {
+            let evidence = try await AppleMessagesReplySink(osascriptCommand: config.osascriptCommand, chunkSize: config.chunkSize, messagesDbPath: config.messagesDbPath, databaseMode: config.effectiveMessagesDatabaseMode)
+                .sendAttachment(recipient: recipient, service: service, filePath: attachment.path)
+            print("Send result: \(outboundDeliveryEvidenceText(evidence))")
+        }
+        if let sendError {
+            print("Send result: FAIL \(sendError)")
+        }
+        let matched = try await waitForSmokeEvidence {
+            try await outboundSmokeAttachmentEvidence(marker: marker, afterRowId: beforeRowId, config: config)
+        }
+        printSmokeEvidence(matched)
+        if let sendError {
+            throw StoreError.validation("Smoke attachment send failed before DB evidence could pass: \(sendError)")
+        }
+        guard let matched, matched.dbError == 0, matched.transferState != 6 else {
+            throw StoreError.validation("Smoke attachment failed: marker was not found in a successful outgoing attachment DB row.")
+        }
+        print("Smoke attachment passed.")
+    }
+
+    private static func runBridgeAttachSmoke(recipient: String, service: String, config: BridgeConfig, paths: RuntimePaths) async throws {
+        let marker = "CODEXMSGCTL_SMOKE_BRIDGE_ATTACH_\(UUID().uuidString)"
+        try FileManager.default.createDirectory(at: paths.tmpDir, withIntermediateDirectories: true)
+        let attachment = paths.tmpDir.appendingPathComponent("codexmsgctl-smoke-\(marker).png")
+        try bridgeSmokePNGData().write(to: attachment)
+        let finalReply = "\(marker) generated image ready.\nBRIDGE_ATTACH: \(attachment.path)"
+        let outgoing = prepareOutgoingReply(finalReply, config: config)
+        guard outgoing.attachments == [attachment.path] else {
+            throw StoreError.validation("Smoke bridge-attach failed: BRIDGE_ATTACH directive was not parsed into the expected attachment.")
+        }
+        let beforeRowId = try await latestOutgoingMessageRowId(config: config)
+        print("Smoke bridge-attach marker: \(marker)")
+        print("Attachment path: \(attachment.path)")
+        print("Recipient: \(recipient) via \(service)")
+        print("Messages DB baseline row: \(beforeRowId)")
+        let sink = AppleMessagesReplySink(osascriptCommand: config.osascriptCommand, chunkSize: config.chunkSize, messagesDbPath: config.messagesDbPath, databaseMode: config.effectiveMessagesDatabaseMode)
+        let attachmentEvidence = try await sink.sendAttachment(recipient: recipient, service: service, filePath: attachment.path)
+        print("Attachment send result: \(outboundDeliveryEvidenceText(attachmentEvidence))")
+        guard attachmentEvidence.dbError ?? 0 == 0, attachmentEvidence.transferState != 6 else {
+            throw StoreError.validation("Smoke bridge-attach failed: attachment delivery did not validate, so success text was not sent.")
+        }
+        if !outgoing.text.isEmpty {
+            let textEvidence = try await sink.sendReply(recipient: recipient, service: service, text: outgoing.text)
+            print("Success text send result: \(outboundDeliveryEvidenceText(textEvidence))")
+        }
+        let matched = try await waitForSmokeEvidence {
+            try await outboundSmokeAttachmentEvidence(marker: marker, afterRowId: beforeRowId, config: config)
+        }
+        printSmokeEvidence(matched)
+        guard let matched, matched.dbError == 0, matched.transferState != 6 else {
+            throw StoreError.validation("Smoke bridge-attach failed: marker was not found in a successful outgoing attachment DB row.")
+        }
+        print("Smoke bridge-attach passed.")
+    }
+
+    private static func runGeneratedImageSmoke(recipient: String, service: String, config: BridgeConfig, paths: RuntimePaths, stores: RuntimeStores) async throws {
+        let marker = "CODEXMSGCTL_SMOKE_GENERATED_IMAGE_\(UUID().uuidString)"
+        try FileManager.default.createDirectory(at: paths.tmpDir, withIntermediateDirectories: true)
+        let artifact = paths.tmpDir.appendingPathComponent("codexmsgctl-generated-image-\(marker).png")
+        try? FileManager.default.removeItem(at: artifact)
+        var smokeConfig = config
+        smokeConfig.timeoutMs = min(config.timeoutMs, 60_000)
+        let beforeRowId = try await latestOutgoingMessageRowId(config: config)
+        print("Smoke generated-image marker: \(marker)")
+        print("Expected artifact: \(artifact.path)")
+        print("Recipient: \(recipient) via \(service)")
+        print("Messages DB baseline row: \(beforeRowId)")
+        let response = try await invokeAppServerSmoke(
+            label: "generated-image",
+            marker: marker,
+            request: PromptRequest(
+                promptText: bridgeGeneratedImageSmokePrompt(marker: marker, artifactPath: artifact.path),
+                attachments: []
+            ),
+            config: smokeConfig,
+            paths: paths,
+            requireSuccessToken: true
+        )
+        let outgoing = prepareOutgoingReply(response.text, config: config)
+        guard outgoing.attachments == [artifact.path] else {
+            throw StoreError.validation("Smoke generated-image failed: app-server response did not include the expected BRIDGE_ATTACH directive for \(artifact.path).")
+        }
+        guard FileManager.default.fileExists(atPath: artifact.path) else {
+            throw StoreError.validation("Smoke generated-image failed: expected artifact was not created at \(artifact.path).")
+        }
+        let sink = AppleMessagesReplySink(osascriptCommand: config.osascriptCommand, chunkSize: config.chunkSize, messagesDbPath: config.messagesDbPath, databaseMode: config.effectiveMessagesDatabaseMode)
+        let attachmentEvidence = try await sink.sendAttachment(recipient: recipient, service: service, filePath: artifact.path)
+        print("Attachment send result: \(outboundDeliveryEvidenceText(attachmentEvidence))")
+        guard attachmentEvidence.dbError ?? 0 == 0, attachmentEvidence.transferState != 6 else {
+            throw StoreError.validation("Smoke generated-image failed: attachment delivery did not validate, so success text was not sent.")
+        }
+        if !outgoing.text.isEmpty {
+            let textEvidence = try await sink.sendReply(recipient: recipient, service: service, text: outgoing.text)
+            print("Success text send result: \(outboundDeliveryEvidenceText(textEvidence))")
+        }
+        let matched = try await waitForSmokeEvidence {
+            try await outboundSmokeAttachmentEvidence(marker: marker, afterRowId: beforeRowId, config: config)
+        }
+        printSmokeEvidence(matched)
+        guard let matched, matched.dbError == 0, matched.transferState != 6 else {
+            throw StoreError.validation("Smoke generated-image failed: marker was not found in a successful outgoing attachment DB row.")
+        }
+        // Transform under the file lock against fresh disk state: a stale
+        // snapshot held across the awaits above could clobber helper writes.
+        _ = try stores.state.update { state in
+            var refs = state.recentMediaRefs ?? []
+            refs.append(RecentMediaRef(
+                direction: "outbound",
+                rowId: matched.rowId,
+                handleId: recipient,
+                service: service,
+                path: artifact.path,
+                transferName: artifact.lastPathComponent,
+                kind: "image",
+                createdAt: DateCodec.iso(Date()),
+                exists: FileManager.default.fileExists(atPath: artifact.path)
+            ))
+            state.recentMediaRefs = Array(refs.suffix(30))
+        }
+        print("Generated image row: \(matched.rowId)")
+        print("Generated image path: \(artifact.path)")
+        print("Smoke generated-image passed.")
+    }
+
+    private static func runEditImageCheckSmoke(recipient: String, service: String, config: BridgeConfig, paths: RuntimePaths, stores: RuntimeStores) async throws {
+        let marker = "CODEXMSGCTL_SMOKE_EDIT_IMAGE_\(UUID().uuidString)"
+        try FileManager.default.createDirectory(at: paths.tmpDir, withIntermediateDirectories: true)
+        let artifact = paths.tmpDir.appendingPathComponent("codexmsgctl-edited-image-\(marker).png")
+        try? FileManager.default.removeItem(at: artifact)
+        var smokeConfig = config
+        smokeConfig.timeoutMs = min(config.timeoutMs, 60_000)
+        let state = try stores.state.load()
+        let smoke = try buildImageEditSmokeRequest(
+            recipient: recipient,
+            service: service,
+            recentMediaRefs: state.recentMediaRefs ?? [],
+            artifactPath: artifact.path,
+            marker: marker
+        )
+        let beforeRowId = try await latestOutgoingMessageRowId(config: config)
+        print("Smoke edit-image-check marker: \(marker)")
+        print("Source image row: \(smoke.mediaRef.rowId.map(String.init) ?? "none")")
+        print("Source image path: \(smoke.mediaRef.path)")
+        print("Expected artifact: \(artifact.path)")
+        print("Recipient: \(recipient) via \(service)")
+        print("Messages DB baseline row: \(beforeRowId)")
+        let response = try await invokeAppServerSmoke(
+            label: "edit-image-check",
+            marker: marker,
+            request: smoke.request,
+            config: smokeConfig,
+            paths: paths,
+            requireSuccessToken: true
+        )
+        let outgoing = prepareOutgoingReply(response.text, config: config)
+        guard outgoing.attachments == [artifact.path] else {
+            throw StoreError.validation("Smoke edit-image-check failed: app-server response did not include the expected BRIDGE_ATTACH directive for \(artifact.path).")
+        }
+        guard FileManager.default.fileExists(atPath: artifact.path) else {
+            throw StoreError.validation("Smoke edit-image-check failed: expected edited artifact was not created at \(artifact.path).")
+        }
+        let sink = AppleMessagesReplySink(osascriptCommand: config.osascriptCommand, chunkSize: config.chunkSize, messagesDbPath: config.messagesDbPath, databaseMode: config.effectiveMessagesDatabaseMode)
+        let attachmentEvidence = try await sink.sendAttachment(recipient: recipient, service: service, filePath: artifact.path)
+        print("Attachment send result: \(outboundDeliveryEvidenceText(attachmentEvidence))")
+        guard attachmentEvidence.dbError ?? 0 == 0, attachmentEvidence.transferState != 6 else {
+            throw StoreError.validation("Smoke edit-image-check failed: attachment delivery did not validate, so success text was not sent.")
+        }
+        if !outgoing.text.isEmpty {
+            let textEvidence = try await sink.sendReply(recipient: recipient, service: service, text: outgoing.text)
+            print("Success text send result: \(outboundDeliveryEvidenceText(textEvidence))")
+        }
+        let matched = try await waitForSmokeEvidence {
+            try await outboundSmokeAttachmentEvidence(marker: marker, afterRowId: beforeRowId, config: config)
+        }
+        printSmokeEvidence(matched)
+        guard let matched, matched.dbError == 0, matched.transferState != 6 else {
+            throw StoreError.validation("Smoke edit-image-check failed: marker was not found in a successful outgoing attachment DB row.")
+        }
+        // Transform under the file lock against fresh disk state: a stale
+        // snapshot held across the awaits above could clobber helper writes.
+        _ = try stores.state.update { state in
+            var refs = state.recentMediaRefs ?? []
+            refs.append(RecentMediaRef(
+                direction: "outbound",
+                rowId: matched.rowId,
+                handleId: recipient,
+                service: service,
+                path: artifact.path,
+                transferName: artifact.lastPathComponent,
+                kind: "image",
+                createdAt: DateCodec.iso(Date()),
+                exists: FileManager.default.fileExists(atPath: artifact.path)
+            ))
+            state.recentMediaRefs = Array(refs.suffix(30))
+        }
+        print("Edited image row: \(matched.rowId)")
+        print("Edited image path: \(artifact.path)")
+        print("Smoke edit-image-check passed.")
+    }
+
+    private static func runAutomationSmoke(recipient: String, service: String, config: BridgeConfig, paths: RuntimePaths, stores: RuntimeStores) throws {
+        let result = try createCodexAutomationSmoke(
+            recipient: recipient,
+            service: service,
+            config: config,
+            paths: paths,
+            stores: stores
+        )
+        print("Smoke automation marker: \(result.marker)")
+        print("Automation id: \(result.automation.id)")
+        print("Automation name: \(result.automation.name)")
+        print("Automation file: \(result.automation.path)")
+        print("Schedule: \(result.automation.rrule)")
+        print("Route: \(result.route.recipient) via \(result.route.service)")
+        print("Smoke automation passed.")
+    }
+
+    private static func runAppServerFinalAnswerSmoke(config: BridgeConfig, paths: RuntimePaths, stores: RuntimeStores) async throws {
+        let marker = "CODEXMSGCTL_SMOKE_APP_SERVER_\(UUID().uuidString)"
+        var smokeConfig = config
+        smokeConfig.timeoutMs = min(config.timeoutMs, 60_000)
+        let request = PromptRequest(
+            promptText: appServerFinalAnswerSmokePrompt(marker: marker),
+            attachments: []
+        )
+        print("Smoke app-server marker: \(marker)")
+        do {
+            let response = try await invokeAppServerSmoke(label: "app-server", marker: marker, request: request, config: smokeConfig, paths: paths, requireSuccessToken: true)
+            try recordLiveSmokeResult(stores: stores, name: "app-server", marker: marker, status: "passed", detail: response.text, threadId: response.sessionId, turnId: nil)
+            print("Smoke app-server passed.")
+        } catch {
+            try? recordLiveSmokeResult(stores: stores, name: "app-server", marker: marker, status: "failed", detail: String(describing: error), threadId: nil, turnId: nil)
+            throw error
+        }
+    }
+
+    private static func runAppServerCallbackSmoke(config: BridgeConfig, paths: RuntimePaths, stores: RuntimeStores, elicitation: Bool) async throws {
+        let label = elicitation ? "mcp-elicitation-callback" : "app-server-callback"
+        let markerPrefix = elicitation ? "CODEXMSGCTL_SMOKE_MCP_ELICITATION_CALLBACK" : "CODEXMSGCTL_SMOKE_APP_SERVER_CALLBACK"
+        let marker = "\(markerPrefix)_\(UUID().uuidString)"
+        let answer = "cli-callback-answer-\(UUID().uuidString.prefix(8))"
+        var smokeConfig = config
+        smokeConfig.timeoutMs = min(config.timeoutMs, 60_000)
+        let callbackRecords = AppServerCallbackSmokeRecords()
+        let responder: CodexInteractiveCallbackResponder = { method, requestId, params in
+            callbackRecords.append(method: method, requestId: "\(requestId)", prompt: callbackPromptSummary(params: params), answer: answer)
+            return appServerCallbackSmokeResponse(method: method, params: params, answer: answer)
+        }
+        let request = PromptRequest(
+            promptText: elicitation ? bridgeAppServerMcpElicitationSmokePrompt(marker: marker) : bridgeAppServerCallbackSmokePrompt(marker: marker),
+            attachments: []
+        )
+        print("Smoke \(label) marker: \(marker)")
+        print("Callback answer: \(answer)")
+        let response = try await invokeAppServerSmoke(
+            label: label,
+            marker: marker,
+            request: request,
+            config: smokeConfig,
+            paths: paths,
+            requireSuccessToken: false,
+            interactiveCallbackResponder: responder
+        )
+        let records = callbackRecords.snapshot()
+        for record in records {
+            print("Callback request: method=\(record.method) id=\(record.requestId) prompt=\"\(record.prompt)\" answer=\"\(record.answer)\"")
+        }
+        guard !records.isEmpty else {
+            let detail = computerUseProbeDetailWithWindowDiagnostics(response.text)
+            try recordLiveSmokeResult(stores: stores, name: label, marker: marker, status: "blocked", detail: detail, threadId: response.sessionId, turnId: nil)
+            throw StoreError.validation("Smoke \(label) failed: app-server completed without invoking an interactive callback. Response: \(detail)")
+        }
+        guard response.text.localizedCaseInsensitiveContains("SUCCESS") else {
+            let detail = computerUseProbeDetailWithWindowDiagnostics(response.text)
+            try recordLiveSmokeResult(stores: stores, name: label, marker: marker, status: "failed", detail: detail, threadId: response.sessionId, turnId: nil)
+            throw StoreError.validation("Smoke \(label) failed: callback was handled but final answer did not report SUCCESS. Response: \(detail)")
+        }
+        guard response.text.contains(answer) else {
+            let detail = "Final answer did not echo callback answer \(answer). Response: \(computerUseProbeDetailWithWindowDiagnostics(response.text))"
+            try recordLiveSmokeResult(stores: stores, name: label, marker: marker, status: "failed", detail: detail, threadId: response.sessionId, turnId: nil)
+            throw StoreError.validation("Smoke \(label) failed: final answer did not echo callback answer \(answer).")
+        }
+        try recordLiveSmokeResult(stores: stores, name: label, marker: marker, status: "passed", detail: response.text, threadId: response.sessionId, turnId: nil)
+        print("Smoke \(label) passed.")
+    }
+
+    private static func runInboundImageCheckSmoke(recipient: String, service: String, config: BridgeConfig, paths: RuntimePaths, stores: RuntimeStores) async throws {
+        var state = try stores.state.load()
+        var refs = state.recentMediaRefs ?? []
+        if (try? buildInboundImageSmokeRequest(recipient: recipient, service: service, recentMediaRefs: refs)) == nil,
+           let recovered = try await latestTrustedInboundImageMediaRef(config: config, recipient: recipient, service: service) {
+            refs.append(recovered)
+            state.recentMediaRefs = Array(refs.suffix(30))
+            try stores.state.save(state)
+            print("Recovered inbound image from Messages DB row: \(recovered.rowId.map(String.init) ?? "none")")
+        }
+        let smoke = try buildInboundImageSmokeRequest(recipient: recipient, service: service, recentMediaRefs: refs)
+        print("Smoke inbound-image-check marker: \(smoke.marker)")
+        print("Inbound image row: \(smoke.mediaRef.rowId.map(String.init) ?? "none")")
+        print("Inbound image path: \(smoke.mediaRef.path)")
+        print("Inbound image transfer name: \(smoke.mediaRef.transferName ?? "unknown")")
+        try await runAppServerMarkerSmoke(
+            label: "inbound-image-check",
+            marker: smoke.marker,
+            request: smoke.request,
+            config: config,
+            paths: paths,
+            requireSuccessToken: true
+        )
+    }
+
+    private static func runOutboundImageCheckSmoke(recipient: String, service: String, config: BridgeConfig, paths: RuntimePaths, stores: RuntimeStores) async throws {
+        let marker = "CODEXMSGCTL_SMOKE_OUTBOUND_IMAGE_\(UUID().uuidString)"
+        try FileManager.default.createDirectory(at: paths.tmpDir, withIntermediateDirectories: true)
+        let attachment = paths.tmpDir.appendingPathComponent("codexmsgctl-smoke-\(marker).png")
+        try bridgeSmokePNGData().write(to: attachment)
+        let beforeRowId = try await latestOutgoingMessageRowId(config: config)
+        print("Smoke outbound-image-check marker: \(marker)")
+        print("Attachment path: \(attachment.path)")
+        print("Recipient: \(recipient) via \(service)")
+        print("Messages DB baseline row: \(beforeRowId)")
+        let evidence = try await AppleMessagesReplySink(osascriptCommand: config.osascriptCommand, chunkSize: config.chunkSize, messagesDbPath: config.messagesDbPath, databaseMode: config.effectiveMessagesDatabaseMode)
+            .sendAttachment(recipient: recipient, service: service, filePath: attachment.path)
+        print("Send result: \(outboundDeliveryEvidenceText(evidence))")
+        let matched = try await waitForSmokeEvidence {
+            try await outboundSmokeAttachmentEvidence(marker: marker, afterRowId: beforeRowId, config: config)
+        }
+        printSmokeEvidence(matched)
+        guard let matched, matched.dbError == 0, matched.transferState != 6 else {
+            throw StoreError.validation("Smoke outbound-image-check failed: marker was not found in a successful outgoing attachment DB row.")
+        }
+        var state = try stores.state.load()
+        var refs = state.recentMediaRefs ?? []
+        refs.append(RecentMediaRef(
+            direction: "outbound",
+            rowId: matched.rowId,
+            handleId: recipient,
+            service: service,
+            path: attachment.path,
+            transferName: attachment.lastPathComponent,
+            kind: "image",
+            createdAt: DateCodec.iso(Date()),
+            exists: FileManager.default.fileExists(atPath: attachment.path)
+        ))
+        state.recentMediaRefs = Array(refs.suffix(30))
+        try stores.state.save(state)
+        let smoke = try buildOutboundImageSmokeRequest(recipient: recipient, service: service, recentMediaRefs: state.recentMediaRefs ?? [], marker: marker)
+        print("Outbound image row: \(matched.rowId)")
+        print("Outbound image path: \(smoke.mediaRef.path)")
+        try await runAppServerMarkerSmoke(
+            label: "outbound-image-check",
+            marker: smoke.marker,
+            request: smoke.request,
+            config: config,
+            paths: paths,
+            requireSuccessToken: true
+        )
+    }
+
+    private static func runCapabilitySmoke(_ capability: String, config: BridgeConfig, paths: RuntimePaths, stores: RuntimeStores) async throws {
+        let marker = "CODEXMSGCTL_SMOKE_\(capability.replacingOccurrences(of: "-", with: "_").uppercased())_\(UUID().uuidString)"
+        var smokeConfig = config
+        smokeConfig.timeoutMs = min(config.timeoutMs, 60_000)
+        let request = PromptRequest(promptText: bridgeCapabilitySmokePrompt(capability: capability, marker: marker), attachments: [])
+        print("Smoke \(capability) marker: \(marker)")
+        do {
+            let response = try await invokeAppServerSmoke(label: capability, marker: marker, request: request, config: smokeConfig, paths: paths)
+            let responseText = computerUseProbeDetailWithWindowDiagnostics(response.text)
+            let status = liveSmokeStatus(from: responseText)
+            try recordLiveSmokeResult(stores: stores, name: capability, marker: marker, status: status, detail: responseText, threadId: response.sessionId, turnId: nil)
+            print("Smoke \(capability) passed.")
+        } catch {
+            try? recordLiveSmokeResult(stores: stores, name: capability, marker: marker, status: "failed", detail: String(describing: error), threadId: nil, turnId: nil)
+            throw error
+        }
+    }
+
+    private static func runAppServerMarkerSmoke(label: String, marker: String, request: PromptRequest, config: BridgeConfig, paths: RuntimePaths, requireSuccessToken: Bool = false) async throws {
+        _ = try await invokeAppServerSmoke(label: label, marker: marker, request: request, config: config, paths: paths, requireSuccessToken: requireSuccessToken)
+        print("Smoke \(label) passed.")
+    }
+
+    private static func invokeAppServerSmoke(label: String, marker: String, request: PromptRequest, config: BridgeConfig, paths: RuntimePaths, requireSuccessToken: Bool = false, interactiveCallbackResponder: CodexInteractiveCallbackResponder? = nil) async throws -> CodexResponse {
+        let events = CapabilitySmokeEvents()
+        do {
+            let response = try await CodexAppServerBackend(config: config, paths: paths, interactiveCallbackResponder: interactiveCallbackResponder).invoke(request, sessionId: nil) { event in
+                switch event {
+                case .processStarted(let pid):
+                    events.setProcessPid(pid)
+                    print("App-server pid: \(pid)")
+                case .sessionStarted(let id):
+                    events.setThreadId(id)
+                    print("Thread id: \(id)")
+                case .turnStarted(let id):
+                    events.setTurnId(id)
+                    print("Turn id: \(id)")
+                case .progress(let text):
+                    print("Progress: \(text)")
+                case .blocker(let text):
+                    print("Blocker: \(text)")
+                case .question(let text):
+                    print("Question: \(text)")
+                }
+            }
+            if let processPid = events.processPid() {
+                _ = terminateProcessTree(rootPid: processPid)
+            }
+            let responseText = computerUseProbeDetailWithWindowDiagnostics(response.text)
+            print("Response: \(responseText)")
+            print("Thread id: \(response.sessionId ?? events.threadId() ?? "none")")
+            print("Turn id: \(events.turnId() ?? "none")")
+            guard responseText.contains(marker) else {
+                throw StoreError.validation("Smoke \(label) failed: response did not contain marker \(marker).")
+            }
+            if requireSuccessToken, !responseText.localizedCaseInsensitiveContains("SUCCESS") {
+                throw StoreError.validation("Smoke \(label) failed: response contained marker but did not report SUCCESS. Response: \(responseText)")
+            }
+            return response
+        } catch let error as CodexBackendFailure {
+            if let processPid = events.processPid() {
+                _ = terminateProcessTree(rootPid: processPid)
+            }
+            let detail = computerUseProbeDetailWithWindowDiagnostics(error.blockedText ?? error.message)
+            print("Smoke \(label) blocker/failure: \(detail)")
+            throw StoreError.validation("Smoke \(label) failed: \(detail)")
+        } catch {
+            if let processPid = events.processPid() {
+                _ = terminateProcessTree(rootPid: processPid)
+            }
+            throw error
+        }
+    }
+
+    private static func appServerFinalAnswerSmokePrompt(marker: String) -> String {
+        "Reply only with \(marker) SUCCESS. Do not call tools, plugins, apps, browser, or Computer Use."
+    }
+
+    private static func smokeSendError(_ send: () async throws -> Void) async -> Error? {
+        do {
+            try await send()
+            return nil
+        } catch {
+            return error
+        }
+    }
+
+    private static func waitForSmokeEvidence(_ probe: () async throws -> OutboundSmokeEvidence?) async throws -> OutboundSmokeEvidence? {
+        var last: OutboundSmokeEvidence?
+        for attempt in 1...10 {
+            last = try await probe()
+            if last != nil { return last }
+            if attempt < 10 {
+                try await Task.sleep(nanoseconds: 500_000_000)
+            }
+        }
+        return last
+    }
+
+    private static func printSmokeEvidence(_ evidence: OutboundSmokeEvidence?) {
+        guard let evidence else {
+            print("DB evidence: FAIL marker not found")
+            return
+        }
+        print("DB evidence: row \(evidence.rowId), guid \(evidence.guid ?? "unknown"), error \(evidence.dbError), date_delivered \(evidence.dateDelivered)")
+        if let transferState = evidence.transferState {
+            print("Attachment transfer_state: \(transferState)")
+        }
+        if let attachmentName = evidence.attachmentName {
+            print("Attachment name: \(attachmentName)")
+        }
+    }
+
+    private static func outboundDeliveryEvidenceText(_ evidence: OutboundDeliveryEvidence) -> String {
+        var parts = [evidence.transport]
+        if let rowId = evidence.dbRowId {
+            parts.append("row \(rowId)")
+        }
+        if let dbError = evidence.dbError {
+            parts.append("error \(dbError)")
+        }
+        if let transferState = evidence.transferState {
+            parts.append("transfer_state \(transferState)")
+        }
+        if let delivered = evidence.dateDelivered {
+            parts.append("date_delivered \(delivered)")
+        }
+        if let detail = evidence.detail {
+            parts.append(detail)
+        }
+        return parts.joined(separator: ", ")
+    }
+
+}
