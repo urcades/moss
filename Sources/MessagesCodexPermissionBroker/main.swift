@@ -238,7 +238,12 @@ private final class PermissionBroker {
             let message = trusted
                 ? "accessibility trust granted; window scanning enabled"
                 : "accessibility not granted; skipping window scans until granted"
-            fputs("MessagesCodexPermissionBroker: \(message)\n", stderr)
+            let line = "MessagesCodexPermissionBroker: \(message)"
+            fputs("\(line)\n", stderr)
+            try? appendRotatingFile(
+                Data("\(DateCodec.iso()) \(line)\n".utf8),
+                to: paths.logsDir.appendingPathComponent("permission-broker.log")
+            )
             lastKnownAccessibilityTrusted = trusted
         }
         return trusted

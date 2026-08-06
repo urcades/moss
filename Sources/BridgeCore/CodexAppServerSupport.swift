@@ -483,13 +483,7 @@ private func appendAppServerWarning(_ message: String, paths: RuntimePaths) {
     try? FileManager.default.createDirectory(at: paths.logsDir, withIntermediateDirectories: true)
     let url = paths.logsDir.appendingPathComponent("swift-helper.log")
     guard let data = "\(DateCodec.iso()) WARNING \(message)\n".data(using: .utf8) else { return }
-    if FileManager.default.fileExists(atPath: url.path), let handle = try? FileHandle(forWritingTo: url) {
-        _ = try? handle.seekToEnd()
-        try? handle.write(contentsOf: data)
-        try? handle.close()
-    } else {
-        try? data.write(to: url)
-    }
+    try? appendRotatingFile(data, to: url)
 }
 
 /// Every JSON-RPC method name the bridge matches on when talking to `codex app-server`.

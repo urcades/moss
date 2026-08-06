@@ -117,6 +117,33 @@ struct Task7PermissionBrokerTests {
         ).snapshot(at: start.addingTimeInterval(8 * 24 * 60 * 60))
         #expect(resumed == snapshot)
     }
+
+    @Test("owned logs rotate to five generations and tails read from the end")
+    func boundedLogsAndTail() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("task7-log-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let log = directory.appendingPathComponent("broker.log")
+        for index in 0..<30 {
+            try appendRotatingFile(Data("\(index)\n".utf8), to: log, maximumBytes: 8, generations: 5)
+        }
+        #expect(FileManager.default.fileExists(atPath: log.path))
+        for generation in 1...5 {
+            #expect(FileManager.default.fileExists(atPath: log.path + ".\(generation)"))
+        }
+        #expect(!FileManager.default.fileExists(atPath: log.path + ".6"))
+        #expect(try tailTextLines(from: log, maximumBytes: 5).last == "29")
+    }
+
+    @Test("recent broker events span rotated files in chronological order")
+    func rotatedEventTail() throws {
+        let paths = makeTestRuntimePaths()
+        try FileManager.default.createDirectory(at: paths.permissionBrokerDir, withIntermediateDirectories: true)
+        let older = PermissionBrokerEvent(kind: "older", ownerName: "A", ownerBundleId: nil, windowTitle: "", promptText: "", buttonLabel: nil, requesterMatched: nil, actionResult: "", activeJobId: nil)
+        let newer = PermissionBrokerEvent(kind: "newer", ownerName: "B", ownerBundleId: nil, windowTitle: "", promptText: "", buttonLabel: nil, requesterMatched: nil, actionResult: "", activeJobId: nil)
+        try JSONEncoder().encode(older).appendingNewline().write(to: URL(fileURLWithPath: paths.permissionBrokerEventsPath.path + ".1"))
+        try JSONEncoder().encode(newer).appendingNewline().write(to: paths.permissionBrokerEventsPath)
+        #expect(recentPermissionBrokerEvents(paths: paths, limit: 2).map(\.kind) == ["older", "newer"])
+    }
 }
 
 private final class Task7Clock: @unchecked Sendable {
@@ -137,4 +164,12 @@ private func task7Status(summary: String) -> PermissionBrokerStatus {
         lastSummary: summary,
         processId: 42
     )
+}
+
+private extension Data {
+    func appendingNewline() -> Data {
+        var copy = self
+        copy.append(0x0A)
+        return copy
+    }
 }

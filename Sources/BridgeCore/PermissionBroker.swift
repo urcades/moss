@@ -126,22 +126,20 @@ package func appendPermissionBrokerEvent(_ event: PermissionBrokerEvent, paths: 
     let data = try JSONEncoder().encode(event)
     var line = String(data: data, encoding: .utf8) ?? "{}"
     line += "\n"
-    if FileManager.default.fileExists(atPath: paths.permissionBrokerEventsPath.path),
-       let handle = try? FileHandle(forWritingTo: paths.permissionBrokerEventsPath) {
-        try handle.seekToEnd()
-        try handle.write(contentsOf: Data(line.utf8))
-        try handle.close()
-    } else {
-        try Data(line.utf8).write(to: paths.permissionBrokerEventsPath, options: .atomic)
-    }
+    try appendRotatingFile(Data(line.utf8), to: paths.permissionBrokerEventsPath)
 }
 
 package func recentPermissionBrokerEvents(paths: RuntimePaths, limit: Int = 20) -> [PermissionBrokerEvent] {
-    guard FileManager.default.fileExists(atPath: paths.permissionBrokerEventsPath.path),
-          let text = try? String(contentsOf: paths.permissionBrokerEventsPath, encoding: .utf8) else { return [] }
-    return text
-        .components(separatedBy: .newlines)
-        .suffix(limit * 3)
+    guard limit > 0 else { return [] }
+    var lines: [String] = []
+    for generation in 0...5 where lines.count < limit * 3 {
+        let url = generation == 0
+            ? paths.permissionBrokerEventsPath
+            : URL(fileURLWithPath: paths.permissionBrokerEventsPath.path + ".\(generation)")
+        guard FileManager.default.fileExists(atPath: url.path), let tailed = try? tailTextLines(from: url) else { continue }
+        lines.insert(contentsOf: tailed, at: 0)
+    }
+    return lines
         .compactMap { line -> PermissionBrokerEvent? in
             guard !line.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   let data = line.data(using: .utf8) else { return nil }

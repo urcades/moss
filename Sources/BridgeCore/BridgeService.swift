@@ -494,13 +494,7 @@ package final class BridgeService: @unchecked Sendable {
         let line = "\(DateCodec.iso(now())) \(level) \(message)\n"
         let url = paths.logsDir.appendingPathComponent("swift-helper.log")
         guard let data = line.data(using: .utf8) else { return }
-        if FileManager.default.fileExists(atPath: url.path), let handle = try? FileHandle(forWritingTo: url) {
-            _ = try? handle.seekToEnd()
-            try? handle.write(contentsOf: data)
-            try? handle.close()
-        } else {
-            try? data.write(to: url)
-        }
+        try? appendRotatingFile(data, to: url)
     }
 
     private func processIncoming(config: BridgeConfig, message: MessageItem) async throws {
