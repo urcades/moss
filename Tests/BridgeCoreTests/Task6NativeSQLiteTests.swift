@@ -81,6 +81,30 @@ struct Task6NativeSQLiteTests {
         #expect(nativeMessages[3].associatedMessageEmoji == "👍")
     }
 
+    @Test("native Messages fetch p95 stays below fifty milliseconds after warmup")
+    func nativeFetchPerformanceGate() async throws {
+        let db = try makeTask6MessagesDatabase()
+        defer { try? FileManager.default.removeItem(at: db) }
+        let source = SQLiteMessageSource(
+            dbPath: db.path,
+            trustedSenders: ["moss@example.com"],
+            databaseMode: .native
+        )
+        _ = try await source.fetchNewMessages(afterRowId: 0)
+
+        var durationsMilliseconds: [Double] = []
+        for _ in 0..<101 {
+            let start = DispatchTime.now().uptimeNanoseconds
+            _ = try await source.fetchNewMessages(afterRowId: 0)
+            let elapsed = DispatchTime.now().uptimeNanoseconds - start
+            durationsMilliseconds.append(Double(elapsed) / 1_000_000)
+        }
+        durationsMilliseconds.sort()
+        let p95 = durationsMilliseconds[95]
+        print("NATIVE_MESSAGES_FETCH_P95_MS=\(p95)")
+        #expect(p95 < 50.0)
+    }
+
     @Test("native outbound fixtures use no sqlite3 subprocess")
     func outboundFixtureAndZeroCLI() async throws {
         let db = try makeTask6MessagesDatabase()
