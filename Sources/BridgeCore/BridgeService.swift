@@ -160,6 +160,7 @@ package final class BridgeService: @unchecked Sendable {
             }
         }
         recoverActiveJobOnStartup()
+        writeOwnedArtifactRetentionReport()
         try validateConfig(config)
         backfillExistingAutomationRoutes(config: config)
         maybeStartCodexSurfaceCheck(config: config)
@@ -169,6 +170,16 @@ package final class BridgeService: @unchecked Sendable {
         try stores.state.save(state)
         state = try stores.state.load()
         try statePersistence.establishBaseline(state)
+    }
+
+    private func writeOwnedArtifactRetentionReport() {
+        let report = OwnedArtifactRetention(paths: paths).run(
+            mode: .reportOnly,
+            referencedPaths: ownedArtifactReferencedPaths(state: state),
+            now: now()
+        )
+        guard let data = try? JSONEncoder.pretty.encode(report) else { return }
+        try? data.write(to: paths.ownedArtifactRetentionReportPath, options: .atomic)
     }
 
     package func runForever(

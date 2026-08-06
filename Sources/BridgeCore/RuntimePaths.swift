@@ -30,6 +30,10 @@ package struct RuntimePaths: Equatable, Sendable {
         stateDir.appendingPathComponent("runtime-metrics", isDirectory: true)
     }
 
+    package var ownedArtifactRetentionReportPath: URL {
+        stateDir.appendingPathComponent("owned-artifact-retention-report.json")
+    }
+
     package static func current(projectRoot: URL? = nil, environment: [String: String] = ProcessInfo.processInfo.environment) -> RuntimePaths {
         let home = URL(fileURLWithPath: NSHomeDirectory())
         let root = projectRoot ?? URL(fileURLWithPath: FileManager.default.currentDirectoryPath)

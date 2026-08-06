@@ -144,6 +144,59 @@ struct Task7PermissionBrokerTests {
         try JSONEncoder().encode(newer).appendingNewline().write(to: paths.permissionBrokerEventsPath)
         #expect(recentPermissionBrokerEvents(paths: paths, limit: 2).map(\.kind) == ["older", "newer"])
     }
+
+    @Test("owned artifact retention reports before enforcement and protects references")
+    func reportOnlyRetentionAndReferences() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("task7-retention-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let oldCandidate = root.appendingPathComponent("old.json")
+        let referenced = root.appendingPathComponent("referenced.json")
+        let young = root.appendingPathComponent("young.json")
+        for file in [oldCandidate, referenced, young] { try Data("x".utf8).write(to: file) }
+        let old = Date(timeIntervalSince1970: 1_700_000_000)
+        try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: oldCandidate.path)
+        try FileManager.default.setAttributes([.modificationDate: old], ofItemAtPath: referenced.path)
+
+        let retention = OwnedArtifactRetention(roots: [root])
+        let report = retention.run(mode: .reportOnly, referencedPaths: [referenced.path], now: old.addingTimeInterval(9 * 24 * 60 * 60))
+        #expect(report.candidates == 1)
+        #expect(report.referencedFiles == 1)
+        #expect(report.youngFiles == 1)
+        #expect(report.removedFiles == 0)
+        #expect(FileManager.default.fileExists(atPath: oldCandidate.path))
+
+        let enforced = retention.run(mode: .enforce, referencedPaths: [referenced.path], now: old.addingTimeInterval(9 * 24 * 60 * 60))
+        #expect(enforced.removedFiles == 1)
+        #expect(!FileManager.default.fileExists(atPath: oldCandidate.path))
+        #expect(FileManager.default.fileExists(atPath: referenced.path))
+        #expect(FileManager.default.fileExists(atPath: young.path))
+    }
+
+    @Test("owned artifact retention rejects symlinks and path escapes")
+    func retentionRejectsSymlinksAndEscapes() throws {
+        let parent = FileManager.default.temporaryDirectory.appendingPathComponent("task7-retention-safety-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: parent) }
+        let root = parent.appendingPathComponent("owned")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let outside = parent.appendingPathComponent("outside.txt")
+        try Data("outside".utf8).write(to: outside)
+        let link = root.appendingPathComponent("escape")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: outside)
+        let escapedRoot = parent.appendingPathComponent("escaped-root")
+        try FileManager.default.createSymbolicLink(at: escapedRoot, withDestinationURL: parent)
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-9 * 24 * 60 * 60)], ofItemAtPath: outside.path)
+
+        let report = OwnedArtifactRetention(roots: [root, escapedRoot]).run(
+            mode: .enforce,
+            referencedPaths: [],
+            now: now
+        )
+        #expect(report.rejectedSymlinks == 1)
+        #expect(report.rejectedPathEscapes == 1)
+        #expect(FileManager.default.fileExists(atPath: outside.path))
+    }
 }
 
 private final class Task7Clock: @unchecked Sendable {
