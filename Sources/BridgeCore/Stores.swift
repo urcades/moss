@@ -175,6 +175,9 @@ package func validateConfig(_ config: BridgeConfig) throws {
     if let mode = config.automationScanMode, AutomationScanMode(rawValue: mode) == nil {
         throw StoreError.validation("Config field automationScanMode must be one of legacy, shadow, cursor.")
     }
+    if let mode = config.messagesDatabaseMode, MessagesDatabaseMode(rawValue: mode) == nil {
+        throw StoreError.validation("Config field messagesDatabaseMode must be one of cli, shadow, native.")
+    }
 }
 
 package extension BridgeConfig {
@@ -198,6 +201,9 @@ package extension BridgeConfig {
     var effectiveAutomationStaleAfterMs: Int { automationStaleAfterMs ?? BridgeConstants.defaultAutomationStaleAfterMs }
     var effectiveAutomationScanMode: AutomationScanMode {
         automationScanMode.flatMap(AutomationScanMode.init(rawValue:)) ?? .legacy
+    }
+    var effectiveMessagesDatabaseMode: MessagesDatabaseMode {
+        messagesDatabaseMode.flatMap(MessagesDatabaseMode.init(rawValue:)) ?? .cli
     }
 
     mutating func syncTrustedSenders(_ senders: [String]) {

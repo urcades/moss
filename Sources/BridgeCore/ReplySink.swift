@@ -35,7 +35,11 @@ internal func outgoingTextEvidenceSQL(afterRowId: Int64, text: String) -> String
 }
 
 internal func messagesTextDeliveryEvidence(messagesDbPath: String, afterRowId: Int64, text: String, runner: ProcessRunner = ProcessRunner()) async throws -> OutboundDeliveryEvidence {
-    let fields = try await queryOutboundEvidenceFields(messagesDbPath: messagesDbPath, sql: outgoingTextEvidenceSQL(afterRowId: afterRowId, text: text), runner: runner)
+    try await messagesTextDeliveryEvidence(database: CLIMessagesDatabase(path: messagesDbPath, runner: runner), afterRowId: afterRowId, text: text)
+}
+
+internal func messagesTextDeliveryEvidence(database: any MessagesDatabaseQuerying, afterRowId: Int64, text: String) async throws -> OutboundDeliveryEvidence {
+    let fields = try await queryOutboundEvidenceFields(database: database, sql: outgoingTextEvidenceSQL(afterRowId: afterRowId, text: text))
     guard fields.count == 4 else {
         throw OutboundDeliveryFailure(message: "Messages did not create an outgoing text row containing the sent text.")
     }
@@ -83,23 +87,44 @@ internal func outgoingAttachmentEvidenceSQL(afterRowId: Int64, originalFileName:
 package final class AppleMessagesReplySink: ReplySink {
     private let osascriptCommand: String
     private let chunkSize: Int
-    private let messagesDbPath: String?
+    private let database: (any MessagesDatabaseQuerying)?
     private let runner: ProcessRunner
     private let attachmentVerificationTimeoutMs: Int
     private let clipboardAttachmentAttempts: Int
 
-    package init(
+    package convenience init(
         osascriptCommand: String = "/usr/bin/osascript",
         chunkSize: Int = BridgeConstants.defaultChunkSize,
         messagesDbPath: String? = nil,
         runner: ProcessRunner = ProcessRunner(),
+        databaseMode: MessagesDatabaseMode = .cli,
         attachmentVerificationTimeoutMs: Int = 8_000,
         clipboardAttachmentAttempts: Int = 2
     ) {
+        self.init(
+            osascriptCommand: osascriptCommand,
+            chunkSize: chunkSize,
+            messagesDbPath: messagesDbPath,
+            runner: runner,
+            database: messagesDbPath.map { MessagesDatabaseRouter(path: $0, mode: databaseMode, runner: runner) },
+            attachmentVerificationTimeoutMs: attachmentVerificationTimeoutMs,
+            clipboardAttachmentAttempts: clipboardAttachmentAttempts
+        )
+    }
+
+    internal init(
+        osascriptCommand: String,
+        chunkSize: Int,
+        messagesDbPath: String?,
+        runner: ProcessRunner,
+        database: (any MessagesDatabaseQuerying)?,
+        attachmentVerificationTimeoutMs: Int,
+        clipboardAttachmentAttempts: Int
+    ) {
         self.osascriptCommand = osascriptCommand
         self.chunkSize = chunkSize
-        self.messagesDbPath = messagesDbPath
         self.runner = runner
+        self.database = database
         self.attachmentVerificationTimeoutMs = attachmentVerificationTimeoutMs
         self.clipboardAttachmentAttempts = max(1, clipboardAttachmentAttempts)
     }
@@ -181,19 +206,19 @@ package final class AppleMessagesReplySink: ReplySink {
     }
 
     private func latestOutgoingMessageRowId() async throws -> Int64 {
-        guard let messagesDbPath else { return 0 }
-        return try await BridgeCore.latestOutgoingMessageRowId(messagesDbPath: messagesDbPath, runner: runner)
+        guard let database else { return 0 }
+        return try await BridgeCore.latestOutgoingMessageRowId(database: database)
     }
 
     private func verifyTextSend(afterRowId: Int64, text: String) async throws -> OutboundDeliveryEvidence {
-        guard let messagesDbPath else {
+        guard let database else {
             return OutboundDeliveryEvidence(transport: "AppleScript", detail: "No Messages database configured for text verification.")
         }
         let deadline = Date().addingTimeInterval(3)
         var lastFailure: OutboundDeliveryFailure?
         repeat {
             do {
-                return try await messagesTextDeliveryEvidence(messagesDbPath: messagesDbPath, afterRowId: afterRowId, text: text, runner: runner)
+                return try await messagesTextDeliveryEvidence(database: database, afterRowId: afterRowId, text: text)
             } catch let error as OutboundDeliveryFailure {
                 if error.evidence != nil { throw error }
                 lastFailure = error
@@ -204,14 +229,14 @@ package final class AppleMessagesReplySink: ReplySink {
     }
 
     private func verifyAttachmentSend(afterRowId: Int64, originalFileName: String?) async throws -> OutboundDeliveryEvidence {
-        guard let messagesDbPath else {
+        guard let database else {
             return OutboundDeliveryEvidence(transport: "AppleScript", detail: "No Messages database configured for attachment verification.")
         }
         let sql = outgoingAttachmentEvidenceSQL(afterRowId: afterRowId, originalFileName: originalFileName)
         let deadline = Date().addingTimeInterval(Double(attachmentVerificationTimeoutMs) / 1_000)
         var fields: [String] = []
         repeat {
-            fields = try await queryOutboundEvidenceFields(messagesDbPath: messagesDbPath, sql: sql, runner: runner)
+            fields = try await queryOutboundEvidenceFields(database: database, sql: sql)
             if fields.count == 5 { break }
             try? await Task.sleep(nanoseconds: 250_000_000)
         } while Date() < deadline

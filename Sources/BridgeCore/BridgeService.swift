@@ -116,10 +116,19 @@ package final class BridgeService: @unchecked Sendable {
         paths: RuntimePaths = .current(),
         metrics: any RuntimeMetricsRecording = RuntimeMetricsRegistry.current
     ) {
+        let databaseRegistry = MessagesDatabaseRegistry()
         self.init(
             paths: paths,
-            makeSource: { SQLiteMessageSource(dbPath: $0.messagesDbPath, trustedSenders: $0.effectiveTrustedSenders, runner: ProcessRunner(metrics: metrics)) },
-            makeReplySink: { AppleMessagesReplySink(osascriptCommand: $0.osascriptCommand, chunkSize: $0.chunkSize, messagesDbPath: $0.messagesDbPath) },
+            makeSource: { config in
+                let runner = ProcessRunner(metrics: metrics)
+                let database = databaseRegistry.database(path: config.messagesDbPath, mode: config.effectiveMessagesDatabaseMode, runner: runner, metrics: metrics)
+                return SQLiteMessageSource(dbPath: config.messagesDbPath, trustedSenders: config.effectiveTrustedSenders, database: database)
+            },
+            makeReplySink: { config in
+                let runner = ProcessRunner(metrics: metrics)
+                let database = databaseRegistry.database(path: config.messagesDbPath, mode: config.effectiveMessagesDatabaseMode, runner: runner, metrics: metrics)
+                return AppleMessagesReplySink(osascriptCommand: config.osascriptCommand, chunkSize: config.chunkSize, messagesDbPath: config.messagesDbPath, runner: runner, database: database, attachmentVerificationTimeoutMs: 8_000, clipboardAttachmentAttempts: 2)
+            },
             makeCodex: { CodexAppServerBackend(config: $0, paths: paths) },
             useDefaultCodexBackend: true,
             metrics: metrics

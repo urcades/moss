@@ -6,23 +6,22 @@ package protocol MessageSource {
 }
 
 package final class SQLiteMessageSource: MessageSource {
-    private let dbPath: String
     private let trustedSenders: [String]
     private let homeDir: String
-    private let runner: ProcessRunner
+    private let database: any MessagesDatabaseQuerying
 
-    package init(dbPath: String, allowedSender: String, homeDir: String = NSHomeDirectory(), runner: ProcessRunner = ProcessRunner()) {
-        self.dbPath = dbPath
-        self.trustedSenders = normalizedTrustedSenderList([allowedSender])
-        self.homeDir = homeDir
-        self.runner = runner
+    package convenience init(dbPath: String, allowedSender: String, homeDir: String = NSHomeDirectory(), runner: ProcessRunner = ProcessRunner(), databaseMode: MessagesDatabaseMode = .cli) {
+        self.init(dbPath: dbPath, trustedSenders: [allowedSender], homeDir: homeDir, database: MessagesDatabaseRouter(path: dbPath, mode: databaseMode, runner: runner))
     }
 
-    package init(dbPath: String, trustedSenders: [String], homeDir: String = NSHomeDirectory(), runner: ProcessRunner = ProcessRunner()) {
-        self.dbPath = dbPath
+    package convenience init(dbPath: String, trustedSenders: [String], homeDir: String = NSHomeDirectory(), runner: ProcessRunner = ProcessRunner(), databaseMode: MessagesDatabaseMode = .cli) {
+        self.init(dbPath: dbPath, trustedSenders: trustedSenders, homeDir: homeDir, database: MessagesDatabaseRouter(path: dbPath, mode: databaseMode, runner: runner))
+    }
+
+    internal init(dbPath: String, trustedSenders: [String], homeDir: String = NSHomeDirectory(), database: any MessagesDatabaseQuerying) {
         self.trustedSenders = normalizedTrustedSenderList(trustedSenders)
         self.homeDir = homeDir
-        self.runner = runner
+        self.database = database
     }
 
     package func initializeCursor(state: inout BridgeState) async throws {
@@ -95,13 +94,8 @@ package final class SQLiteMessageSource: MessageSource {
         return trustedSenderSQLClause(column: "h.id", values: values)
     }
 
-    private func query<T: Decodable>(_ sql: String) async throws -> [T] {
-        let result = try await runSQLiteCompatibilityQuery(["-readonly", "-json", dbPath, sql], runner: runner)
-        let output = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !output.isEmpty else {
-            return []
-        }
-        return try JSONDecoder().decode([T].self, from: Data(output.utf8))
+    private func query(_ sql: String) async throws -> [SQLiteRow] {
+        try await database.rows(sql: sql)
     }
 
     private func aggregateRows(_ rows: [SQLiteRow]) -> [MessageItem] {
@@ -168,8 +162,12 @@ package final class SQLiteMessageSource: MessageSource {
 
 }
 
-package struct SQLiteRow: Decodable {
+package struct SQLiteRow: Decodable, Equatable, Sendable {
     package var values: [String: SQLiteValue]
+
+    package init(values: [String: SQLiteValue]) {
+        self.values = values
+    }
 
     package init(from decoder: Decoder) throws {
         values = try [String: SQLiteValue](from: decoder)
@@ -196,7 +194,7 @@ package struct SQLiteRow: Decodable {
     }
 }
 
-package enum SQLiteValue: Decodable {
+package enum SQLiteValue: Decodable, Equatable, Sendable {
     case string(String)
     case int(Int64)
     case double(Double)

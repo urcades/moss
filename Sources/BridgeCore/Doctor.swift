@@ -855,7 +855,7 @@ internal func launchctlProgram(from output: String) -> String? {
 }
 
 package func latestOutgoingMessageRowId(config: BridgeConfig, runner: ProcessRunner = ProcessRunner()) async throws -> Int64 {
-    try await latestOutgoingMessageRowId(messagesDbPath: config.messagesDbPath, runner: runner)
+    try await latestOutgoingMessageRowId(database: MessagesDatabaseRouter(path: config.messagesDbPath, mode: config.effectiveMessagesDatabaseMode, runner: runner))
 }
 
 package func outboundSmokeTextEvidence(marker: String, afterRowId: Int64, config: BridgeConfig, runner: ProcessRunner = ProcessRunner()) async throws -> OutboundSmokeEvidence? {
@@ -874,7 +874,8 @@ package func outboundSmokeTextEvidence(marker: String, afterRowId: Int64, config
             """
         ]
     )
-    let fields = try await queryOutboundEvidenceFields(messagesDbPath: config.messagesDbPath, sql: sql, runner: runner)
+    let database = MessagesDatabaseRouter(path: config.messagesDbPath, mode: config.effectiveMessagesDatabaseMode, runner: runner)
+    let fields = try await queryOutboundEvidenceFields(database: database, sql: sql)
     guard fields.count == 4, let rowId = Int64(fields[0]) else { return nil }
     return OutboundSmokeEvidence(
         rowId: rowId,
@@ -933,7 +934,8 @@ package func outboundSmokeAttachmentEvidence(marker: String, afterRowId: Int64, 
         conditions: ["m.is_from_me = 1", "m.ROWID > \(afterRowId)"],
         orderBy: "\(markerMatch) DESC, m.ROWID DESC"
     )
-    let fields = try await queryOutboundEvidenceFields(messagesDbPath: config.messagesDbPath, sql: sql, runner: runner)
+    let database = MessagesDatabaseRouter(path: config.messagesDbPath, mode: config.effectiveMessagesDatabaseMode, runner: runner)
+    let fields = try await queryOutboundEvidenceFields(database: database, sql: sql)
     guard fields.count == 7, let rowId = Int64(fields[0]) else { return nil }
     let matchedMarker = fields[6] == "1"
     return OutboundSmokeEvidence(
@@ -967,11 +969,9 @@ package func recentFailedOutboundEvidence(config: BridgeConfig, limit: Int = 5, 
         ],
         limit: "\(boundedLimit)"
     )
-    let result = try await runSQLiteCompatibilityQuery(["-readonly", config.messagesDbPath, sql], runner: runner)
-    return result.stdout
-        .split(separator: "\n")
-        .compactMap { line -> OutboundSmokeEvidence? in
-            let fields = outboundEvidenceFields(line)
+    let database = MessagesDatabaseRouter(path: config.messagesDbPath, mode: config.effectiveMessagesDatabaseMode, runner: runner)
+    return try await database.fieldRows(sql: sql)
+        .compactMap { fields -> OutboundSmokeEvidence? in
             guard fields.count == 6, let rowId = Int64(fields[0]) else { return nil }
             return OutboundSmokeEvidence(
                 rowId: rowId,

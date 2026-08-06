@@ -52,7 +52,7 @@ package func runBridgeRepair(
     try ensureRuntimeDirectories(paths)
     let stores = stores ?? RuntimeStores(paths: paths)
     let config = try stores.config.load()
-    let source = makeSource?(config) ?? SQLiteMessageSource(dbPath: config.messagesDbPath, trustedSenders: config.effectiveTrustedSenders)
+    let source = makeSource?(config) ?? SQLiteMessageSource(dbPath: config.messagesDbPath, trustedSenders: config.effectiveTrustedSenders, databaseMode: config.effectiveMessagesDatabaseMode)
     let lifecycle = ServiceLifecycle(paths: paths)
     let stateProvider = launchAgentStateProvider ?? {
         await (lifecycle.helperLaunchAgentState(), lifecycle.permissionBrokerLaunchAgentState())

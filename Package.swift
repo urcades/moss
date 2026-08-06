@@ -63,7 +63,8 @@ let package = Package(
         )
     ],
     targets: [
-        .target(name: "BridgeCore"),
+        .systemLibrary(name: "CSQLite"),
+        .target(name: "BridgeCore", dependencies: ["CSQLite"]),
         .executableTarget(
             name: "MessagesCodexBridgeApp",
             dependencies: ["BridgeCore"],

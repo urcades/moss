@@ -117,9 +117,8 @@ package func trustedGateEvidence(
         return commands.map { TrustedGateEvidence(command: $0) }
     }
     let sql = trustedGateEvidenceSQL(commands: commands, service: service, senderValues: values)
-    let result = try await runSQLiteCompatibilityQuery(["-readonly", "-json", config.messagesDbPath, sql], runner: runner)
-    let output = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
-    let rows = output.isEmpty ? [] : try JSONDecoder().decode([SQLiteRow].self, from: Data(output.utf8))
+    let database = MessagesDatabaseRouter(path: config.messagesDbPath, mode: config.effectiveMessagesDatabaseMode, runner: runner)
+    let rows = try await database.rows(sql: sql)
     var byCommand = Dictionary(uniqueKeysWithValues: rows.compactMap { row -> (String, TrustedGateEvidence)? in
         guard let command = row.string("command") else { return nil }
         return (
