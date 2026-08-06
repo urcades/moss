@@ -1192,7 +1192,10 @@ package final class BridgeService: @unchecked Sendable {
     }
 
     func reportNonpropagatingOperationError(_ error: Error) {
-        if let critical = error as? CriticalStatePersistenceError {
+        if let postTransport = error as? OutboundPostTransportPersistenceError,
+           let critical = postTransport.criticalPersistenceError {
+            reportCriticalPersistenceFailure(critical)
+        } else if let critical = error as? CriticalStatePersistenceError {
             reportCriticalPersistenceFailure(critical)
         } else {
             logBridgeServiceWarning("Background bridge operation failed: \(error)")

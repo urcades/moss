@@ -687,6 +687,65 @@ struct Task5IncrementalTests {
         #expect(try stores.state.load().lastProcessedGuid == nil)
     }
 
+    @Test("background progress post-transport persistence failure stops the service without a second send")
+    func nonpropagatingProgressUnwrapsPostTransportCriticalFailure() async throws {
+        let paths = makeTestRuntimePaths()
+        try ensureRuntimeDirectories(paths)
+        var config = defaultBridgeConfig(paths: paths, codexCommand: "/bin/echo")
+        config.allowedSender = "+15550100"
+        config.pollIntervalMs = 100
+        config.batchWindowMs = 1
+        config.longTaskProgressIntervalMs = 1
+        let stores = RuntimeStores(paths: paths)
+        try stores.config.save(config)
+        var initial = defaultBridgeState()
+        initial.codexSurfaceCheck = CodexSurfaceCheckState(
+            lastCheckedAt: "2026-08-06T12:00:00.000Z",
+            lastOutcomeKind: "verified"
+        )
+        try stores.state.save(initial)
+        let termination = RuntimeTerminationController()
+        let message = MessageItem(
+            rowId: 81,
+            guid: "background-progress-81",
+            text: "Run a harmless probe.",
+            handleId: "+15550100",
+            service: "iMessage",
+            receivedAt: "2026-08-05T12:00:00.000Z",
+            attachments: []
+        )
+        let source = Task5TerminateOnSecondFetchSource(message: message, termination: termination)
+        let sink = Task5CountingReplySink()
+        let backend = Task5CancellableProgressBackend()
+        let persistence = Task5FailOnceCompletedOutboundPersistence(store: stores.state)
+        let failures = Task5CriticalFailureRecorder()
+        let clock = Task5AdvancingClock(start: Date(timeIntervalSince1970: 1_785_950_400))
+        let service = BridgeService(
+            paths: paths, stores: stores,
+            makeSource: { _ in source },
+            makeReplySink: { _ in sink },
+            makeCodex: { _ in backend },
+            now: clock.now,
+            statePersistenceWriter: persistence.persist,
+            criticalPersistenceFailureSink: failures.record
+        )
+        defer { service.stop() }
+
+        do {
+            try await service.runForever(termination: termination)
+        } catch {
+            // The coordinator can surface its already-recorded deferred write
+            // error at the runtime boundary. This test targets whether the
+            // nonpropagating path also enters the service's critical stop path.
+        }
+
+        #expect(source.fetchCount == 1)
+        #expect(sink.texts == ["Background progress"])
+        #expect(failures.count == 1)
+        #expect(backend.wasCancelled)
+        #expect(persistence.failedCompletionCount == 1)
+    }
+
     @Test("post-transport persistence failure is typed and does not send again")
     func serviceClassifiesPostTransportPersistenceFailure() async throws {
         let paths = makeTestRuntimePaths()
@@ -1232,14 +1291,73 @@ private final class Task5QueuedMessageSource: MessageSource, @unchecked Sendable
 }
 
 private final class Task5CountingReplySink: ReplySink, @unchecked Sendable {
-    private(set) var sendCount = 0
+    private let lock = NSLock()
+    private var sentTexts: [String] = []
+    var sendCount: Int { lock.withLock { sentTexts.count } }
+    var texts: [String] { lock.withLock { sentTexts } }
     func sendReply(recipient: String, service: String, text: String) async throws -> OutboundDeliveryEvidence {
-        sendCount += 1
+        lock.withLock { sentTexts.append(text) }
         return OutboundDeliveryEvidence(transport: "test")
     }
     func sendAttachment(recipient: String, service: String, filePath: String) async throws -> OutboundDeliveryEvidence {
-        sendCount += 1
+        lock.withLock { sentTexts.append("attachment:\(filePath)") }
         return OutboundDeliveryEvidence(transport: "test")
+    }
+}
+
+private final class Task5TerminateOnSecondFetchSource: MessageSource, @unchecked Sendable {
+    private let lock = NSLock()
+    private let message: MessageItem
+    private let termination: RuntimeTerminationController
+    private var count = 0
+    var fetchCount: Int { lock.withLock { count } }
+
+    init(message: MessageItem, termination: RuntimeTerminationController) {
+        self.message = message
+        self.termination = termination
+    }
+
+    func initializeCursor(state: inout BridgeState) async throws {}
+
+    func fetchNewMessages(afterRowId: Int64) async throws -> [MessageItem] {
+        let ordinal = lock.withLock { () -> Int in
+            count += 1
+            return count
+        }
+        if ordinal >= 2 { termination.requestTermination() }
+        return ordinal == 1 && message.rowId > afterRowId ? [message] : []
+    }
+}
+
+private final class Task5CancellableProgressBackend: CodexBackend, @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+    var wasCancelled: Bool { lock.withLock { cancelled } }
+
+    func invoke(
+        _ request: PromptRequest,
+        sessionId: String?,
+        onEvent: (@Sendable (CodexStreamEvent) -> Void)?
+    ) async throws -> CodexResponse {
+        onEvent?(.progress("Background progress"))
+        return try await withTaskCancellationHandler {
+            while true { try await Task.sleep(nanoseconds: 1_000_000_000) }
+        } onCancel: {
+            self.lock.withLock { self.cancelled = true }
+        }
+    }
+}
+
+private final class Task5AdvancingClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: Date
+    init(start: Date) { value = start }
+    lazy var now: @Sendable () -> Date = { [weak self] in
+        guard let self else { return .distantPast }
+        return self.lock.withLock {
+            defer { self.value = self.value.addingTimeInterval(1) }
+            return self.value
+        }
     }
 }
 
@@ -1262,6 +1380,30 @@ private final class Task5RejectCompletedOutboundPersistence: @unchecked Sendable
         if let status = state.lastOutboundSend?.status, status != "queued" {
             throw Task5TestError.cursorSave
         }
+        try self.store.save(state)
+    }
+}
+
+private final class Task5FailOnceCompletedOutboundPersistence: @unchecked Sendable {
+    private let lock = NSLock()
+    private let store: JSONFileStore<BridgeState>
+    private var didFail = false
+    private var completionFailures = 0
+    var failedCompletionCount: Int { lock.withLock { completionFailures } }
+
+    init(store: JSONFileStore<BridgeState>) { self.store = store }
+
+    lazy var persist: @Sendable (BridgeState) throws -> Void = { [weak self] state in
+        guard let self else { return }
+        let shouldFail = self.lock.withLock { () -> Bool in
+            guard !self.didFail,
+                  let status = state.lastOutboundSend?.status,
+                  status != "queued" else { return false }
+            self.didFail = true
+            self.completionFailures += 1
+            return true
+        }
+        if shouldFail { throw Task5TestError.cursorSave }
         try self.store.save(state)
     }
 }
