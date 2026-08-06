@@ -4152,8 +4152,8 @@ struct BridgeCoreFocusedTests {
             built: paths.builtHelperExecutablePath,
             installed: paths.installedHelperExecutablePath
         )
-        try expect(notComparable.ok, "runtime identity is non-fatal when built artifact is absent")
-        try expect(notComparable.detail.contains("Not comparable"), "runtime identity explains missing built artifact")
+        try expect(!notComparable.ok, "runtime identity fails when required built artifact is absent")
+        try expect(notComparable.detail.contains("Required comparison executable missing"), "runtime identity explains missing built artifact")
     }
 
     private static func testBridgeGateChecklistEnumeratesLocalAndTrustedGates() throws {

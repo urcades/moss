@@ -26,6 +26,10 @@ package struct RuntimePaths: Equatable, Sendable {
     package var installedPermissionBrokerExecutablePath: URL
     package var defaultMessagesDbPath: URL
 
+    package var userInstalledAppPath: URL {
+        homeDir.appendingPathComponent("Applications/MessagesCodexBridge.app")
+    }
+
     package var runtimeMetricsDir: URL {
         stateDir.appendingPathComponent("runtime-metrics", isDirectory: true)
     }

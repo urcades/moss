@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 package struct DoctorCheck: Equatable, Sendable {
@@ -69,6 +70,17 @@ package final class Doctor: @unchecked Sendable {
         let state = try? stores.state.load()
         var checks: [DoctorCheck] = []
         checks.append(contentsOf: runtimeDiagnosticChecks(paths: paths))
+        checks.append(checkRunningAppIdentity())
+        checks.append(checkRunningLaunchAgentIdentity(
+            name: "Running helper identity",
+            label: BridgeConstants.helperLaunchAgentLabel,
+            builtBundle: builtHelperBundlePath(paths: paths)
+        ))
+        checks.append(checkRunningLaunchAgentIdentity(
+            name: "Running permission broker identity",
+            label: BridgeConstants.permissionBrokerLaunchAgentLabel,
+            builtBundle: builtPermissionBrokerBundlePath(paths: paths)
+        ))
         checks.append(checkStateRecoveryBackups())
         checks.append(checkCodex(config))
         checks.append(codexCwdDoctorCheck(config.codex.cwd))
@@ -319,6 +331,43 @@ package final class Doctor: @unchecked Sendable {
         }
         let ok = plistMatches && (loadedMatches ?? true)
         return DoctorCheck(name: name, ok: ok, detail: parts.joined(separator: "; "))
+    }
+
+    private func checkRunningLaunchAgentIdentity(name: String, label: String, builtBundle: URL) -> DoctorCheck {
+        guard let output = try? runner.runSync(
+            "/bin/launchctl", ["print", "gui/\(getuid())/\(label)"], timeoutMs: 5_000
+        ), let pid = launchctlPID(from: output) else {
+            return DoctorCheck(name: name, ok: false, detail: "No running PID for \(label).")
+        }
+        guard let executablePath = processExecutablePath(pid: pid) else {
+            return DoctorCheck(name: name, ok: false, detail: "Unable to resolve executable for PID \(pid).")
+        }
+        guard let runningBundle = containingAppBundle(forExecutablePath: executablePath) else {
+            return DoctorCheck(name: name, ok: false, detail: "PID \(pid) executable is outside an app bundle: \(executablePath)")
+        }
+        let check = runtimeBundleIdentityCheck(name: name, built: builtBundle, installed: runningBundle)
+        return DoctorCheck(name: check.name, ok: check.ok, detail: "pid \(pid); executable \(executablePath); \(check.detail)")
+    }
+
+    private func checkRunningAppIdentity() -> DoctorCheck {
+        let output = (try? runner.runSync("/usr/bin/pgrep", ["-x", "MessagesCodexBridge"], timeoutMs: 5_000)) ?? ""
+        let pids = output.split(whereSeparator: \.isNewline).compactMap { Int32($0.trimmingCharacters(in: .whitespaces)) }
+        guard !pids.isEmpty else {
+            return DoctorCheck(name: "Running app identity", ok: true, detail: "not running; no applicable PID")
+        }
+        let checks = pids.map { pid -> DoctorCheck in
+            guard let executablePath = processExecutablePath(pid: pid),
+                  let bundle = containingAppBundle(forExecutablePath: executablePath) else {
+                return DoctorCheck(name: "Running app identity", ok: false, detail: "Unable to resolve app bundle for PID \(pid).")
+            }
+            let check = runtimeBundleIdentityCheck(name: "Running app identity", built: paths.builtAppPath, installed: bundle)
+            return DoctorCheck(name: check.name, ok: check.ok, detail: "pid \(pid); executable \(executablePath); \(check.detail)")
+        }
+        return DoctorCheck(
+            name: "Running app identity",
+            ok: checks.allSatisfy(\.ok),
+            detail: checks.map(\.detail).joined(separator: " | ")
+        )
     }
 
     private func checkPermissionBrokerStatus() -> DoctorCheck {
@@ -601,6 +650,7 @@ internal func runtimeDiagnosticChecks(paths: RuntimePaths = .current()) -> [Doct
     [
         DoctorCheck(name: "Running bundle path", ok: true, detail: Bundle.main.bundleURL.path),
         DoctorCheck(name: "Built app path", ok: true, detail: paths.builtAppPath.path),
+        DoctorCheck(name: "User-installed app path", ok: true, detail: paths.userInstalledAppPath.path),
         DoctorCheck(name: "Installed runtime app path", ok: true, detail: paths.installedAppPath.path),
         DoctorCheck(name: "Installed helper path", ok: true, detail: paths.installedHelperExecutablePath.path),
         DoctorCheck(name: "Installed permission broker path", ok: true, detail: paths.installedPermissionBrokerExecutablePath.path),
@@ -615,18 +665,33 @@ internal func runtimeDiagnosticChecks(paths: RuntimePaths = .current()) -> [Doct
         DoctorCheck(name: "Installed permission broker signing", ok: true, detail: codeSigningSummary(at: installedPermissionBrokerBundlePath(paths: paths)))
     ] + [
         runtimeBundleIdentityCheck(
-            name: "App built-vs-installed identity",
+            name: "App built-vs-user-installed identity",
             built: paths.builtAppPath,
+            installed: paths.userInstalledAppPath
+        ),
+        runtimeBundleIdentityCheck(
+            name: "Helper built-vs-user-installed identity",
+            built: builtHelperBundlePath(paths: paths),
+            installed: userInstalledHelperBundlePath(paths: paths)
+        ),
+        runtimeBundleIdentityCheck(
+            name: "Permission broker built-vs-user-installed identity",
+            built: builtPermissionBrokerBundlePath(paths: paths),
+            installed: userInstalledPermissionBrokerBundlePath(paths: paths)
+        ),
+        runtimeBundleIdentityCheck(
+            name: "App user-installed-vs-runtime identity",
+            built: paths.userInstalledAppPath,
             installed: paths.installedAppPath
         ),
         runtimeBundleIdentityCheck(
-            name: "Helper built-vs-installed identity",
-            built: builtHelperBundlePath(paths: paths),
+            name: "Helper user-installed-vs-runtime identity",
+            built: userInstalledHelperBundlePath(paths: paths),
             installed: installedHelperBundlePath(paths: paths)
         ),
         runtimeBundleIdentityCheck(
-            name: "Permission broker built-vs-installed identity",
-            built: builtPermissionBrokerBundlePath(paths: paths),
+            name: "Permission broker user-installed-vs-runtime identity",
+            built: userInstalledPermissionBrokerBundlePath(paths: paths),
             installed: installedPermissionBrokerBundlePath(paths: paths)
         )
     ]
@@ -643,7 +708,7 @@ internal func runtimeExecutableIdentityCheck(name: String, built: URL, installed
         return DoctorCheck(name: name, ok: false, detail: "Installed executable missing at \(installed.path)")
     }
     guard fm.fileExists(atPath: built.path) else {
-        return DoctorCheck(name: name, ok: true, detail: "Not comparable: built executable missing at \(built.path)")
+        return DoctorCheck(name: name, ok: false, detail: "Required comparison executable missing at \(built.path)")
     }
     do {
         let builtData = try Data(contentsOf: built)
@@ -714,7 +779,7 @@ internal func runtimeBundleIdentityCheck(name: String, built: URL, installed: UR
         return DoctorCheck(name: name, ok: false, detail: "Installed bundle missing at \(installed.path)")
     }
     guard fm.fileExists(atPath: built.path) else {
-        return DoctorCheck(name: name, ok: true, detail: "Not comparable: built bundle missing at \(built.path)")
+        return DoctorCheck(name: name, ok: false, detail: "Required comparison bundle missing at \(built.path)")
     }
     return runtimeBundleIdentityComparisonCheck(
         name: name,
@@ -783,12 +848,20 @@ package func installedHelperBundlePath(paths: RuntimePaths) -> URL {
     paths.installedAppPath.appendingPathComponent("Contents/Library/LoginItems/MessagesCodexBridgeHelper.app")
 }
 
+package func userInstalledHelperBundlePath(paths: RuntimePaths) -> URL {
+    paths.userInstalledAppPath.appendingPathComponent("Contents/Library/LoginItems/MessagesCodexBridgeHelper.app")
+}
+
 internal func builtHelperBundlePath(paths: RuntimePaths) -> URL {
     paths.builtAppPath.appendingPathComponent("Contents/Library/LoginItems/MessagesCodexBridgeHelper.app")
 }
 
 package func installedPermissionBrokerBundlePath(paths: RuntimePaths) -> URL {
     paths.installedAppPath.appendingPathComponent("Contents/Library/LoginItems/MessagesCodexPermissionBroker.app")
+}
+
+package func userInstalledPermissionBrokerBundlePath(paths: RuntimePaths) -> URL {
+    paths.userInstalledAppPath.appendingPathComponent("Contents/Library/LoginItems/MessagesCodexPermissionBroker.app")
 }
 
 internal func builtPermissionBrokerBundlePath(paths: RuntimePaths) -> URL {
@@ -850,6 +923,32 @@ internal func launchctlProgram(from output: String) -> String? {
         guard trimmed.hasPrefix("program = ") else { continue }
         let value = String(trimmed.dropFirst("program = ".count)).trimmingCharacters(in: .whitespacesAndNewlines)
         return value.isEmpty ? nil : value
+    }
+    return nil
+}
+
+internal func launchctlPID(from output: String) -> Int32? {
+    for line in output.components(separatedBy: .newlines) {
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        guard trimmed.hasPrefix("pid = ") else { continue }
+        return Int32(trimmed.dropFirst("pid = ".count).trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+    return nil
+}
+
+internal func processExecutablePath(pid: Int32) -> String? {
+    var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
+    let length = proc_pidpath(pid, &buffer, UInt32(buffer.count))
+    guard length > 0 else { return nil }
+    let bytes = buffer.prefix(Int(length)).prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
+    return String(decoding: bytes, as: UTF8.self)
+}
+
+internal func containingAppBundle(forExecutablePath path: String) -> URL? {
+    var candidate = URL(fileURLWithPath: path).deletingLastPathComponent()
+    while candidate.path != "/" {
+        if candidate.pathExtension == "app" { return candidate.standardizedFileURL }
+        candidate.deleteLastPathComponent()
     }
     return nil
 }

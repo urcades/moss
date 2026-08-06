@@ -53,6 +53,7 @@ osascript -e 'tell application id "com.moss.MessagesCodexBridge" to quit' 2>/dev
 
 ```sh
 rm -rf "$HOME/Applications/MessagesCodexBridge.app"
+rm -rf "$HOME/Library/Application Support/MessagesLLMBridge/Applications/MessagesCodexBridge.app"
 rm -f "$HOME/Library/LaunchAgents/com.moss.MessagesCodexBridge.Helper.plist"
 rm -f "$HOME/Library/LaunchAgents/com.moss.MessagesCodexBridge.PermissionBroker.plist"
 ```

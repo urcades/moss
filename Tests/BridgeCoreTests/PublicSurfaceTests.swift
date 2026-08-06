@@ -57,6 +57,33 @@ extension BridgeCoreFocusedTests {
     }
 
     @Test
+    func strictIdentityEvidenceRejectsMissingArtifactsAndParsesRunningProvenance() throws {
+      let paths = makeTestRuntimePaths()
+      let missing = runtimeBundleIdentityCheck(
+        name: "Required identity",
+        built: paths.builtAppPath,
+        installed: paths.userInstalledAppPath
+      )
+      #expect(!missing.ok)
+      #expect(missing.detail.contains("missing"))
+
+      let launchctl = """
+        state = running
+        program = /tmp/MessagesCodexBridgeHelper
+        pid = 4242
+        """
+      #expect(launchctlPID(from: launchctl) == 4242)
+      #expect(launchctlPID(from: "state = waiting") == nil)
+
+      let executable = "/tmp/MessagesCodexBridge.app/Contents/Library/LoginItems/MessagesCodexBridgeHelper.app/Contents/MacOS/MessagesCodexBridgeHelper"
+      #expect(
+        containingAppBundle(forExecutablePath: executable)?.path
+          == "/tmp/MessagesCodexBridge.app/Contents/Library/LoginItems/MessagesCodexBridgeHelper.app"
+      )
+      #expect(containingAppBundle(forExecutablePath: "/usr/bin/true") == nil)
+    }
+
+    @Test
     func bundleReleaseIdentityReadsPlistHashesExecutableAndReportsSigning() throws {
       let root = FileManager.default.temporaryDirectory
         .appendingPathComponent("bridge-bundle-identity-\(UUID().uuidString)")
