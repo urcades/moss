@@ -18,6 +18,22 @@ struct Task7PermissionBrokerTests {
         #expect(throws: StoreError.self) { try validateConfig(config) }
     }
 
+    @Test("event authority falls back to shadow until durable seven-day evidence is eligible")
+    func eventAuthorityGate() {
+        let now = Date(timeIntervalSince1970: 1_000_000)
+        #expect(permissionBrokerEffectiveRuntimeMode(requested: .event, status: nil, now: now) == .shadow)
+        var status = task7Status(summary: "eligible")
+        status.shadowStartedAt = DateCodec.iso(now.addingTimeInterval(-7 * 24 * 60 * 60))
+        status.shadowObservedPrompts = 2_000
+        status.shadowMissedPrompts = 1
+        status.shadowMissRate = 0.0005
+        status.eventAuthorityEligible = true
+        #expect(permissionBrokerEffectiveRuntimeMode(requested: .event, status: status, now: now) == .event)
+        status.shadowMissRate = 0.001
+        #expect(permissionBrokerEffectiveRuntimeMode(requested: .event, status: status, now: now) == .shadow)
+        #expect(permissionBrokerEffectiveRuntimeMode(requested: .poll, status: nil, now: now) == .poll)
+    }
+
     @Test("disabled broker performs no Accessibility scan")
     func disabledScanGate() {
         #expect(!permissionBrokerShouldScanAccessibility(enabled: false, dryRun: false))
@@ -46,8 +62,16 @@ struct Task7PermissionBrokerTests {
         status.lastSummary = "prompt visible"
         #expect(coordinator.shouldWrite(status))
         #expect(!coordinator.shouldWrite(status))
+
+        let snapshot = PermissionBrokerShadowTracker(startedAt: clock.now()).snapshot(at: clock.now())
+        let complete = permissionBrokerStatus(status, applying: snapshot)
+        #expect(coordinator.shouldWrite(complete))
+        for _ in 1...20 {
+            let rebuilt = permissionBrokerStatus(status, applying: snapshot)
+            #expect(!coordinator.shouldWrite(rebuilt))
+        }
         status.lastScanAt = DateCodec.iso(Date(timeIntervalSince1970: 5_000))
-        #expect(!coordinator.shouldWrite(status))
+        #expect(!coordinator.shouldWrite(permissionBrokerStatus(status, applying: snapshot)))
     }
 
     @Test("event scheduler coalesces by process and bounds fallback scans")
@@ -116,6 +140,24 @@ struct Task7PermissionBrokerTests {
             missedPrompts: snapshot.missedPrompts
         ).snapshot(at: start.addingTimeInterval(8 * 24 * 60 * 60))
         #expect(resumed == snapshot)
+
+        let restarted = PermissionBrokerShadowTracker(
+            startedAt: start,
+            observedPrompts: 5,
+            missedPrompts: 1,
+            establishBaselineOnNextFullScan: true
+        )
+        restarted.recordEventCandidates(["stale"])
+        restarted.recordFullScanCandidates(["visible-across-restart"])
+        var restartSnapshot = restarted.snapshot(at: start.addingTimeInterval(8 * 24 * 60 * 60))
+        #expect(restartSnapshot.observedPrompts == 5)
+        #expect(restartSnapshot.missedPrompts == 1)
+        restarted.recordFullScanCandidates([])
+        restarted.recordEventCandidates(["later"])
+        restarted.recordFullScanCandidates(["later"])
+        restartSnapshot = restarted.snapshot(at: start.addingTimeInterval(8 * 24 * 60 * 60))
+        #expect(restartSnapshot.observedPrompts == 6)
+        #expect(restartSnapshot.missedPrompts == 1)
     }
 
     @Test("owned logs rotate to five generations and tails read from the end")
@@ -132,6 +174,22 @@ struct Task7PermissionBrokerTests {
         }
         #expect(!FileManager.default.fileExists(atPath: log.path + ".6"))
         #expect(try tailTextLines(from: log, maximumBytes: 5).last == "29")
+        try appendRotatingFile(Data(repeating: 0x78, count: 100), to: log, maximumBytes: 8, generations: 5)
+        let activeSize = try #require((try FileManager.default.attributesOfItem(atPath: log.path)[.size]) as? NSNumber)
+        #expect(activeSize.intValue <= 8)
+    }
+
+    @Test("launchd streams cannot create separate unbounded log files")
+    func boundedLaunchdStreams() throws {
+        let paths = makeTestRuntimePaths()
+        for data in [
+            try helperLaunchAgentPlistData(paths: paths, helperExecutable: paths.builtHelperExecutablePath),
+            try permissionBrokerLaunchAgentPlistData(paths: paths, brokerExecutable: paths.builtPermissionBrokerExecutablePath)
+        ] {
+            let plist = try #require(PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
+            #expect(plist["StandardOutPath"] as? String == "/dev/null")
+            #expect(plist["StandardErrorPath"] as? String == "/dev/null")
+        }
     }
 
     @Test("recent broker events span rotated files in chronological order")

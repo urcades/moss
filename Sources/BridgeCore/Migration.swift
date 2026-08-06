@@ -186,8 +186,8 @@ internal func helperLaunchAgentPlistData(paths: RuntimePaths, helperExecutable: 
         "ProgramArguments": [helperExecutable.path],
         "RunAtLoad": true,
         "KeepAlive": true,
-        "StandardOutPath": paths.logsDir.appendingPathComponent("launchagent.out.log").path,
-        "StandardErrorPath": paths.logsDir.appendingPathComponent("launchagent.err.log").path,
+        "StandardOutPath": "/dev/null",
+        "StandardErrorPath": "/dev/null",
         "EnvironmentVariables": [
             "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"
         ]
@@ -201,8 +201,8 @@ internal func permissionBrokerLaunchAgentPlistData(paths: RuntimePaths, brokerEx
         "ProgramArguments": [brokerExecutable.path],
         "RunAtLoad": true,
         "KeepAlive": true,
-        "StandardOutPath": paths.logsDir.appendingPathComponent("permission-broker.out.log").path,
-        "StandardErrorPath": paths.logsDir.appendingPathComponent("permission-broker.err.log").path,
+        "StandardOutPath": "/dev/null",
+        "StandardErrorPath": "/dev/null",
         "EnvironmentVariables": [
             "PATH": "/usr/bin:/bin:/usr/sbin:/sbin"
         ]

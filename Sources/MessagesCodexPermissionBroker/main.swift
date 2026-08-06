@@ -11,10 +11,15 @@ struct MessagesCodexPermissionBroker {
         RuntimeMetricsRegistry.configure(metrics)
         let stores = RuntimeStores(paths: paths)
         let bridgeConfig = (try? stores.config.load()) ?? defaultBridgeConfig(paths: paths)
+        let requestedRuntimeMode = bridgeConfig.effectivePermissionBrokerMode
+        let runtimeMode = permissionBrokerEffectiveRuntimeMode(
+            requested: requestedRuntimeMode,
+            status: readPermissionBrokerStatus(paths: paths)
+        )
         let broker = PermissionBroker(
             paths: paths,
             config: bridgeConfig.effectivePermissionBroker,
-            runtimeMode: bridgeConfig.effectivePermissionBrokerMode,
+            runtimeMode: runtimeMode,
             metrics: metrics
         )
         let termination = RuntimeTerminationController()
@@ -42,6 +47,7 @@ private final class PermissionBroker {
     private let statusCoordinator = PermissionBrokerStatusCoordinator()
     private let scheduler: PermissionBrokerEventScheduler
     private let shadowTracker: PermissionBrokerShadowTracker?
+    private var currentShadowSnapshot: PermissionBrokerShadowSnapshot?
     private var eventSource: BrokerAccessibilityEventSource?
     private var recentActions: [String: Date] = [:]
     private var lastKnownAccessibilityTrusted: Bool?
@@ -58,13 +64,17 @@ private final class PermissionBroker {
         )
         if runtimeMode == .shadow {
             let prior = readPermissionBrokerStatus(paths: paths)
-            self.shadowTracker = PermissionBrokerShadowTracker(
+            let tracker = PermissionBrokerShadowTracker(
                 startedAt: prior?.shadowStartedAt.flatMap(DateCodec.parse) ?? Date(),
                 observedPrompts: prior?.shadowObservedPrompts ?? 0,
-                missedPrompts: prior?.shadowMissedPrompts ?? 0
+                missedPrompts: prior?.shadowMissedPrompts ?? 0,
+                establishBaselineOnNextFullScan: prior?.shadowStartedAt != nil
             )
+            self.shadowTracker = tracker
+            self.currentShadowSnapshot = tracker.snapshot()
         } else {
             self.shadowTracker = nil
+            self.currentShadowSnapshot = nil
         }
     }
 
@@ -128,10 +138,11 @@ private final class PermissionBroker {
             metrics.flushIfDue()
         }
         func persistStatus(_ status: PermissionBrokerStatus) {
-            guard statusCoordinator.shouldWrite(status) else { return }
+            let completeStatus = permissionBrokerStatus(status, applying: currentShadowSnapshot)
+            guard statusCoordinator.shouldWrite(completeStatus) else { return }
             statusWriteAttempts += 1
             do {
-                try writePermissionBrokerStatus(status, paths: paths)
+                try writePermissionBrokerStatus(completeStatus, paths: paths)
                 statusWrites += 1
             } catch {
                 // Broker status is diagnostic; the scan continues.
@@ -289,14 +300,18 @@ private final class PermissionBroker {
     }
 
     private func persistShadowStatus(_ snapshot: PermissionBrokerShadowSnapshot) {
+        currentShadowSnapshot = snapshot
         guard var status = readPermissionBrokerStatus(paths: paths) else { return }
-        status.shadowStartedAt = DateCodec.iso(snapshot.startedAt)
-        status.shadowObservedPrompts = snapshot.observedPrompts
-        status.shadowMissedPrompts = snapshot.missedPrompts
-        status.shadowMissRate = snapshot.missRate
-        status.eventAuthorityEligible = snapshot.eventAuthorityEligible
+        status = permissionBrokerStatus(status, applying: snapshot)
         guard statusCoordinator.shouldWrite(status) else { return }
-        try? writePermissionBrokerStatus(status, paths: paths)
+        let attempted = true
+        let written = (try? writePermissionBrokerStatus(status, paths: paths)) != nil
+        metrics.recordBrokerScan(
+            nodesVisited: 0,
+            receivedEvents: 0,
+            statusWriteAttempts: attempted ? 1 : 0,
+            statusWrites: written ? 1 : 0
+        )
     }
 
     private func promptCandidate(window: AXUIElement, ownerName: String, ownerBundleId: String?, nodesVisited: inout Int) -> PromptCandidate? {
@@ -347,6 +362,7 @@ private final class BrokerAccessibilityEventSource {
     private var observers: [Int32: AXObserver] = [:]
     private var registrations: [Int32: BrokerAXRegistration] = [:]
     private var workspaceToken: NSObjectProtocol?
+    private var terminationToken: NSObjectProtocol?
 
     init(config: PermissionBrokerConfig, scheduler: PermissionBrokerEventScheduler) {
         self.config = config
@@ -363,16 +379,22 @@ private final class BrokerAccessibilityEventSource {
             guard let application = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
             MainActor.assumeIsolated { self?.install(application) }
         }
+        terminationToken = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didTerminateApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            guard let application = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+            MainActor.assumeIsolated { self?.remove(processIdentifier: application.processIdentifier) }
+        }
     }
 
     func stop() {
         if let workspaceToken { NSWorkspace.shared.notificationCenter.removeObserver(workspaceToken) }
+        if let terminationToken { NSWorkspace.shared.notificationCenter.removeObserver(terminationToken) }
         workspaceToken = nil
-        for observer in observers.values {
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .defaultMode)
-        }
-        observers.removeAll()
-        registrations.removeAll()
+        terminationToken = nil
+        for pid in Array(observers.keys) { remove(processIdentifier: pid) }
     }
 
     private func install(_ application: NSRunningApplication) {
@@ -395,6 +417,13 @@ private final class BrokerAccessibilityEventSource {
         observers[pid] = observer
         CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .defaultMode)
         scheduler.recordEvent(processIdentifier: pid, at: DispatchTime.now().uptimeNanoseconds)
+    }
+
+    private func remove(processIdentifier: Int32) {
+        if let observer = observers.removeValue(forKey: processIdentifier) {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .defaultMode)
+        }
+        registrations.removeValue(forKey: processIdentifier)
     }
 }
 

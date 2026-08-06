@@ -8,10 +8,18 @@ package func appendRotatingFile(
     maximumBytes: UInt64 = 5 * 1_024 * 1_024,
     generations: Int = 5
 ) throws {
+    guard maximumBytes > 0 else { return }
+    let boundedData: Data
+    if UInt64(data.count) > maximumBytes {
+        let retainedCount = Int(min(maximumBytes, UInt64(Int.max)))
+        boundedData = Data(data.suffix(retainedCount))
+    } else {
+        boundedData = data
+    }
     try boundedFileLock.withLock {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let currentSize = ((try? FileManager.default.attributesOfItem(atPath: url.path)[.size]) as? NSNumber)?.uint64Value ?? 0
-        if currentSize > 0, currentSize + UInt64(data.count) > maximumBytes {
+        if currentSize > 0, currentSize + UInt64(boundedData.count) > maximumBytes {
             if generations > 0 {
                 let oldest = URL(fileURLWithPath: url.path + ".\(generations)")
                 try? FileManager.default.removeItem(at: oldest)
@@ -32,10 +40,10 @@ package func appendRotatingFile(
         if FileManager.default.fileExists(atPath: url.path) {
             let handle = try FileHandle(forWritingTo: url)
             try handle.seekToEnd()
-            try handle.write(contentsOf: data)
+            try handle.write(contentsOf: boundedData)
             try handle.close()
         } else {
-            try data.write(to: url, options: .atomic)
+            try boundedData.write(to: url, options: .atomic)
         }
     }
 }

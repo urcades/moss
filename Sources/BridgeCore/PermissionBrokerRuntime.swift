@@ -8,6 +8,38 @@ package func permissionBrokerShouldObserveEvents(enabled: Bool, mode: Permission
     enabled && mode != .poll
 }
 
+package func permissionBrokerEffectiveRuntimeMode(
+    requested: PermissionBrokerRuntimeMode,
+    status: PermissionBrokerStatus?,
+    now: Date = Date()
+) -> PermissionBrokerRuntimeMode {
+    guard requested == .event else { return requested }
+    guard let status,
+          status.eventAuthorityEligible == true,
+          let startedAt = DateCodec.parse(status.shadowStartedAt),
+          now.timeIntervalSince(startedAt) >= PermissionBrokerShadowTracker.requiredDuration,
+          (status.shadowObservedPrompts ?? 0) > 0,
+          let missRate = status.shadowMissRate,
+          missRate < PermissionBrokerShadowTracker.maximumMissRate else {
+        return .shadow
+    }
+    return .event
+}
+
+package func permissionBrokerStatus(
+    _ status: PermissionBrokerStatus,
+    applying snapshot: PermissionBrokerShadowSnapshot?
+) -> PermissionBrokerStatus {
+    guard let snapshot else { return status }
+    var result = status
+    result.shadowStartedAt = DateCodec.iso(snapshot.startedAt)
+    result.shadowObservedPrompts = snapshot.observedPrompts
+    result.shadowMissedPrompts = snapshot.missedPrompts
+    result.shadowMissRate = snapshot.missRate
+    result.eventAuthorityEligible = snapshot.eventAuthorityEligible
+    return result
+}
+
 package struct PermissionBrokerScheduleDecision: Equatable, Sendable {
     package var runFullScan: Bool
     package var processIdentifiers: [Int32]
@@ -124,13 +156,15 @@ package final class PermissionBrokerShadowTracker: @unchecked Sendable {
     private let startedAt: Date
     private var eventCandidates: Set<String> = []
     private var priorFullCandidates: Set<String> = []
+    private var establishBaselineOnNextFullScan: Bool
     private var observedPrompts = 0
     private var missedPrompts = 0
 
-    package init(startedAt: Date = Date(), observedPrompts: Int = 0, missedPrompts: Int = 0) {
+    package init(startedAt: Date = Date(), observedPrompts: Int = 0, missedPrompts: Int = 0, establishBaselineOnNextFullScan: Bool = false) {
         self.startedAt = startedAt
         self.observedPrompts = max(0, observedPrompts)
         self.missedPrompts = min(max(0, missedPrompts), max(0, observedPrompts))
+        self.establishBaselineOnNextFullScan = establishBaselineOnNextFullScan
     }
 
     package func recordEventCandidates(_ candidates: Set<String>) {
@@ -139,10 +173,16 @@ package final class PermissionBrokerShadowTracker: @unchecked Sendable {
 
     package func recordFullScanCandidates(_ candidates: Set<String>) {
         lock.withLock {
+            if establishBaselineOnNextFullScan {
+                priorFullCandidates = candidates
+                eventCandidates.removeAll()
+                establishBaselineOnNextFullScan = false
+                return
+            }
             let newlyVisible = candidates.subtracting(priorFullCandidates)
             observedPrompts += newlyVisible.count
             missedPrompts += newlyVisible.subtracting(eventCandidates).count
-            eventCandidates.subtract(newlyVisible)
+            eventCandidates.removeAll()
             priorFullCandidates = candidates
         }
     }
