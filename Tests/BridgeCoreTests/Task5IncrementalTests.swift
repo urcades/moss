@@ -367,12 +367,14 @@ struct Task5IncrementalTests {
             completedAt: "2026-08-05T11:00:11.000Z", message: "replacement"
         )
         let before = metrics.snapshot().metrics.automationScanCount
+        let replacementSink = AutomationDeliveryRecordingSink()
         _ = try await forwardCompletedAutomationRunsOnce(
-            paths: paths, stores: stores, replySink: Task5NoopReplySink(),
+            paths: paths, stores: stores, replySink: replacementSink,
             now: Date(timeIntervalSince1970: 1_785_928_411), maximumFilesToRead: 10,
             metrics: metrics, automationScanMode: .cursor
         )
         #expect(metrics.snapshot().metrics.automationScanCount - before == 2)
+        #expect(replacementSink.snapshot().map(\.text) == ["replacement"])
     }
 
     @Test("eligible cursor mode reads only appends and then zero bytes for 100 idle scans")
@@ -425,6 +427,426 @@ struct Task5IncrementalTests {
         #expect(after.automationRolloutBytesRead == baseline.automationRolloutBytesRead)
         #expect(after.stateWrites == baseline.stateWrites)
     }
+
+    @Test("operator rollback to legacy ignores eligible cursor state without migration")
+    func manualRollbackToLegacyNeedsNoCursorMigration() async throws {
+        let paths = makeTestRuntimePaths()
+        try ensureRuntimeDirectories(paths)
+        let stores = RuntimeStores(paths: paths)
+        var state = automationDeliveryState(routes: [automationDeliveryRoute(automationId: "daily")])
+        state.automationScanCursors = ["daily": AutomationScanCursor(
+            rolloutIdentity: "stale-authoritative-identity",
+            committedByteOffset: 99_999,
+            lastCompleteTurnId: "stale-turn",
+            discoveredAt: "2026-08-01T00:00:00.000Z",
+            updatedAt: "2026-08-05T11:59:59.000Z",
+            matchWindowStartedAt: "2026-08-01T00:00:00.000Z",
+            lastMatchAt: "2026-08-05T11:59:59.000Z",
+            matchedNonemptyCompletion: true
+        )]
+        try stores.state.save(state)
+        try writeAutomationDeliverySessionFixture(
+            paths: paths, automationId: "daily",
+            sessionId: "019fd000-0000-7000-8000-000000000099",
+            fileStamp: "2026-08-05T07-00-99",
+            completedAt: "2026-08-05T11:59:59.000Z", message: "legacy rollback result"
+        )
+        let sink = AutomationDeliveryRecordingSink()
+        _ = try await forwardCompletedAutomationRunsOnce(
+            paths: paths, stores: stores, replySink: sink,
+            now: Date(timeIntervalSince1970: 1_785_931_199), maximumFilesToRead: 10,
+            automationScanMode: .legacy
+        )
+        #expect(sink.snapshot().map(\.text) == ["legacy rollback result"])
+        #expect(try stores.state.load().automationScanCursors?["daily"]?.rolloutIdentity == "stale-authoritative-identity")
+    }
+
+    @Test("accepted prompt persists its inbound cursor and recovery batch atomically")
+    func acceptedPromptHasNoDurableCursorOnlyCrashState() async throws {
+        let paths = makeTestRuntimePaths()
+        try ensureRuntimeDirectories(paths)
+        var config = defaultBridgeConfig(paths: paths, codexCommand: "/bin/echo")
+        config.allowedSender = "+15550100"
+        config.batchWindowMs = 60_000
+        let stores = RuntimeStores(paths: paths)
+        try stores.config.save(config)
+        var seeded = defaultBridgeState()
+        seeded.codexSurfaceCheck = CodexSurfaceCheckState(lastCheckedAt: DateCodec.iso(), lastOutcomeKind: "verified")
+        try stores.state.save(seeded)
+        let message = MessageItem(
+            rowId: 41,
+            guid: "atomic-prompt-41",
+            text: "Keep this prompt recoverable.",
+            handleId: "+15550100",
+            service: "iMessage",
+            receivedAt: "2026-08-05T12:00:00.000Z",
+            attachments: []
+        )
+        let source = Task5QueuedMessageSource(messages: [message])
+        let crashWriter = Task5CrashAfterDurableInboundState(store: stores.state, rowId: 41)
+        let service = BridgeService(
+            paths: paths,
+            stores: stores,
+            makeSource: { _ in source },
+            makeReplySink: { _ in Task5NoopReplySink() },
+            makeCodex: { _ in Task5NoopCodexBackend() },
+            now: { Date(timeIntervalSince1970: 1_785_931_200) },
+            statePersistenceWriter: crashWriter.persist
+        )
+        try await service.initialize()
+        crashWriter.armed = true
+        await #expect(throws: Error.self) {
+            _ = try await service.tick()
+        }
+
+        let durable = try stores.state.load()
+        #expect(durable.lastProcessedRowId == 41)
+        #expect(durable.lastProcessedGuid == "atomic-prompt-41")
+        #expect(durable.pendingBatches?.flatMap(\.items).map(\.guid) == ["atomic-prompt-41"])
+        #expect(crashWriter.matchedSnapshots == 1)
+    }
+
+    @Test("failed pre-send persistence prevents outbound delivery and is visible")
+    func outboundCriticalPersistenceFailureStopsSend() async throws {
+        let paths = makeTestRuntimePaths()
+        try ensureRuntimeDirectories(paths)
+        var config = defaultBridgeConfig(paths: paths, codexCommand: "/bin/echo")
+        config.allowedSender = "+15550100"
+        let stores = RuntimeStores(paths: paths)
+        try stores.config.save(config)
+        try stores.state.save(defaultBridgeState())
+        let sink = Task5CountingReplySink()
+        let persistence = Task5SwitchableStatePersistence(store: stores.state)
+        let service = BridgeService(
+            paths: paths,
+            stores: stores,
+            makeSource: { _ in Task5EmptyMessageSource() },
+            makeReplySink: { _ in sink },
+            makeCodex: { _ in Task5NoopCodexBackend() },
+            statePersistenceWriter: persistence.persist
+        )
+        try await service.initialize()
+        persistence.failWrites = true
+
+        await #expect(throws: Error.self) {
+            _ = try await service.sendReplyRecording(
+                sink,
+                recipient: "+15550100",
+                service: "iMessage",
+                text: "must not send"
+            )
+        }
+        #expect(sink.sendCount == 0)
+    }
+
+    @Test("nonthrowing lifecycle mutations report critical persistence failures through the injected sink")
+    func nonpropagatingPersistenceFailureUsesExplicitSink() async throws {
+        let paths = makeTestRuntimePaths()
+        try ensureRuntimeDirectories(paths)
+        let stores = RuntimeStores(paths: paths)
+        try stores.config.save(defaultBridgeConfig(paths: paths, codexCommand: "/bin/echo"))
+        try stores.state.save(defaultBridgeState())
+        let persistence = Task5SwitchableStatePersistence(store: stores.state)
+        let failures = Task5CriticalFailureRecorder()
+        let service = BridgeService(
+            paths: paths, stores: stores,
+            makeSource: { _ in Task5EmptyMessageSource() },
+            makeReplySink: { _ in Task5NoopReplySink() },
+            makeCodex: { _ in Task5NoopCodexBackend() },
+            statePersistenceWriter: persistence.persist,
+            criticalPersistenceFailureSink: failures.record
+        )
+        try await service.initialize()
+        persistence.failWrites = true
+
+        let result: Void? = service.attemptCriticalStateMutation { state in
+            state.lastProcessedGuid = "must-not-publish"
+        }
+        #expect(result == nil)
+        #expect(failures.count == 1)
+        #expect(service.state.lastProcessedGuid == nil)
+        #expect(try stores.state.load().lastProcessedGuid == nil)
+    }
+
+    @Test("critical persistence source policy contains no optional-try state writes")
+    func criticalPersistenceSourcePolicy() throws {
+        let tests = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+        let source = tests.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources/BridgeCore")
+        for name in ["BridgeService.swift", "BridgeService+Smoke.swift", "CodexAutomationRouting.swift"] {
+            let text = try String(contentsOf: source.appendingPathComponent(name), encoding: .utf8)
+            #expect(!text.contains("try? mutateStateAndSave"))
+            #expect(!text.contains("try? self.mutateStateAndSave"))
+            #expect(!text.contains("try? statePersistence.save"))
+            #expect(!text.contains("try? applyMutation"))
+        }
+    }
+
+    @Test("same-inode truncate-regrow cannot masquerade as an append")
+    func appendContinuityRejectsRewrittenPrefix() throws {
+        let fileSystem = Task5MemoryRolloutFileSystem()
+        let file = URL(fileURLWithPath: "/sessions/rollout-continuity.jsonl")
+        let first = """
+        {"type":"session_meta","payload":{"id":"session-a"}}
+        {"type":"event_msg","payload":{"type":"user_message","message":"Automation ID: daily"}}
+        {"timestamp":"2026-08-05T10:00:00.000Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-1","last_agent_message":"first"}}
+
+        """
+        fileSystem.set(file, identity: "8:8", contents: Data(first.utf8), modifiedAt: 1)
+        let reader = IncrementalAutomationRolloutReader(fileSystem: fileSystem)
+        let initial = reader.read(file: file, routeIds: ["daily"], cursor: nil, now: Date(timeIntervalSince1970: 1))
+        let cursor = try #require(initial.cursor)
+        let rewrittenPrefix = first.replacingOccurrences(of: "first", with: "other")
+        let appended = """
+        {"type":"event_msg","payload":{"type":"user_message","message":"Automation ID: daily"}}
+        {"timestamp":"2026-08-05T10:00:01.000Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-2","last_agent_message":"second"}}
+
+        """
+        fileSystem.set(file, identity: "8:8", contents: Data((rewrittenPrefix + appended).utf8), modifiedAt: 2)
+
+        let result = reader.read(file: file, routeIds: ["daily"], cursor: cursor, now: Date(timeIntervalSince1970: 2))
+        #expect(result.classification == .replacement)
+        #expect(result.runs.isEmpty)
+    }
+
+    @Test("configuration reload retries when metadata changes during content read")
+    func configurationReadUsesStableSnapshot() throws {
+        let paths = makeTestRuntimePaths()
+        var first = defaultBridgeConfig(paths: paths, codexCommand: "/bin/echo")
+        first.pollIntervalMs = 1_000
+        var second = first
+        second.pollIntervalMs = 2_000
+        let defaultConfig = first
+        let firstData = try JSONEncoder.pretty.encode(first)
+        let secondData = try JSONEncoder.pretty.encode(second)
+        let source = Task5MemoryConfigurationSource(identity: "4:1", modifiedAt: 1, size: UInt64(firstData.count), data: firstData)
+        source.mutateOnNextRead(identity: "4:2", modifiedAt: 2, data: secondData)
+        let provider = CachedBridgeConfigurationProvider(source: source, defaultValue: { defaultConfig })
+
+        #expect(try provider.load().pollIntervalMs == 2_000)
+        #expect(source.contentReadCount == 2)
+        _ = try provider.load()
+        #expect(source.contentReadCount == 2)
+    }
+
+    @Test("newer invalidation dominates an older higher offset for the same identity")
+    func newerCursorInvalidationCannotBeResurrected() throws {
+        let paths = makeTestRuntimePaths()
+        try ensureRuntimeDirectories(paths)
+        let store = RuntimeStores(paths: paths).state
+        var tombstone = AutomationScanCursor(
+            rolloutIdentity: "9:9",
+            committedByteOffset: 10,
+            lastCompleteTurnId: "turn-old",
+            discoveredAt: "2026-08-05T00:00:00.000Z",
+            updatedAt: "2026-08-05T02:00:00.000Z",
+            invalidationReason: "replacement",
+            invalidatedAt: "2026-08-05T02:00:00.000Z"
+        )
+        var disk = defaultBridgeState()
+        disk.automationScanCursors = ["daily": tombstone]
+        try store.save(disk)
+        tombstone.committedByteOffset = 10_000
+        tombstone.lastCompleteTurnId = "turn-stale"
+        tombstone.updatedAt = "2026-08-05T01:00:00.000Z"
+        tombstone.invalidationReason = nil
+        tombstone.invalidatedAt = nil
+        var stale = defaultBridgeState()
+        stale.automationScanCursors = ["daily": tombstone]
+        try store.save(stale)
+
+        let merged = try store.load().automationScanCursors?["daily"]
+        #expect(merged?.invalidatedAt == "2026-08-05T02:00:00.000Z")
+        #expect(merged?.committedByteOffset == 10)
+        #expect(merged?.lastCompleteTurnId == "turn-old")
+    }
+
+    @Test("config ctime change reloads a same-identity same-size restored-mtime edit")
+    func configurationCacheUsesChangeTime() throws {
+        let paths = makeTestRuntimePaths()
+        var first = defaultBridgeConfig(paths: paths, codexCommand: "/bin/echo")
+        first.pollIntervalMs = 1_000
+        var second = first
+        second.pollIntervalMs = 2_000
+        let firstData = try JSONEncoder.pretty.encode(first)
+        let secondData = try JSONEncoder.pretty.encode(second)
+        #expect(firstData.count == secondData.count)
+        let fallback = first
+        let source = Task5MemoryConfigurationSource(
+            identity: "5:5", modifiedAt: 9, changeAt: 10,
+            size: UInt64(firstData.count), data: firstData
+        )
+        let provider = CachedBridgeConfigurationProvider(source: source, defaultValue: { fallback })
+        #expect(try provider.load().pollIntervalMs == 1_000)
+        source.replace(identity: "5:5", modifiedAt: 9, changeAt: 11, data: secondData)
+        #expect(try provider.load().pollIntervalMs == 2_000)
+        #expect(source.contentReadCount == 2)
+    }
+
+    @Test("strict config metadata never accepts a collapsed zero identity")
+    func configurationCacheRejectsUnavailableIdentity() throws {
+        let paths = makeTestRuntimePaths()
+        let config = defaultBridgeConfig(paths: paths, codexCommand: "/bin/echo")
+        let data = try JSONEncoder.pretty.encode(config)
+        let source = Task5MemoryConfigurationSource(
+            identity: "0:0", modifiedAt: 1, changeAt: 1,
+            size: UInt64(data.count), data: data
+        )
+        let provider = CachedBridgeConfigurationProvider(source: source, defaultValue: { config })
+        #expect(throws: Error.self) { _ = try provider.load() }
+        #expect(source.contentReadCount == 0)
+    }
+
+    @Test("cursor mode caches unrelated rollout observations for zero-byte idle scans")
+    func unrelatedRolloutsReadZeroBytesAfterWarmup() async throws {
+        let paths = makeTestRuntimePaths()
+        try ensureRuntimeDirectories(paths)
+        let metrics = RuntimeMetricsRecorder(role: .helper, snapshotDirectory: paths.runtimeMetricsDir)
+        let stores = RuntimeStores(paths: paths, metrics: metrics)
+        try stores.state.save(automationDeliveryState(routes: [automationDeliveryRoute(automationId: "daily")]))
+        try writeAutomationDeliverySessionFixture(
+            paths: paths, automationId: "daily",
+            sessionId: "019fd000-0000-7000-8000-000000000100",
+            fileStamp: "2026-08-05T08-00-00",
+            completedAt: "2026-08-05T12:00:00.000Z", message: "daily"
+        )
+        for index in 0..<8 {
+            try writeAutomationDeliverySessionFixture(
+                paths: paths, automationId: "unrouted-\(index)",
+                sessionId: String(format: "019fd000-0000-7000-8000-%012d", 200 + index),
+                fileStamp: String(format: "2026-08-05T08-00-%02d", index + 1),
+                completedAt: String(format: "2026-08-05T12:00:%02d.000Z", index + 1),
+                message: "unrelated"
+            )
+        }
+        _ = try await forwardCompletedAutomationRunsOnce(
+            paths: paths, stores: stores, replySink: Task5NoopReplySink(),
+            now: Date(timeIntervalSince1970: 1_785_931_300), maximumFilesToRead: 20,
+            metrics: metrics, automationScanMode: .shadow
+        )
+        try stores.state.update { state in
+            state.automationScanCursors?["daily"]?.matchWindowStartedAt = "2026-08-01T00:00:00.000Z"
+            state.automationScanCursors?["daily"]?.matchedNonemptyCompletion = true
+        }
+        _ = try await forwardCompletedAutomationRunsOnce(
+            paths: paths, stores: stores, replySink: Task5NoopReplySink(),
+            now: Date(timeIntervalSince1970: 1_785_931_301), maximumFilesToRead: 20,
+            metrics: metrics, automationScanMode: .cursor
+        )
+        let baseline = metrics.snapshot().metrics.automationRolloutBytesRead
+        for offset in 0..<100 {
+            _ = try await forwardCompletedAutomationRunsOnce(
+                paths: paths, stores: stores, replySink: Task5NoopReplySink(),
+                now: Date(timeIntervalSince1970: 1_785_931_302 + Double(offset)), maximumFilesToRead: 20,
+                metrics: metrics, automationScanMode: .cursor
+            )
+        }
+        #expect(metrics.snapshot().metrics.automationRolloutBytesRead == baseline)
+        let observations = try stores.state.load().automationRolloutObservations ?? [:]
+        #expect(observations.count == 8)
+        let encoded = String(decoding: try JSONEncoder.pretty.encode(observations), as: UTF8.self)
+        #expect(!encoded.contains(paths.codexSessionsDir.path))
+    }
+
+    @Test("shadow legacy scan cannot observe a rollout added after its captured candidate list")
+    func shadowUsesOneStableCandidateSnapshot() async throws {
+        let paths = makeTestRuntimePaths()
+        try ensureRuntimeDirectories(paths)
+        let stores = RuntimeStores(paths: paths)
+        try stores.state.save(automationDeliveryState(routes: [automationDeliveryRoute(automationId: "daily")]))
+        try writeAutomationDeliverySessionFixture(
+            paths: paths, automationId: "daily",
+            sessionId: "019fd000-0000-7000-8000-000000000300",
+            fileStamp: "2026-08-05T09-00-00",
+            completedAt: "2026-08-05T13:00:00.000Z", message: "first"
+        )
+        _ = try await forwardCompletedAutomationRunsOnce(
+            paths: paths, stores: stores, replySink: Task5NoopReplySink(),
+            now: Date(timeIntervalSince1970: 1_785_934_800), maximumFilesToRead: 10,
+            automationScanMode: .shadow
+        )
+        let racingFileSystem = Task5LateRolloutFileSystem(paths: paths)
+        let sink = AutomationDeliveryRecordingSink()
+        let result = try await forwardCompletedAutomationRunsOnce(
+            paths: paths, stores: stores, replySink: sink,
+            now: Date(timeIntervalSince1970: 1_785_934_801), maximumFilesToRead: 10,
+            automationScanMode: .shadow, rolloutFileSystem: racingFileSystem
+        )
+        #expect(racingFileSystem.discoveryCount == 1)
+        #expect(racingFileSystem.lateCreated)
+        #expect(result.forwardedCount == 0)
+        #expect(sink.snapshot().isEmpty)
+        let cursorAfterRace = try stores.state.load().automationScanCursors?["daily"]
+        #expect(cursorAfterRace?.matchWindowStartedAt == nil)
+        #expect(cursorAfterRace?.lastMismatchAt == DateCodec.iso(Date(timeIntervalSince1970: 1_785_934_801)))
+    }
+
+    @Test("unrelated rollout observations are durably capped at 128 path-free entries")
+    func unrelatedObservationCacheIsBounded() throws {
+        let paths = makeTestRuntimePaths()
+        try ensureRuntimeDirectories(paths)
+        let store = RuntimeStores(paths: paths).state
+        var state = defaultBridgeState()
+        state.automationRolloutObservations = Dictionary(uniqueKeysWithValues: (0..<140).map { index in
+            let key = "identity-\(index)"
+            return (key, AutomationRolloutObservation(
+                rolloutIdentity: key,
+                committedByteOffset: UInt64(index),
+                observedFileSize: UInt64(index),
+                observedModificationStamp: UInt64(index),
+                observedChangeStamp: UInt64(index),
+                classification: IncrementalAutomationReadClassification.valid.rawValue,
+                routeSetFingerprint: "routes",
+                updatedAt: String(format: "2026-08-05T15:%02d:%02d.000Z", index / 60, index % 60)
+            ))
+        })
+        try store.save(state)
+        let persisted = try #require(try store.load().automationRolloutObservations)
+        #expect(persisted.count == 128)
+        let encoded = String(decoding: try JSONEncoder.pretty.encode(persisted), as: UTF8.self)
+        #expect(!encoded.contains("/"))
+        #expect(!encoded.contains("rollout-"))
+    }
+
+    @Test("failure exit cancels pending noncritical persistence without a clean flush")
+    func failureExitDoesNotFlushProgress() throws {
+        let scheduler = Task5ManualScheduler()
+        let recorder = Task5StateRecorder()
+        let coordinator = SerializedStatePersistenceCoordinator(
+            maximumCoalescingDelay: 5,
+            scheduler: scheduler,
+            persist: recorder.persist
+        )
+        var state = defaultBridgeState()
+        state.codexSession.lastPromptAt = "2026-08-05T14:00:00.000Z"
+        try coordinator.save(state, urgency: .noncritical)
+        coordinator.abandonForFailureExit()
+        scheduler.runAll()
+        #expect(recorder.snapshots.isEmpty)
+    }
+
+    @Test("split UTF-8 code point in a trailing JSONL fragment is reconstructed once")
+    func unicodeSplitAppendIsReconstructed() throws {
+        let fileSystem = Task5MemoryRolloutFileSystem()
+        let file = URL(fileURLWithPath: "/sessions/rollout-unicode.jsonl")
+        let prefix = """
+        {"type":"session_meta","payload":{"id":"session-unicode"}}
+        {"type":"event_msg","payload":{"type":"user_message","message":"Automation ID: daily"}}
+
+        """
+        fileSystem.set(file, identity: "12:12", contents: Data(prefix.utf8), modifiedAt: 1)
+        let reader = IncrementalAutomationRolloutReader(fileSystem: fileSystem)
+        var cursor = try #require(reader.read(file: file, routeIds: ["daily"], cursor: nil, now: Date()).cursor)
+        let line = Data("{\"timestamp\":\"2026-08-05T14:00:00.000Z\",\"type\":\"event_msg\",\"payload\":{\"type\":\"task_complete\",\"turn_id\":\"turn-u\",\"last_agent_message\":\"café ☕️\"}}\n".utf8)
+        let coffee = Data("☕️".utf8)
+        let split = try #require(line.range(of: coffee)).lowerBound + 1
+        fileSystem.append(file, line.prefix(split), modifiedAt: 2)
+        let partial = reader.read(file: file, routeIds: ["daily"], cursor: cursor, now: Date())
+        #expect(partial.runs.isEmpty)
+        cursor = try #require(partial.cursor)
+        fileSystem.append(file, line.suffix(from: split), modifiedAt: 3)
+        let completed = reader.read(file: file, routeIds: ["daily"], cursor: cursor, now: Date())
+        #expect(completed.runs.map(\.message) == ["café ☕️"])
+    }
 }
 
 private enum Task5TestError: Error { case cursorSave }
@@ -470,6 +892,9 @@ private final class Task5MemoryRolloutFileSystem: AutomationRolloutFileSystem, @
     func remove(_ url: URL) { lock.lock(); entries[url] = nil; lock.unlock() }
     func resetReadCount() { lock.lock(); bytesRead = 0; lock.unlock() }
     func discover(in directory: URL) throws -> [URL] { lock.lock(); defer { lock.unlock() }; return entries.keys.sorted { $0.path < $1.path } }
+    func directoryMetadata(for directory: URL) throws -> AutomationRolloutFileMetadata? {
+        AutomationRolloutFileMetadata(identity: "memory-directory", size: 0, modificationStamp: 1, changeStamp: 1)
+    }
     func metadata(for file: URL) throws -> AutomationRolloutFileMetadata? { lock.lock(); defer { lock.unlock() }; return entries[file]?.metadata }
     func read(file: URL, offset: UInt64, length: Int) throws -> Data {
         lock.lock(); defer { lock.unlock() }
@@ -479,6 +904,107 @@ private final class Task5MemoryRolloutFileSystem: AutomationRolloutFileSystem, @
         let result = entry.data.subdata(in: start..<end)
         bytesRead += UInt64(result.count)
         return result
+    }
+}
+
+private final class Task5LateRolloutFileSystem: AutomationRolloutFileSystem, @unchecked Sendable {
+    private let local = LocalAutomationRolloutFileSystem()
+    private let paths: RuntimePaths
+    private var metadataCount = 0
+    private(set) var discoveryCount = 0
+    private(set) var lateCreated = false
+    init(paths: RuntimePaths) { self.paths = paths }
+    func discover(in directory: URL) throws -> [URL] {
+        discoveryCount += 1
+        return try local.discover(in: directory)
+    }
+    func directoryMetadata(for directory: URL) throws -> AutomationRolloutFileMetadata? {
+        try local.directoryMetadata(for: directory)
+    }
+    func metadata(for file: URL) throws -> AutomationRolloutFileMetadata? {
+        metadataCount += 1
+        let result = try local.metadata(for: file)
+        if metadataCount == 2 {
+            try writeAutomationDeliverySessionFixture(
+                paths: paths, automationId: "daily",
+                sessionId: "019fd000-0000-7000-8000-000000000301",
+                fileStamp: "2026-08-05T09-00-01",
+                completedAt: "2026-08-05T13:00:01.000Z", message: "late"
+            )
+            lateCreated = true
+        }
+        return result
+    }
+    func read(file: URL, offset: UInt64, length: Int) throws -> Data {
+        try local.read(file: file, offset: offset, length: length)
+    }
+}
+
+private final class Task5QueuedMessageSource: MessageSource, @unchecked Sendable {
+    private let messages: [MessageItem]
+    init(messages: [MessageItem]) { self.messages = messages }
+    func initializeCursor(state: inout BridgeState) async throws {}
+    func fetchNewMessages(afterRowId: Int64) async throws -> [MessageItem] {
+        messages.filter { $0.rowId > afterRowId }
+    }
+}
+
+private final class Task5CountingReplySink: ReplySink, @unchecked Sendable {
+    private(set) var sendCount = 0
+    func sendReply(recipient: String, service: String, text: String) async throws -> OutboundDeliveryEvidence {
+        sendCount += 1
+        return OutboundDeliveryEvidence(transport: "test")
+    }
+    func sendAttachment(recipient: String, service: String, filePath: String) async throws -> OutboundDeliveryEvidence {
+        sendCount += 1
+        return OutboundDeliveryEvidence(transport: "test")
+    }
+}
+
+private final class Task5SwitchableStatePersistence: @unchecked Sendable {
+    private let store: JSONFileStore<BridgeState>
+    var failWrites = false
+    init(store: JSONFileStore<BridgeState>) { self.store = store }
+    lazy var persist: @Sendable (BridgeState) throws -> Void = { [weak self] state in
+        guard let self else { return }
+        if self.failWrites { throw Task5TestError.cursorSave }
+        try self.store.save(state)
+    }
+}
+
+private final class Task5CrashAfterDurableInboundState: @unchecked Sendable {
+    private let store: JSONFileStore<BridgeState>
+    private let rowId: Int64
+    var armed = false
+    private(set) var matchedSnapshots = 0
+
+    init(store: JSONFileStore<BridgeState>, rowId: Int64) {
+        self.store = store
+        self.rowId = rowId
+    }
+
+    lazy var persist: @Sendable (BridgeState) throws -> Void = { [weak self] state in
+        guard let self else { return }
+        try self.store.save(state)
+        if self.armed, state.lastProcessedRowId == self.rowId {
+            self.matchedSnapshots += 1
+            throw Task5TestError.cursorSave
+        }
+    }
+}
+
+private final class Task5CriticalFailureRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var failures: [CriticalStatePersistenceError] = []
+    var count: Int {
+        lock.lock(); defer { lock.unlock() }
+        return failures.count
+    }
+    lazy var record: @Sendable (CriticalStatePersistenceError) -> Void = { [weak self] error in
+        guard let self else { return }
+        self.lock.lock()
+        self.failures.append(error)
+        self.lock.unlock()
     }
 }
 
@@ -520,15 +1046,30 @@ private final class Task5MemoryConfigurationSource: BridgeConfigurationSource, @
     var metadataValue: BridgeConfigurationFileMetadata?
     var data: Data
     private(set) var contentReadCount = 0
-    init(identity: String, modifiedAt: UInt64, size: UInt64, data: Data) {
-        metadataValue = .init(identity: identity, modificationStamp: modifiedAt, size: size)
+    private var mutationOnRead: (metadata: BridgeConfigurationFileMetadata, data: Data)?
+    init(identity: String, modifiedAt: UInt64, changeAt: UInt64 = 0, size: UInt64, data: Data) {
+        metadataValue = .init(identity: identity, modificationStamp: modifiedAt, changeStamp: changeAt, size: size)
         self.data = data
     }
     func metadata() throws -> BridgeConfigurationFileMetadata? { metadataValue }
-    func read() throws -> Data { contentReadCount += 1; return data }
-    func replace(identity: String, modifiedAt: UInt64, data: Data) {
+    func read() throws -> Data {
+        contentReadCount += 1
+        if let mutationOnRead {
+            self.mutationOnRead = nil
+            metadataValue = mutationOnRead.metadata
+            data = mutationOnRead.data
+        }
+        return data
+    }
+    func replace(identity: String, modifiedAt: UInt64, changeAt: UInt64 = 0, data: Data) {
         self.data = data
-        metadataValue = .init(identity: identity, modificationStamp: modifiedAt, size: UInt64(data.count))
+        metadataValue = .init(identity: identity, modificationStamp: modifiedAt, changeStamp: changeAt, size: UInt64(data.count))
     }
     func resetReadCount() { contentReadCount = 0 }
+    func mutateOnNextRead(identity: String, modifiedAt: UInt64, data: Data) {
+        mutationOnRead = (
+            .init(identity: identity, modificationStamp: modifiedAt, changeStamp: modifiedAt, size: UInt64(data.count)),
+            data
+        )
+    }
 }

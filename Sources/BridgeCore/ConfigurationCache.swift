@@ -3,11 +3,13 @@ import Foundation
 package struct BridgeConfigurationFileMetadata: Equatable, Sendable {
     package var identity: String
     package var modificationStamp: UInt64
+    package var changeStamp: UInt64
     package var size: UInt64
 
-    package init(identity: String, modificationStamp: UInt64, size: UInt64) {
+    package init(identity: String, modificationStamp: UInt64, changeStamp: UInt64 = 0, size: UInt64) {
         self.identity = identity
         self.modificationStamp = modificationStamp
+        self.changeStamp = changeStamp
         self.size = size
     }
 }
@@ -26,16 +28,12 @@ package final class LocalBridgeConfigurationSource: BridgeConfigurationSource, @
     package init(url: URL) { self.url = url }
 
     package func metadata() throws -> BridgeConfigurationFileMetadata? {
-        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
-        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
-        guard let size = (attributes[.size] as? NSNumber)?.uint64Value else { return nil }
-        let device = (attributes[.systemNumber] as? NSNumber)?.uint64Value ?? 0
-        let inode = (attributes[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
-        let modified = (attributes[.modificationDate] as? Date) ?? .distantPast
+        guard let metadata = try strictFileMetadata(at: url) else { return nil }
         return BridgeConfigurationFileMetadata(
-            identity: "\(device):\(inode)",
-            modificationStamp: modified.timeIntervalSinceReferenceDate.bitPattern,
-            size: size
+            identity: metadata.identity,
+            modificationStamp: metadata.modificationStamp,
+            changeStamp: metadata.changeStamp,
+            size: metadata.size
         )
     }
 
@@ -65,20 +63,31 @@ package final class CachedBridgeConfigurationProvider: BridgeConfigurationProvid
     package func load() throws -> BridgeConfig {
         lock.lock()
         defer { lock.unlock() }
-        let metadata = try source.metadata()
-        if hasCachedValue, metadata == cachedMetadata, let cachedValue { return cachedValue }
-        let value: BridgeConfig
-        if metadata == nil {
-            value = defaultValue()
-        } else {
-            let data = try source.read()
-            value = try JSONDecoder().decode(BridgeConfig.self, from: data)
+        let observed = try source.metadata()
+        try validateMetadata(observed)
+        if hasCachedValue, observed == cachedMetadata, let cachedValue { return cachedValue }
+        for _ in 0..<3 {
+            let before = try source.metadata()
+            try validateMetadata(before)
+            let data = try before == nil ? nil : source.read()
+            let after = try source.metadata()
+            try validateMetadata(after)
+            guard before == after else { continue }
+            let value = try data.map { try JSONDecoder().decode(BridgeConfig.self, from: $0) } ?? defaultValue()
+            try validateConfig(value)
+            cachedMetadata = after
+            cachedValue = value
+            hasCachedValue = true
+            return value
         }
-        try validateConfig(value)
-        cachedMetadata = metadata
-        cachedValue = value
-        hasCachedValue = true
-        return value
+        throw StoreError.validation("Configuration changed repeatedly while it was being read; retry after the update completes.")
+    }
+
+    private func validateMetadata(_ metadata: BridgeConfigurationFileMetadata?) throws {
+        guard let metadata else { return }
+        guard metadata.identity != "0:0", !metadata.identity.isEmpty else {
+            throw StoreError.validation("Required configuration file identity metadata is unavailable.")
+        }
     }
 
     package func invalidate() {

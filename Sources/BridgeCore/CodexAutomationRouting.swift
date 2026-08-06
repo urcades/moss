@@ -19,10 +19,22 @@ package struct CodexAutomationRunResult: Equatable, Sendable {
 package struct CodexAutomationScanOptions: Equatable, Sendable {
     package var sessionIdLowerBound: String?
     package var maximumFilesToRead: Int?
+    package var candidateFiles: [URL]?
+    package var capturedFileSizes: [String: UInt64]?
+    package var capturedModificationStamps: [String: UInt64]?
 
-    package init(sessionIdLowerBound: String? = nil, maximumFilesToRead: Int? = nil) {
+    package init(
+        sessionIdLowerBound: String? = nil,
+        maximumFilesToRead: Int? = nil,
+        candidateFiles: [URL]? = nil,
+        capturedFileSizes: [String: UInt64]? = nil,
+        capturedModificationStamps: [String: UInt64]? = nil
+    ) {
         self.sessionIdLowerBound = sessionIdLowerBound
         self.maximumFilesToRead = maximumFilesToRead
+        self.candidateFiles = candidateFiles
+        self.capturedFileSizes = capturedFileSizes
+        self.capturedModificationStamps = capturedModificationStamps
     }
 }
 
@@ -176,25 +188,47 @@ package func forwardCompletedAutomationRunsOnce(
     }
     let initialState = try stores.state.load()
     let routes = initialState.automationRoutes ?? []
-    let legacyScan: () -> CodexAutomationScanResult = {
-        completedCodexAutomationRunScan(
+    let legacyScan: (AutomationRolloutSnapshot?) -> CodexAutomationScanResult = { snapshot in
+        let sizes = snapshot.map { Dictionary(uniqueKeysWithValues: $0.metadata.map { ($0.key.path, $0.value.size) }) }
+        let stamps = snapshot.map { Dictionary(uniqueKeysWithValues: $0.metadata.map { ($0.key.path, $0.value.modificationStamp) }) }
+        return completedCodexAutomationRunScan(
             in: paths.codexSessionsDir,
             routes: routes,
-            options: CodexAutomationScanOptions(maximumFilesToRead: maximumFilesToRead),
+            options: CodexAutomationScanOptions(
+                maximumFilesToRead: maximumFilesToRead,
+                candidateFiles: snapshot?.files,
+                capturedFileSizes: sizes,
+                capturedModificationStamps: stamps
+            ),
             metrics: metrics
         )
     }
     var cursorsToPersist: [String: AutomationScanCursor]?
+    var observationsToPersist: [String: AutomationRolloutObservation]?
     let scan: CodexAutomationScanResult
     switch automationScanMode {
     case .legacy:
-        scan = legacyScan()
+        scan = legacyScan(nil)
     case .shadow, .cursor:
         let priorCursors = initialState.automationScanCursors ?? [:]
+        let priorObservations = initialState.automationRolloutObservations ?? [:]
+        let snapshot: AutomationRolloutSnapshot
+        do {
+            snapshot = try captureAutomationRolloutSnapshot(
+                in: paths.codexSessionsDir,
+                fileSystem: rolloutFileSystem
+            )
+        } catch {
+            scan = legacyScan(nil)
+            cursorsToPersist = resetAutomationComparisonEvidence(priorCursors, now: now)
+            observationsToPersist = priorObservations
+            break
+        }
         let incremental = incrementalAutomationScan(
-            in: paths.codexSessionsDir,
+            snapshot: snapshot,
             routes: routes,
             cursors: priorCursors,
+            observations: priorObservations,
             maximumFilesToRead: maximumFilesToRead,
             now: now,
             fileSystem: rolloutFileSystem,
@@ -207,11 +241,30 @@ package func forwardCompletedAutomationRunsOnce(
             return route.automationId
         })
         let fallbackIds = routeIds.subtracting(cursorAuthorityIds)
+        var legacy: CodexAutomationScanResult?
+        if automationScanMode == .shadow || !fallbackIds.isEmpty {
+            legacy = legacyScan(snapshot)
+        }
+        let snapshotStable = automationRolloutSnapshotIsStable(
+            snapshot,
+            in: paths.codexSessionsDir,
+            fileSystem: rolloutFileSystem
+        )
+        observationsToPersist = snapshotStable ? incremental.observations : priorObservations
+        if !snapshotStable {
+            // Keep the pass on the captured candidate set even after drift:
+            // the fallback remains bounded and a late path cannot leak into
+            // only one authority. The reset below forces the next pass to
+            // re-establish comparison evidence from a fresh snapshot.
+            scan = legacy ?? legacyScan(snapshot)
+            cursorsToPersist = resetAutomationComparisonEvidence(incremental.cursors, now: now)
+            break
+        }
         if automationScanMode == .cursor && fallbackIds.isEmpty {
             scan = incremental.scan
             cursorsToPersist = incremental.cursors
         } else {
-            let legacy = legacyScan()
+            let legacy = legacy ?? legacyScan(snapshot)
             if automationScanMode == .cursor, !cursorAuthorityIds.isEmpty {
                 scan = CodexAutomationScanResult(
                     runs: (incremental.scan.runs.filter { cursorAuthorityIds.contains($0.automationId) } +
@@ -271,7 +324,7 @@ package func forwardCompletedAutomationRunsOnce(
                 _ = try await replySink.sendReply(recipient: route.recipient, service: route.service, text: run.message)
             }
         } catch {
-            rollBackAutomationDeliveryWatermark(applyMutation: applyMutation, priorRoute: route, failedRun: run, attemptedDeliveredAt: deliveredAt)
+            try rollBackAutomationDeliveryWatermark(applyMutation: applyMutation, priorRoute: route, failedRun: run, attemptedDeliveredAt: deliveredAt)
             throw error
         }
         forwardedCount += 1
@@ -283,23 +336,98 @@ package func forwardCompletedAutomationRunsOnce(
     if let cursorsToPersist {
         _ = try applyMutation { state in
             state.automationScanCursors = cursorsToPersist.isEmpty ? nil : cursorsToPersist
+            if let observationsToPersist {
+                state.automationRolloutObservations = observationsToPersist.isEmpty ? nil : observationsToPersist
+            }
+        }
+    } else if let observationsToPersist {
+        _ = try applyMutation { state in
+            state.automationRolloutObservations = observationsToPersist.isEmpty ? nil : observationsToPersist
         }
     }
 
     return CodexAutomationForwardingResult(scan: scan, forwardedCount: forwardedCount)
 }
 
+private func resetAutomationComparisonEvidence(
+    _ cursors: [String: AutomationScanCursor],
+    now: Date
+) -> [String: AutomationScanCursor] {
+    cursors.mapValues { automationCursorRecordingComparison($0, matched: false, nonemptyCompletion: false, now: now) }
+}
+
 private struct IncrementalAutomationScan {
     var scan: CodexAutomationScanResult
     var cursors: [String: AutomationScanCursor]
+    var observations: [String: AutomationRolloutObservation]
     var authoritativeAutomationIds: Set<String>
     var comparableAutomationIds: Set<String>
 }
 
+private struct AutomationRolloutSnapshot {
+    var directoryMetadata: [URL: AutomationRolloutFileMetadata]
+    var files: [URL]
+    var metadata: [URL: AutomationRolloutFileMetadata]
+}
+
+private func captureAutomationRolloutSnapshot(
+    in directory: URL,
+    fileSystem: any AutomationRolloutFileSystem
+) throws -> AutomationRolloutSnapshot {
+    guard let directoryBefore = try fileSystem.directoryMetadata(for: directory) else {
+        throw StoreError.validation("Automation rollout directory metadata is unavailable.")
+    }
+    let files = try fileSystem.discover(in: directory)
+    var metadata: [URL: AutomationRolloutFileMetadata] = [:]
+    for file in files {
+        guard let value = try fileSystem.metadata(for: file), value.identity != "0:0" else {
+            throw StoreError.validation("Automation rollout metadata is unavailable.")
+        }
+        metadata[file] = value
+    }
+    guard let directoryAfter = try fileSystem.directoryMetadata(for: directory), directoryAfter == directoryBefore else {
+        throw StoreError.validation("Automation rollout directory changed during discovery.")
+    }
+    let canonicalRoot = directory.standardizedFileURL.resolvingSymlinksInPath()
+    var directories: Set<URL> = [canonicalRoot]
+    for file in files {
+        var parent = file.deletingLastPathComponent().standardizedFileURL.resolvingSymlinksInPath()
+        while parent.path.hasPrefix(canonicalRoot.path + "/"), parent != canonicalRoot {
+            directories.insert(parent)
+            parent.deleteLastPathComponent()
+        }
+    }
+    var directoryMetadata: [URL: AutomationRolloutFileMetadata] = [canonicalRoot: directoryAfter]
+    for candidate in directories where candidate != canonicalRoot {
+        guard let value = try fileSystem.directoryMetadata(for: candidate) else {
+            throw StoreError.validation("Automation rollout subdirectory metadata is unavailable.")
+        }
+        directoryMetadata[candidate] = value
+    }
+    return AutomationRolloutSnapshot(directoryMetadata: directoryMetadata, files: files, metadata: metadata)
+}
+
+private func automationRolloutSnapshotIsStable(
+    _ snapshot: AutomationRolloutSnapshot,
+    in directory: URL,
+    fileSystem: any AutomationRolloutFileSystem
+) -> Bool {
+    for (candidate, expected) in snapshot.directoryMetadata {
+        guard let actual = try? fileSystem.directoryMetadata(for: candidate), actual == expected else { return false }
+    }
+    for file in snapshot.files {
+        guard let expected = snapshot.metadata[file],
+              let actual = try? fileSystem.metadata(for: file),
+              actual == expected else { return false }
+    }
+    return true
+}
+
 private func incrementalAutomationScan(
-    in sessionsDir: URL,
+    snapshot: AutomationRolloutSnapshot,
     routes: [CodexAutomationRoute],
     cursors: [String: AutomationScanCursor],
+    observations: [String: AutomationRolloutObservation],
     maximumFilesToRead: Int?,
     now: Date,
     fileSystem: any AutomationRolloutFileSystem,
@@ -311,11 +439,12 @@ private func incrementalAutomationScan(
         return IncrementalAutomationScan(
             scan: CodexAutomationScanResult(runs: [], candidateFileCount: 0, skippedFileCount: 0, readFileCount: 0),
             cursors: cursors,
+            observations: observations,
             authoritativeAutomationIds: [],
             comparableAutomationIds: []
         )
     }
-    var files = (try? fileSystem.discover(in: sessionsDir)) ?? []
+    var files = snapshot.files
     let candidateCount = files.count
     var skipped = 0
     if let lowerBound = sessionIdLowerBound(from: routes) {
@@ -326,9 +455,7 @@ private func incrementalAutomationScan(
         }
     }
     if let maximumFilesToRead, files.count > maximumFilesToRead {
-        let metadata = Dictionary(uniqueKeysWithValues: files.compactMap { file in
-            (try? fileSystem.metadata(for: file)).map { (file, $0) }
-        })
+        let metadata = snapshot.metadata
         files.sort {
             let lhs = metadata[$0]?.modificationStamp ?? 0
             let rhs = metadata[$1]?.modificationStamp ?? 0
@@ -337,11 +464,10 @@ private func incrementalAutomationScan(
         skipped += files.count - maximumFilesToRead
         files = Array(files.prefix(maximumFilesToRead)).sorted { $0.path < $1.path }
     }
-    let metadataBefore = Dictionary(uniqueKeysWithValues: files.compactMap { file in
-        (try? fileSystem.metadata(for: file)).flatMap { $0 }.map { (file, $0) }
-    })
+    let metadataBefore = snapshot.metadata
     let reader = IncrementalAutomationRolloutReader(fileSystem: fileSystem)
     var nextCursors = cursors
+    var nextObservations = observations
     var authoritativeIds = Set<String>()
     var comparableIds = Set<String>()
     var runs: [CodexAutomationRunResult] = []
@@ -363,7 +489,7 @@ private func incrementalAutomationScan(
             nextCursors[route.automationId] = invalidated
             continue
         }
-        let result = reader.read(file: file, routeIds: routeIds, cursor: cursor, now: now)
+        let result = reader.read(file: file, routeIds: routeIds, cursor: cursor, now: now, expectedMetadata: metadataBefore[file])
         bytesRead &+= result.bytesRead
         if result.bytesRead > 0 { filesOpened += 1 }
         identitiesRead.insert(cursor.rolloutIdentity)
@@ -375,6 +501,9 @@ private func incrementalAutomationScan(
         authoritativeIds.insert(route.automationId)
         comparableIds.insert(route.automationId)
         runs.append(contentsOf: result.runs)
+        for run in result.runs where run.automationId != route.automationId {
+            nextCursors[run.automationId] = next
+        }
     }
 
     // Bootstrap routes without a usable cursor from candidate files. This is
@@ -382,11 +511,55 @@ private func incrementalAutomationScan(
     // legacy for that pass and the new cursor is committed only afterward.
     for file in files {
         guard let metadata = metadataBefore[file], !identitiesRead.contains(metadata.identity) else { continue }
-        let result = reader.read(file: file, routeIds: routeIds, cursor: nil, now: now)
+        let routeFingerprint = automationRouteSetFingerprint(routeIds)
+        let priorObservation = observations[metadata.identity]
+        let observedCursor: AutomationScanCursor?
+        if let priorObservation,
+           priorObservation.routeSetFingerprint == routeFingerprint,
+           priorObservation.classification == IncrementalAutomationReadClassification.valid.rawValue {
+            observedCursor = automationCursor(from: priorObservation)
+        } else {
+            observedCursor = nil
+        }
+        if let priorObservation,
+           priorObservation.routeSetFingerprint == routeFingerprint,
+           priorObservation.classification != IncrementalAutomationReadClassification.valid.rawValue,
+           priorObservation.observedFileSize == metadata.size,
+           priorObservation.observedModificationStamp == metadata.modificationStamp,
+           priorObservation.observedChangeStamp == metadata.changeStamp {
+            continue
+        }
+        let result = reader.read(
+            file: file,
+            routeIds: routeIds,
+            cursor: observedCursor,
+            now: now,
+            expectedMetadata: metadata
+        )
         bytesRead &+= result.bytesRead
         if result.bytesRead > 0 { filesOpened += 1 }
-        guard result.classification == .valid, let next = result.cursor else { continue }
+        guard result.classification == .valid, let next = result.cursor else {
+            nextObservations[metadata.identity] = automationObservation(
+                metadata: metadata,
+                cursor: result.cursor,
+                classification: result.classification,
+                routeSetFingerprint: routeFingerprint,
+                now: now
+            )
+            continue
+        }
         runs.append(contentsOf: result.runs)
+        if result.runs.isEmpty {
+            nextObservations[metadata.identity] = automationObservation(
+                metadata: metadata,
+                cursor: next,
+                classification: .valid,
+                routeSetFingerprint: routeFingerprint,
+                now: now
+            )
+        } else {
+            nextObservations[metadata.identity] = nil
+        }
         for run in result.runs {
             let stamp = run.completedAt ?? ""
             if bootstrapCompletionStamps[run.automationId] == nil || stamp >= (bootstrapCompletionStamps[run.automationId] ?? "") {
@@ -399,14 +572,11 @@ private func incrementalAutomationScan(
         }
     }
 
-    let metadataAfter = Dictionary(uniqueKeysWithValues: files.compactMap { file in
-        (try? fileSystem.metadata(for: file)).flatMap { $0 }.map { (file, $0) }
-    })
-    if metadataAfter != metadataBefore {
-        authoritativeIds.removeAll()
-        comparableIds.removeAll()
-        nextCursors = cursors
-    }
+    nextObservations = prunedAutomationObservations(
+        nextObservations,
+        retaining: Set(snapshot.metadata.values.map(\.identity)),
+        now: now
+    )
     metrics.recordAutomationScan(filesEnumerated: candidateCount, filesOpened: filesOpened, rolloutBytesRead: bytesRead)
     return IncrementalAutomationScan(
         scan: CodexAutomationScanResult(
@@ -416,9 +586,76 @@ private func incrementalAutomationScan(
             readFileCount: filesOpened
         ),
         cursors: nextCursors,
+        observations: nextObservations,
         authoritativeAutomationIds: authoritativeIds,
         comparableAutomationIds: comparableIds
     )
+}
+
+private func automationCursor(from observation: AutomationRolloutObservation) -> AutomationScanCursor {
+    AutomationScanCursor(
+        rolloutIdentity: observation.rolloutIdentity,
+        committedByteOffset: observation.committedByteOffset,
+        lastCompleteTurnId: nil,
+        discoveredAt: observation.updatedAt,
+        updatedAt: observation.updatedAt,
+        observedFileSize: observation.observedFileSize,
+        observedModificationStamp: observation.observedModificationStamp,
+        observedChangeStamp: observation.observedChangeStamp,
+        committedBoundaryFingerprint: observation.committedBoundaryFingerprint,
+        committedBoundaryLength: observation.committedBoundaryLength,
+        rolloutSessionId: observation.rolloutSessionId,
+        pendingAutomationId: observation.pendingAutomationId
+    )
+}
+
+private func automationObservation(
+    metadata: AutomationRolloutFileMetadata,
+    cursor: AutomationScanCursor?,
+    classification: IncrementalAutomationReadClassification,
+    routeSetFingerprint: String,
+    now: Date
+) -> AutomationRolloutObservation {
+    AutomationRolloutObservation(
+        rolloutIdentity: metadata.identity,
+        committedByteOffset: cursor?.committedByteOffset ?? 0,
+        observedFileSize: metadata.size,
+        observedModificationStamp: metadata.modificationStamp,
+        observedChangeStamp: metadata.changeStamp,
+        committedBoundaryFingerprint: cursor?.committedBoundaryFingerprint,
+        committedBoundaryLength: cursor?.committedBoundaryLength,
+        rolloutSessionId: cursor?.rolloutSessionId,
+        pendingAutomationId: cursor?.pendingAutomationId,
+        classification: classification.rawValue,
+        routeSetFingerprint: routeSetFingerprint,
+        updatedAt: DateCodec.iso(now)
+    )
+}
+
+private func automationRouteSetFingerprint(_ routeIds: Set<String>) -> String {
+    automationNoncontentFingerprint(Data(routeIds.sorted().joined(separator: "\u{0}").utf8))
+}
+
+private func automationNoncontentFingerprint(_ data: Data) -> String {
+    var hash: UInt64 = 14_695_981_039_346_656_037
+    for byte in data { hash = (hash ^ UInt64(byte)) &* 1_099_511_628_211 }
+    return String(hash, radix: 16)
+}
+
+private func prunedAutomationObservations(
+    _ observations: [String: AutomationRolloutObservation],
+    retaining identities: Set<String>,
+    now: Date
+) -> [String: AutomationRolloutObservation] {
+    let minimumDate = now.addingTimeInterval(-7 * 24 * 60 * 60)
+    let eligible = observations.filter { identity, observation in
+        identities.contains(identity) && (DateCodec.parse(observation.updatedAt) ?? now) >= minimumDate
+    }
+    let sorted = eligible.sorted { lhs, rhs in
+            lhs.value.updatedAt == rhs.value.updatedAt ? lhs.key < rhs.key : lhs.value.updatedAt > rhs.value.updatedAt
+        }
+    let bounded = Array(sorted.prefix(128)).map { ($0.key, $0.value) }
+    return Dictionary(uniqueKeysWithValues: bounded)
 }
 
 private func latestActionableAutomationRuns(
@@ -520,7 +757,7 @@ private func rollBackAutomationDeliveryWatermark(
     priorRoute: CodexAutomationRoute,
     failedRun: CodexAutomationRunResult,
     attemptedDeliveredAt: String
-) {
+) throws {
     // The rollback must carry the newest lastDeliveredAt to win the
     // forward-biased automation-route merge applied on every state save.
     let deliveredAt = [priorRoute.lastDeliveredAt, attemptedDeliveredAt].compactMap { $0 }.max() ?? attemptedDeliveredAt
@@ -537,7 +774,7 @@ private func rollBackAutomationDeliveryWatermark(
         seenSessionId = placeholder
         deliveredSessionId = placeholder
     }
-    _ = try? applyMutation { state in
+    _ = try applyMutation { state in
         guard let index = state.automationRoutes?.firstIndex(where: { $0.automationId == failedRun.automationId }) else { return }
         state.automationRoutes?[index].lastSeenSessionId = seenSessionId
         state.automationRoutes?[index].lastDeliveredSessionId = deliveredSessionId
@@ -614,7 +851,7 @@ internal func completedCodexAutomationRunScan(
     if scanOptions.sessionIdLowerBound == nil {
         scanOptions.sessionIdLowerBound = sessionIdLowerBound(from: routes)
     }
-    let files = codexSessionFiles(in: sessionsDir)
+    let files = scanOptions.candidateFiles ?? codexSessionFiles(in: sessionsDir)
     var filesToRead: [URL] = []
     var skippedFileCount = 0
     for file in files {
@@ -628,17 +865,30 @@ internal func completedCodexAutomationRunScan(
     }
     if let maximumFilesToRead = scanOptions.maximumFilesToRead, filesToRead.count > maximumFilesToRead {
         skippedFileCount += filesToRead.count - maximumFilesToRead
-        filesToRead = mostRecentlyModifiedFiles(filesToRead, limit: maximumFilesToRead)
+        if let stamps = scanOptions.capturedModificationStamps {
+            filesToRead = Array(filesToRead.sorted {
+                let lhs = stamps[$0.path] ?? 0
+                let rhs = stamps[$1.path] ?? 0
+                return lhs == rhs ? $0.path > $1.path : lhs > rhs
+            }.prefix(maximumFilesToRead)).sorted { $0.path < $1.path }
+        } else {
+            filesToRead = mostRecentlyModifiedFiles(filesToRead, limit: maximumFilesToRead)
+        }
     }
 
     var runs: [CodexAutomationRunResult] = []
     var filesOpened = 0
     var rolloutBytesRead: UInt64 = 0
     for file in filesToRead {
-        if let run = completedCodexAutomationRun(in: file, routeIds: routeIds, onRead: { byteCount in
+        if let run = completedCodexAutomationRun(
+            in: file,
+            routeIds: routeIds,
+            maximumBytes: scanOptions.capturedFileSizes?[file.path],
+            onRead: { byteCount in
             filesOpened += 1
             rolloutBytesRead &+= UInt64(byteCount)
-        }) {
+            }
+        ) {
             runs.append(run)
         }
     }
@@ -662,6 +912,7 @@ internal func completedCodexAutomationRun(in file: URL, routeIds: Set<String>) -
 private func completedCodexAutomationRun(
     in file: URL,
     routeIds: Set<String>,
+    maximumBytes: UInt64? = nil,
     onRead: (Int) -> Void
 ) -> CodexAutomationRunResult? {
     guard let handle = try? FileHandle(forReadingFrom: file) else { return nil }
@@ -671,7 +922,12 @@ private func completedCodexAutomationRun(
     var pendingAutomationId: String?
     var runs: [CodexAutomationRunResult] = []
 
-    let data = handle.readDataToEndOfFile()
+    let data: Data
+    if let maximumBytes, maximumBytes <= UInt64(Int.max) {
+        data = (try? handle.read(upToCount: Int(maximumBytes))) ?? Data()
+    } else {
+        data = handle.readDataToEndOfFile()
+    }
     onRead(data.count)
     guard let text = String(data: data, encoding: .utf8) else { return nil }
     for line in text.split(separator: "\n", omittingEmptySubsequences: true) {

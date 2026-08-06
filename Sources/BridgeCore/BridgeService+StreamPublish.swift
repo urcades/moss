@@ -136,7 +136,7 @@ extension BridgeService {
             ledger[ledgerGuid] = existing
             state.streamPublishLedger = ledger
         }
-        recordInboundMediaRefs(mediaMessage)
+        try recordInboundMediaRefs(mediaMessage)
         jobQueue.enqueueStreamPublish(syntheticMessage)
         return true
     }

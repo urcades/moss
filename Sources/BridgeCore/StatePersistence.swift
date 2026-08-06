@@ -132,6 +132,14 @@ internal final class SerializedStatePersistenceCoordinator: @unchecked Sendable 
         }
     }
 
+    internal func abandonForFailureExit() {
+        lock.lock()
+        scheduledTask?.cancel()
+        scheduledTask = nil
+        pending = nil
+        lock.unlock()
+    }
+
     private func fireScheduledSave() {
         lock.lock()
         defer { lock.unlock() }

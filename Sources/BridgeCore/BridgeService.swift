@@ -2,6 +2,14 @@ import Foundation
 
 package typealias BridgeDefaultCodexFactory = (_ config: BridgeConfig, _ interactiveCallbackResponder: CodexInteractiveCallbackResponder?) -> any CodexBackend
 
+package struct CriticalStatePersistenceError: Error, CustomStringConvertible, Sendable {
+    package let description: String
+
+    package init(_ error: Error) {
+        description = "Critical bridge-state persistence failed: \(error)"
+    }
+}
+
 private let notesToSelfThreadKey = "notes-to-self"
 private let notesToSelfDisplayName = "Notes to Self"
 
@@ -10,6 +18,7 @@ package final class BridgeService: @unchecked Sendable {
     let stores: RuntimeStores
     let configProvider: any BridgeConfigurationProviding
     private let statePersistence: SerializedStatePersistenceCoordinator
+    private let stateMutationLock = NSRecursiveLock()
     private let makeSource: (BridgeConfig) -> MessageSource
     let makeReplySink: (BridgeConfig) -> ReplySink
     let makeCodex: (BridgeConfig) -> any CodexBackend
@@ -23,6 +32,7 @@ package final class BridgeService: @unchecked Sendable {
     let now: () -> Date
     let metrics: any RuntimeMetricsRecording
     private let tickUptimeNanoseconds: @Sendable () -> UInt64
+    private let criticalPersistenceFailureSink: @Sendable (CriticalStatePersistenceError) -> Void
     // Internal (not private) so BridgeService+StreamPublish.swift can claim
     // ledger entries and enqueue publish jobs.
     let stateBox: BridgeStateBox
@@ -54,7 +64,11 @@ package final class BridgeService: @unchecked Sendable {
         appServerImageConversion: AppServerImageConversion? = nil,
         now: @escaping () -> Date = Date.init,
         metrics: any RuntimeMetricsRecording = RuntimeMetricsRegistry.current,
-        tickUptimeNanoseconds: @escaping @Sendable () -> UInt64 = { DispatchTime.now().uptimeNanoseconds }
+        tickUptimeNanoseconds: @escaping @Sendable () -> UInt64 = { DispatchTime.now().uptimeNanoseconds },
+        statePersistenceWriter: (@Sendable (BridgeState) throws -> Void)? = nil,
+        criticalPersistenceFailureSink: @escaping @Sendable (CriticalStatePersistenceError) -> Void = { error in
+            FileHandle.standardError.write(Data("ERROR \(error.description)\n".utf8))
+        }
     ) {
         let resolvedStores = stores ?? RuntimeStores(paths: paths, metrics: metrics)
         self.paths = paths
@@ -63,7 +77,11 @@ package final class BridgeService: @unchecked Sendable {
             url: paths.configPath,
             defaultValue: { defaultBridgeConfig(paths: paths) }
         )
-        self.statePersistence = SerializedStatePersistenceCoordinator(store: resolvedStores.state, metrics: metrics)
+        if let statePersistenceWriter {
+            self.statePersistence = SerializedStatePersistenceCoordinator(metrics: metrics, persist: statePersistenceWriter)
+        } else {
+            self.statePersistence = SerializedStatePersistenceCoordinator(store: resolvedStores.state, metrics: metrics)
+        }
         self.makeSource = makeSource
         self.makeReplySink = makeReplySink
         self.makeCodex = makeCodex
@@ -77,6 +95,7 @@ package final class BridgeService: @unchecked Sendable {
         self.now = now
         self.metrics = metrics
         self.tickUptimeNanoseconds = tickUptimeNanoseconds
+        self.criticalPersistenceFailureSink = criticalPersistenceFailureSink
         self.stateBox = BridgeStateBox(defaultBridgeState())
     }
 
@@ -133,27 +152,32 @@ package final class BridgeService: @unchecked Sendable {
     package func runForever(
         termination: RuntimeTerminationController = RuntimeTerminationController()
     ) async throws {
-        try await initialize()
-        var idleTicks = 0
-        var currentIntervalMs = 0
-        try await runOrderlyRuntimeLoop(termination: termination) {
-            guard !self.stopped else { return nil }
-            let didMeaningfulWork = try await tick()
-            let config = try configProvider.load()
-            idleTicks = didMeaningfulWork ? 0 : idleTicks + 1
-            if currentIntervalMs <= 0 {
-                currentIntervalMs = config.pollIntervalMs
+        do {
+            try await initialize()
+            var idleTicks = 0
+            var currentIntervalMs = 0
+            try await runOrderlyRuntimeLoop(termination: termination) {
+                guard !self.stopped else { return nil }
+                let didMeaningfulWork = try await tick()
+                let config = try configProvider.load()
+                idleTicks = didMeaningfulWork ? 0 : idleTicks + 1
+                if currentIntervalMs <= 0 {
+                    currentIntervalMs = config.pollIntervalMs
+                }
+                currentIntervalMs = nextPollIntervalMs(
+                    currentMs: currentIntervalMs,
+                    idleTicks: idleTicks,
+                    config: config,
+                    hasPendingWork: didMeaningfulWork
+                )
+                guard !self.stopped else { return nil }
+                return UInt64(currentIntervalMs) * 1_000_000
             }
-            currentIntervalMs = nextPollIntervalMs(
-                currentMs: currentIntervalMs,
-                idleTicks: idleTicks,
-                config: config,
-                hasPendingWork: didMeaningfulWork
-            )
-            guard !self.stopped else { return nil }
-            return UInt64(currentIntervalMs) * 1_000_000
+            try statePersistence.flushForCleanShutdown()
+        } catch {
+            statePersistence.abandonForFailureExit()
+            throw error
         }
-        try statePersistence.flushForCleanShutdown()
     }
 
     package func stop() {
@@ -203,7 +227,7 @@ package final class BridgeService: @unchecked Sendable {
         let fetchedMessages = try await processInboundMessages(config: config)
         syncPendingBatch()
         let ranQueuedJobs = try await drainQueue(config: config)
-        await forwardAutomationCompletions(config: config)
+        try await forwardAutomationCompletions(config: config)
         maybeStartCodexSurfaceCheck(config: config)
         try pruneExpiredStreamPublishLedger()
         try saveStateSnapshot(urgency: .noncritical)
@@ -241,23 +265,19 @@ package final class BridgeService: @unchecked Sendable {
             if shouldDeferForMissingAttachments(message, now: now()) {
                 break
             }
-            try mutateStateAndSave { state in
-                state.lastProcessedGuid = message.guid
-                state.lastProcessedRowId = message.rowId
-            }
-            recordInboundMediaRefs(message)
-            await processIncoming(config: config, message: message)
+            try await processIncoming(config: config, message: message)
+            try recordInboundMediaRefs(message)
         }
         return !messages.isEmpty
     }
 
-    private func forwardAutomationCompletions(config: BridgeConfig) async {
+    private func forwardAutomationCompletions(config: BridgeConfig) async throws {
         let sink = makeReplySink(config)
         // Reconcile first: adopting out-of-band automations through the
         // state box before the scan means the SAME pass below can already
         // forward their completed runs — no helper restart needed.
         await adoptOutOfBandAutomationsIfDue(config: config, sink: sink)
-        _ = try? await forwardCompletedAutomationRunsOnce(
+        _ = try await forwardCompletedAutomationRunsOnce(
             paths: paths,
             stores: stores,
             replySink: sink,
@@ -280,24 +300,28 @@ package final class BridgeService: @unchecked Sendable {
                 )
             }
         )
-        _ = try? await warnStaleAutomationRoutesOnce(
-            stores: stores,
-            staleAfterMs: config.effectiveAutomationStaleAfterMs,
-            now: now(),
-            applyStateMutation: applyAutomationStateMutation,
-            sendWarning: { route, text in
-                // The warning text already opens with the 【name】 tag; the
-                // route's thread (when it exists) only anchors the send.
-                try await self.sendReplyRecording(
-                    sink,
-                    recipient: route.recipient,
-                    service: route.service,
-                    text: text,
-                    threadKey: route.threadKey,
-                    kind: .automation
-                )
-            }
-        )
+        do {
+            _ = try await warnStaleAutomationRoutesOnce(
+                stores: stores,
+                staleAfterMs: config.effectiveAutomationStaleAfterMs,
+                now: now(),
+                applyStateMutation: applyAutomationStateMutation,
+                sendWarning: { route, text in
+                    try await self.sendReplyRecording(
+                        sink,
+                        recipient: route.recipient,
+                        service: route.service,
+                        text: text,
+                        threadKey: route.threadKey,
+                        kind: .automation
+                    )
+                }
+            )
+        } catch let error as CriticalStatePersistenceError {
+            throw error
+        } catch {
+            logBridgeServiceWarning("Stale automation route warning failed: \(error)")
+        }
     }
 
     /// Phase 5 out-of-band adoption: every few minutes (not per tick), scan
@@ -315,22 +339,32 @@ package final class BridgeService: @unchecked Sendable {
         }
         lastAutomationAdoptionScanAt = nowDate
         guard let recipient = config.effectiveTrustedSenders.first, !recipient.isEmpty else { return }
-        let adopted = (try? adoptOutOfBandAutomationRoutes(
-            automationsDir: paths.codexAutomationsDir,
-            stores: stores,
-            recipient: recipient,
-            now: nowDate,
-            applyStateMutation: applyAutomationStateMutation
-        )) ?? []
+        let adopted: [CodexAutomationRoute]
+        do {
+            adopted = try adoptOutOfBandAutomationRoutes(
+                automationsDir: paths.codexAutomationsDir,
+                stores: stores,
+                recipient: recipient,
+                now: nowDate,
+                applyStateMutation: applyAutomationStateMutation
+            )
+        } catch {
+            reportNonpropagatingOperationError(error)
+            return
+        }
         for route in adopted {
             logBridgeServiceInfo("Adopted out-of-band automation \(route.automationId) into routes; results will forward to \(route.recipient).")
-            _ = try? await sendReplyRecording(
-                sink,
-                recipient: route.recipient,
-                service: route.service,
-                text: adoptedAutomationAnnouncementText(route),
-                kind: .automation
-            )
+            do {
+                _ = try await sendReplyRecording(
+                    sink,
+                    recipient: route.recipient,
+                    service: route.service,
+                    text: adoptedAutomationAnnouncementText(route),
+                    kind: .automation
+                )
+            } catch {
+                reportNonpropagatingOperationError(error)
+            }
         }
     }
 
@@ -357,9 +391,9 @@ package final class BridgeService: @unchecked Sendable {
                 metrics: self.metrics
             )
             let decision = codexSurfaceCheckDecision(previous: self.state.codexSurfaceCheck, outcome: outcome, now: self.now())
-            _ = try? self.mutateStateAndSave { state in
+            guard self.attemptCriticalStateMutation({ state in
                 state.codexSurfaceCheck = decision.state
-            }
+            }) != nil else { return }
             switch outcome {
             case .verified(let tolerated, let version):
                 if tolerated.isEmpty {
@@ -378,7 +412,11 @@ package final class BridgeService: @unchecked Sendable {
             guard let warningText = decision.warningText,
                   let recipient = config.effectiveTrustedSenders.first, !recipient.isEmpty else { return }
             let sink = self.makeReplySink(config)
-            _ = try? await self.sendReplyRecording(sink, recipient: recipient, service: "iMessage", text: warningText)
+            do {
+                _ = try await self.sendReplyRecording(sink, recipient: recipient, service: "iMessage", text: warningText)
+            } catch {
+                self.reportNonpropagatingOperationError(error)
+            }
         }
     }
 
@@ -443,8 +481,9 @@ package final class BridgeService: @unchecked Sendable {
         }
     }
 
-    private func processIncoming(config: BridgeConfig, message: MessageItem) async {
+    private func processIncoming(config: BridgeConfig, message: MessageItem) async throws {
         if let associatedType = message.associatedMessageType {
+            try persistInboundCursor(message)
             if TapbackEvent(associatedMessageType: associatedType, emoji: message.associatedMessageEmoji) != nil {
                 await handleTapback(message)
             } else {
@@ -453,13 +492,16 @@ package final class BridgeService: @unchecked Sendable {
             return
         }
         if shouldRouteToPendingInteractiveCallback(message) {
+            try persistInboundCursor(message)
             jobQueue.enqueueInteractiveCallbackReply(message)
             return
         }
-        if state.runningThreadKeys().isEmpty, replayLastRecoverableBatchIfRequested(message) {
-            return
+        if state.runningThreadKeys().isEmpty, message.attachments.isEmpty, isRetryLastPromptText(message.text) {
+            try persistInboundCursor(message)
+            if try replayLastRecoverableBatchIfRequested(message) { return }
         }
         if let command = localCommandName(message.text), message.attachments.isEmpty {
+            try persistInboundCursor(message)
             finalizePendingBatch()
             jobQueue.enqueueLocalCommand(command, message)
             return
@@ -478,7 +520,7 @@ package final class BridgeService: @unchecked Sendable {
         let sliceThreadKey = (state.threads ?? []).first {
             $0.timeSliceId == slice.id && $0.cwd == config.codex.cwd
         }?.key ?? slice.id
-        let openedBatch = appendToPendingBatch(
+        let openedBatch = try appendAcceptedInboundMessage(
             config: config,
             message: message,
             threadKey: sliceThreadKey,
@@ -489,20 +531,51 @@ package final class BridgeService: @unchecked Sendable {
         }
     }
 
+    private func persistInboundCursor(_ message: MessageItem) throws {
+        try mutateStateAndSave { state in
+            state.lastProcessedGuid = message.guid
+            state.lastProcessedRowId = max(state.lastProcessedRowId, message.rowId)
+        }
+    }
+
+    private func appendAcceptedInboundMessage(
+        config: BridgeConfig,
+        message: MessageItem,
+        threadKey: String?,
+        messageDate: Date
+    ) throws -> Bool {
+        let (finalized, openedBatch) = try mutateStateAndSave { state -> (PendingBatch?, Bool) in
+            state.lastProcessedGuid = message.guid
+            state.lastProcessedRowId = max(state.lastProcessedRowId, message.rowId)
+            let finalized = state.appendPendingBatchMessage(
+                message,
+                threadKey: threadKey,
+                batchWindowMs: config.batchWindowMs,
+                messageDate: messageDate
+            )
+            let opened = state.pendingBatches?
+                .first { $0.threadKey == threadKey && $0.handleId == message.handleId && $0.service == message.service }?
+                .items.count == 1
+            return (finalized, opened)
+        }
+        if let finalized { jobQueue.enqueuePromptBatch(finalized) }
+        return openedBatch
+    }
+
     /// Task 3 steering ack (Phase 2): an anchored text routed to a RUNNING
     /// thread queues behind the current job, so tell the sender immediately.
     /// Callers gate on batch-open (the appended batch's item count hitting 1)
     /// so multi-message batches ack exactly once, and this is a direct send —
     /// not the throttled progress-update path — so the ack is throttle-exempt.
     private func sendSteeringQueuedAck(config: BridgeConfig, message: MessageItem, threadKey: String) async {
-        try? await sendReplyRecording(
-            makeReplySink(config),
-            recipient: message.handleId,
-            service: message.service,
-            text: taggedText(steeringQueuedAckText, threadKey: threadKey),
-            threadKey: threadKey,
-            kind: .progress
-        )
+        do {
+            _ = try await sendReplyRecording(
+                makeReplySink(config), recipient: message.handleId, service: message.service,
+                text: taggedText(steeringQueuedAckText, threadKey: threadKey), threadKey: threadKey, kind: .progress
+            )
+        } catch {
+            reportNonpropagatingOperationError(error)
+        }
     }
 
     /// Phase 1 routing: inline-reply anchor or nothing.
@@ -609,7 +682,11 @@ package final class BridgeService: @unchecked Sendable {
         }
         if state.runningThreadKeys().contains(threadKey) {
             let text = cancelJob(threadKey: threadKey)
-            try? await sendReplyRecording(makeReplySink(config), recipient: message.handleId, service: message.service, text: text, threadKey: threadKey, kind: .reply)
+            do {
+                _ = try await sendReplyRecording(makeReplySink(config), recipient: message.handleId, service: message.service, text: text, threadKey: threadKey, kind: .reply)
+            } catch {
+                reportNonpropagatingOperationError(error)
+            }
             return
         }
         guard let thread = state.thread(forKey: threadKey), thread.isLive(now: now()), thread.threadStatus == .idle else {
@@ -642,14 +719,14 @@ package final class BridgeService: @unchecked Sendable {
             logBridgeServiceWarning("Dropping question tapback \(message.guid): could not load config (\(error)).")
             return
         }
-        try? await sendReplyRecording(
-            makeReplySink(config),
-            recipient: message.handleId,
-            service: message.service,
-            text: tapbackThreadStatusText(thread),
-            threadKey: threadKey,
-            kind: .progress
-        )
+        do {
+            _ = try await sendReplyRecording(
+                makeReplySink(config), recipient: message.handleId, service: message.service,
+                text: tapbackThreadStatusText(thread), threadKey: threadKey, kind: .progress
+            )
+        } catch {
+            reportNonpropagatingOperationError(error)
+        }
     }
 
     /// The status body always opens with the 【name】 tag (regardless of live
@@ -690,14 +767,13 @@ package final class BridgeService: @unchecked Sendable {
         }
     }
 
-    private func replayLastRecoverableBatchIfRequested(_ message: MessageItem) -> Bool {
+    private func replayLastRecoverableBatchIfRequested(_ message: MessageItem) throws -> Bool {
         guard message.attachments.isEmpty, isRetryLastPromptText(message.text) else { return false }
         let anchorKey = resolveAnchoredThreadKey(message)
-        let batch = stateBox.mutate { state -> PendingBatch? in
+        let batch = try mutateStateAndSave { state -> PendingBatch? in
             state.takeLastRecoverablePromptBatch(for: message, anchorKey: anchorKey)
         }
         guard let batch else { return false }
-        try? saveStateSnapshot()
         jobQueue.enqueuePromptBatch(batch)
         return true
     }
@@ -973,18 +1049,18 @@ package final class BridgeService: @unchecked Sendable {
         // callback's question so only a tapback anchored to that exact
         // message can answer it.
         if let questionGuid {
-            try? mutateStateAndSave { state in
+            try mutateStateAndSave { state in
                 state.setPendingInteractiveCallbackQuestionGuid(callbackId: callbackId, questionGuid: questionGuid)
             }
         }
         guard let answer = try waitForInteractiveCallbackAnswer(callbackId: callbackId, until: deadline) else {
-            markInteractiveCallbackFinished(callbackId: callbackId, status: "timedOut", failureText: "Timed out waiting for a Messages reply.")
+            try markInteractiveCallbackFinished(callbackId: callbackId, status: "timedOut", failureText: "Timed out waiting for a Messages reply.")
             // The turn continues with a cancel response, so the thread goes
             // back to running rather than staying parked on waitingForUser.
             setThreadStatus(.running, threadKey: owningKey)
             // Indexed as progress, not question: a timeout NOTICE must never
             // be able to bind a tapback answer to a later callback.
-            try runAsyncBlocking {
+            _ = try runAsyncBlocking {
                 try await self.sendReplyRecording(
                     replySink,
                     recipient: recipient,
@@ -996,7 +1072,7 @@ package final class BridgeService: @unchecked Sendable {
             }
             return interactiveCallbackCancelResponse(method: method, answer: nil, params: params)
         }
-        markInteractiveCallbackFinished(callbackId: callbackId, status: "completed", failureText: nil)
+        try markInteractiveCallbackFinished(callbackId: callbackId, status: "completed", failureText: nil)
         return interactiveCallbackSuccessResponse(method: method, answer: answer, params: params)
     }
 
@@ -1021,15 +1097,18 @@ package final class BridgeService: @unchecked Sendable {
         return nil
     }
 
-    private func markInteractiveCallbackFinished(callbackId: String, status: String, failureText: String?) {
-        let snapshots = stateBox.mutate { state -> [BridgeState] in
-            guard state.markPendingInteractiveCallbackFinished(callbackId: callbackId, status: status, failureText: failureText) != nil else { return [] }
-            let terminalState = state
-            state.clearPendingInteractiveCallback()
-            return [terminalState, state]
+    private func markInteractiveCallbackFinished(callbackId: String, status: String, failureText: String?) throws {
+        let didFinish = try mutateStateAndSave { state -> Bool in
+            state.markPendingInteractiveCallbackFinished(
+                callbackId: callbackId,
+                status: status,
+                failureText: failureText
+            ) != nil
         }
-        for snapshot in snapshots {
-            try? statePersistence.save(snapshot, urgency: .critical)
+        if didFinish {
+            try mutateStateAndSave { state in
+                state.clearPendingInteractiveCallback()
+            }
         }
     }
 
@@ -1038,12 +1117,12 @@ package final class BridgeService: @unchecked Sendable {
         if command == "/codex", message.text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "/codex retry-last-send" {
             let text = try await retryLastOutboundSend(config: config)
             _ = try await makeReplySink(config).sendReply(recipient: message.handleId, service: message.service, text: text)
-            try statePersistence.save(state, urgency: .critical)
+            try saveStateSnapshot()
             return
         }
         if command == "/codex", isCodexSmokeCommand(message.text) {
             try await runCodexSmokeCommand(message.text, message: message, config: config)
-            try statePersistence.save(state, urgency: .critical)
+            try saveStateSnapshot()
             return
         }
         let anchorKey = resolveAnchoredThreadKey(message)
@@ -1051,26 +1130,60 @@ package final class BridgeService: @unchecked Sendable {
             ? try await runCodexCommand(message.text, config: config, recipient: message.handleId, service: message.service, anchorKey: anchorKey)
             : runLocalCommand(message.text, anchorKey: anchorKey)
         try await sendReplyRecording(makeReplySink(config), recipient: message.handleId, service: message.service, text: text)
-        try statePersistence.save(state, urgency: .critical)
+        try saveStateSnapshot()
     }
 
     func saveStateSnapshot(urgency: StateSaveUrgency = .critical) throws {
-        try statePersistence.save(stateBox.snapshot(), urgency: urgency)
+        stateMutationLock.lock()
+        defer { stateMutationLock.unlock() }
+        do {
+            try statePersistence.save(stateBox.snapshot(), urgency: urgency)
+        } catch {
+            throw CriticalStatePersistenceError(error)
+        }
     }
 
     @discardableResult
     func mutateStateAndSave<T>(_ update: (inout BridgeState) throws -> T) throws -> T {
-        var result: Result<T, Error>?
-        let snapshot = stateBox.mutate { state -> BridgeState in
-            do {
-                result = .success(try update(&state))
-            } catch {
-                result = .failure(error)
-            }
-            return state
+        stateMutationLock.lock()
+        defer { stateMutationLock.unlock() }
+        var candidate = stateBox.snapshot()
+        let result = try update(&candidate)
+        do {
+            try statePersistence.save(candidate, urgency: .critical)
+        } catch {
+            throw CriticalStatePersistenceError(error)
         }
-        try statePersistence.save(snapshot, urgency: .critical)
-        return try result!.get()
+        stateBox.replace(candidate)
+        return result
+    }
+
+    @discardableResult
+    func attemptCriticalStateMutation<T>(_ update: (inout BridgeState) throws -> T) -> T? {
+        do {
+            return try mutateStateAndSave(update)
+        } catch let error as CriticalStatePersistenceError {
+            reportCriticalPersistenceFailure(error)
+            return nil
+        } catch {
+            logBridgeServiceWarning("Critical state mutation failed before persistence: \(error)")
+            return nil
+        }
+    }
+
+    func reportCriticalPersistenceFailure(_ error: CriticalStatePersistenceError) {
+        stopped = true
+        cancelAllActiveCodexTasks()
+        statePersistence.abandonForFailureExit()
+        criticalPersistenceFailureSink(error)
+    }
+
+    func reportNonpropagatingOperationError(_ error: Error) {
+        if let critical = error as? CriticalStatePersistenceError {
+            reportCriticalPersistenceFailure(critical)
+        } else {
+            logBridgeServiceWarning("Background bridge operation failed: \(error)")
+        }
     }
 
     func startPromptBatch(_ batch: PendingBatch) async throws {
@@ -1162,14 +1275,15 @@ package final class BridgeService: @unchecked Sendable {
         )
 
         if longTask, effectiveConfig.effectiveActiveJobAckEnabled {
-            try? await sendReplyRecording(
-                replySink,
-                recipient: batch.handleId,
-                service: batch.service,
-                text: taggedText(effectiveConfig.effectiveActiveJobAckText, threadKey: threadKey),
-                threadKey: threadKey,
-                kind: .progress
-            )
+            do {
+                _ = try await sendReplyRecording(
+                    replySink, recipient: batch.handleId, service: batch.service,
+                    text: taggedText(effectiveConfig.effectiveActiveJobAckText, threadKey: threadKey),
+                    threadKey: threadKey, kind: .progress
+                )
+            } catch {
+                reportNonpropagatingOperationError(error)
+            }
             updateActiveJob(jobId: jobId) { job in
                 job.lastUserUpdateAt = DateCodec.iso(now())
             }
@@ -1288,7 +1402,7 @@ package final class BridgeService: @unchecked Sendable {
 
     private func setThreadStatus(_ status: ThreadStatus, threadKey: String?) {
         guard let threadKey else { return }
-        _ = try? mutateStateAndSave { state in
+        attemptCriticalStateMutation { state in
             state.updateThread(key: threadKey, now: now()) { thread in
                 thread.status = status.rawValue
             }
@@ -1300,13 +1414,19 @@ package final class BridgeService: @unchecked Sendable {
     /// so pre-existing automations are routed without any announcement noise.
     private func backfillExistingAutomationRoutes(config: BridgeConfig) {
         guard let recipient = config.effectiveTrustedSenders.first, !recipient.isEmpty else { return }
-        let adopted = (try? adoptOutOfBandAutomationRoutes(
-            automationsDir: paths.codexAutomationsDir,
-            stores: stores,
-            recipient: recipient,
-            now: now(),
-            applyStateMutation: applyAutomationStateMutation
-        )) ?? []
+        let adopted: [CodexAutomationRoute]
+        do {
+            adopted = try adoptOutOfBandAutomationRoutes(
+                automationsDir: paths.codexAutomationsDir,
+                stores: stores,
+                recipient: recipient,
+                now: now(),
+                applyStateMutation: applyAutomationStateMutation
+            )
+        } catch {
+            reportNonpropagatingOperationError(error)
+            return
+        }
         for route in adopted {
             logBridgeServiceInfo("Adopted existing automation \(route.automationId) into routes at startup.")
         }
@@ -1335,7 +1455,7 @@ package final class BridgeService: @unchecked Sendable {
                 job.setStatus(.completed)
                 job.lastObservedSummary = "Completed."
             }
-            _ = try? mutateStateAndSave { state in
+            attemptCriticalStateMutation { state in
                 state.updateThread(key: threadKey, now: now()) { thread in
                     thread.status = ThreadStatus.idle.rawValue
                     // Bridge-side summary for the dispatcher digest: the
@@ -1362,7 +1482,7 @@ package final class BridgeService: @unchecked Sendable {
                 job.setStatus(.failed)
                 job.lastObservedSummary = error.blockedText ?? error.message
             }
-            _ = try? mutateStateAndSave { state in
+            attemptCriticalStateMutation { state in
                 state.updateThread(key: threadKey, now: now()) { thread in
                     thread.status = ThreadStatus.failed.rawValue
                 }
@@ -1371,7 +1491,11 @@ package final class BridgeService: @unchecked Sendable {
                 state.codexSession = session
             }
             recordMessagesSmokeFinalResultIfNeeded(request: request, responseText: error.blockedText ?? error.message, jobId: jobId, forcedStatus: "failed")
-            try? await sendReplyRecording(replySink, recipient: batch.handleId, service: batch.service, text: taggedText(failureText(error), threadKey: threadKey), threadKey: threadKey)
+            do {
+                _ = try await sendReplyRecording(replySink, recipient: batch.handleId, service: batch.service, text: taggedText(failureText(error), threadKey: threadKey), threadKey: threadKey)
+            } catch {
+                reportNonpropagatingOperationError(error)
+            }
         } catch {
             // Cancel-before-pid race: a /cancel can cancel the Swift task (or
             // clear the job) before the backend reports a pid. Treat that as
@@ -1388,7 +1512,7 @@ package final class BridgeService: @unchecked Sendable {
                 job.setStatus(.failed)
                 job.lastObservedSummary = detail
             }
-            _ = try? mutateStateAndSave { state in
+            attemptCriticalStateMutation { state in
                 state.updateThread(key: threadKey, now: now()) { thread in
                     thread.status = ThreadStatus.failed.rawValue
                 }
@@ -1397,13 +1521,17 @@ package final class BridgeService: @unchecked Sendable {
                 state.codexSession = session
             }
             recordMessagesSmokeFinalResultIfNeeded(request: request, responseText: detail, jobId: jobId, forcedStatus: "failed")
-            try? await sendReplyRecording(replySink, recipient: batch.handleId, service: batch.service, text: taggedText("I hit an error while working on that:\n\(detail)", threadKey: threadKey), threadKey: threadKey)
+            do {
+                _ = try await sendReplyRecording(replySink, recipient: batch.handleId, service: batch.service, text: taggedText("I hit an error while working on that:\n\(detail)", threadKey: threadKey), threadKey: threadKey)
+            } catch {
+                reportNonpropagatingOperationError(error)
+            }
         }
         clearActiveJob(jobId: jobId)
     }
 
     private func markThreadIdle(_ threadKey: String) {
-        _ = try? mutateStateAndSave { state in
+        attemptCriticalStateMutation { state in
             state.updateThread(key: threadKey, now: now()) { thread in
                 thread.status = ThreadStatus.idle.rawValue
             }
@@ -1438,7 +1566,7 @@ package final class BridgeService: @unchecked Sendable {
             self.handleCodexStreamEvent(event, jobId: jobId, threadKey: threadKey, config: config, replySink: replySink, recipient: recipient, service: service)
         }
         let ttlMs = config.codex.effectiveThreadTtlMs
-        _ = try? mutateStateAndSave { state in
+        try mutateStateAndSave { state in
             state.updateThread(key: threadKey, now: now()) { thread in
                 thread.codexThreadId = result.sessionId ?? thread.codexThreadId
                 if thread.timeSliceId == nil && thread.pinned != true {
@@ -1490,42 +1618,44 @@ package final class BridgeService: @unchecked Sendable {
     /// tapback answers — to the exact message that was sent.
     @discardableResult
     package func sendReplyRecording(_ replySink: ReplySink, recipient: String, service: String, text: String, threadKey: String? = nil, kind: SentMessageKind = .reply) async throws -> String? {
-        let attemptId = recordOutboundSendStarted(kind: "text", recipient: recipient, service: service, artifact: nil, body: text)
+        let attemptId = try recordOutboundSendStarted(kind: "text", recipient: recipient, service: service, artifact: nil, body: text)
+        let evidence: OutboundDeliveryEvidence
         do {
-            let evidence = try await replySink.sendReply(recipient: recipient, service: service, text: text)
-            recordOutboundSendCompleted(attemptId: attemptId, evidence: evidence)
-            indexSentMessageGuid(evidence: evidence, threadKey: threadKey, kind: kind)
-            return evidence.dbGuid
+            evidence = try await replySink.sendReply(recipient: recipient, service: service, text: text)
         } catch {
-            recordOutboundSendFailed(attemptId: attemptId, error: error, retryable: true)
+            try recordOutboundSendFailed(attemptId: attemptId, error: error, retryable: true)
             throw error
         }
+        try recordOutboundSendCompleted(attemptId: attemptId, evidence: evidence)
+        try indexSentMessageGuid(evidence: evidence, threadKey: threadKey, kind: kind)
+        return evidence.dbGuid
     }
 
     package func sendAttachmentRecording(_ replySink: ReplySink, recipient: String, service: String, filePath: String, threadKey: String? = nil) async throws {
-        let attemptId = recordOutboundSendStarted(kind: "attachment", recipient: recipient, service: service, artifact: filePath)
+        let attemptId = try recordOutboundSendStarted(kind: "attachment", recipient: recipient, service: service, artifact: filePath)
+        let evidence: OutboundDeliveryEvidence
         do {
-            let evidence = try await replySink.sendAttachment(recipient: recipient, service: service, filePath: filePath)
-            recordOutboundSendCompleted(attemptId: attemptId, evidence: evidence)
-            recordOutboundMediaRef(recipient: recipient, service: service, filePath: filePath, evidence: evidence)
-            indexSentMessageGuid(evidence: evidence, threadKey: threadKey, kind: .reply)
+            evidence = try await replySink.sendAttachment(recipient: recipient, service: service, filePath: filePath)
         } catch {
-            recordOutboundSendFailed(attemptId: attemptId, error: error, retryable: true)
+            try recordOutboundSendFailed(attemptId: attemptId, error: error, retryable: true)
             throw error
         }
+        try recordOutboundSendCompleted(attemptId: attemptId, evidence: evidence)
+        try recordOutboundMediaRef(recipient: recipient, service: service, filePath: filePath, evidence: evidence)
+        try indexSentMessageGuid(evidence: evidence, threadKey: threadKey, kind: .reply)
     }
 
-    private func indexSentMessageGuid(evidence: OutboundDeliveryEvidence, threadKey: String?, kind: SentMessageKind) {
+    private func indexSentMessageGuid(evidence: OutboundDeliveryEvidence, threadKey: String?, kind: SentMessageKind) throws {
         if let threadKey, let guid = evidence.dbGuid {
-            try? mutateStateAndSave { state in
+            try mutateStateAndSave { state in
                 state.appendSentMessageRef(SentMessageRef(guid: guid, threadKey: threadKey, sentAt: DateCodec.iso(now()), kind: kind))
             }
         }
     }
 
-    private func recordOutboundSendStarted(kind: String, recipient: String, service: String, artifact: String?, body: String? = nil) -> String {
+    private func recordOutboundSendStarted(kind: String, recipient: String, service: String, artifact: String?, body: String? = nil) throws -> String {
         let attemptId = UUID().uuidString
-        try? mutateStateAndSave { state in
+        try mutateStateAndSave { state in
             state.lastOutboundSend = OutboundSendRecord(
                 attemptId: attemptId,
                 kind: kind,
@@ -1541,8 +1671,8 @@ package final class BridgeService: @unchecked Sendable {
         return attemptId
     }
 
-    private func recordOutboundSendCompleted(attemptId: String, evidence: OutboundDeliveryEvidence) {
-        try? mutateStateAndSave { state in
+    private func recordOutboundSendCompleted(attemptId: String, evidence: OutboundDeliveryEvidence) throws {
+        try mutateStateAndSave { state in
             guard state.lastOutboundSend?.attemptId == attemptId else { return }
             state.lastOutboundSend?.status = outboundSendCompletedStatus(evidence)
             state.lastOutboundSend?.completedAt = DateCodec.iso(now())
@@ -1552,8 +1682,8 @@ package final class BridgeService: @unchecked Sendable {
         }
     }
 
-    private func recordOutboundSendFailed(attemptId: String, error: Error, retryable: Bool) {
-        try? mutateStateAndSave { state in
+    private func recordOutboundSendFailed(attemptId: String, error: Error, retryable: Bool) throws {
+        try mutateStateAndSave { state in
             guard state.lastOutboundSend?.attemptId == attemptId else { return }
             state.lastOutboundSend?.status = "failed"
             state.lastOutboundSend?.completedAt = DateCodec.iso(now())
@@ -1580,10 +1710,10 @@ package final class BridgeService: @unchecked Sendable {
         outboundSendStatusText(state.lastOutboundSend)
     }
 
-    func recordInboundMediaRefs(_ message: MessageItem) {
+    func recordInboundMediaRefs(_ message: MessageItem) throws {
         for attachment in message.attachments where attachment.kind == "image" {
             guard let path = attachment.absolutePath else { continue }
-            appendRecentMediaRef(RecentMediaRef(
+            try appendRecentMediaRef(RecentMediaRef(
                 direction: "inbound",
                 rowId: message.rowId,
                 handleId: message.handleId,
@@ -1597,9 +1727,9 @@ package final class BridgeService: @unchecked Sendable {
         }
     }
 
-    private func recordOutboundMediaRef(recipient: String, service: String, filePath: String, evidence: OutboundDeliveryEvidence) {
+    private func recordOutboundMediaRef(recipient: String, service: String, filePath: String, evidence: OutboundDeliveryEvidence) throws {
         guard imageKindForPath(filePath) == "image" else { return }
-        appendRecentMediaRef(RecentMediaRef(
+        try appendRecentMediaRef(RecentMediaRef(
             direction: "outbound",
             rowId: evidence.dbRowId,
             handleId: recipient,
@@ -1612,8 +1742,8 @@ package final class BridgeService: @unchecked Sendable {
         ))
     }
 
-    private func appendRecentMediaRef(_ ref: RecentMediaRef) {
-        try? mutateStateAndSave { state in
+    private func appendRecentMediaRef(_ ref: RecentMediaRef) throws {
+        try mutateStateAndSave { state in
             var refs = state.recentMediaRefs ?? []
             refs.removeAll { $0.direction == ref.direction && $0.rowId == ref.rowId && $0.path == ref.path && $0.handleId == ref.handleId }
             refs.append(ref)
@@ -1640,7 +1770,7 @@ package final class BridgeService: @unchecked Sendable {
             latest.path,
             conversion: appServerImageConversion
         ) else { return }
-        appendRecentMediaRef(RecentMediaRef(
+        try appendRecentMediaRef(RecentMediaRef(
             direction: latest.direction,
             rowId: latest.rowId,
             handleId: latest.handleId,
@@ -1694,7 +1824,7 @@ package final class BridgeService: @unchecked Sendable {
                 job.codexSessionId = sessionId
                 job.lastEventAt = DateCodec.iso(now())
             }
-            _ = try? mutateStateAndSave { state in
+            attemptCriticalStateMutation { state in
                 state.updateThread(key: threadKey, now: now()) { thread in
                     thread.codexThreadId = sessionId
                 }
@@ -1737,7 +1867,11 @@ package final class BridgeService: @unchecked Sendable {
         }
         let sendKind = kind
         Task {
-            try? await self.sendReplyRecording(replySink, recipient: recipient, service: service, text: self.taggedText(message, threadKey: threadKey), threadKey: threadKey, kind: sendKind)
+            do {
+                _ = try await self.sendReplyRecording(replySink, recipient: recipient, service: service, text: self.taggedText(message, threadKey: threadKey), threadKey: threadKey, kind: sendKind)
+            } catch {
+                self.reportNonpropagatingOperationError(error)
+            }
         }
     }
 
@@ -1759,7 +1893,7 @@ package final class BridgeService: @unchecked Sendable {
     }
 
     private func updateActiveJob(jobId: String, _ update: (inout ActiveJob) -> Void) {
-        try? mutateStateAndSave { state in
+        attemptCriticalStateMutation { state in
             guard let key = state.threads?.first(where: { $0.activeJob?.jobId == jobId })?.key else { return }
             state.updateThread(key: key, now: now()) { thread in
                 guard var job = thread.activeJob, job.jobId == jobId else { return }
@@ -1775,7 +1909,7 @@ package final class BridgeService: @unchecked Sendable {
 
     private func clearActiveJob(jobId: String) {
         unregisterActiveCodexTask(jobId: jobId)
-        try? mutateStateAndSave { state in
+        attemptCriticalStateMutation { state in
             guard let key = state.threads?.first(where: { $0.activeJob?.jobId == jobId })?.key else { return }
             state.updateThread(key: key, now: now()) { thread in
                 thread.activeJob = nil
@@ -1824,11 +1958,11 @@ package final class BridgeService: @unchecked Sendable {
             // Persist the terminal callback status before clearing it: the
             // concurrent-save merge only lets a cleared callback stay cleared
             // when the disk side last saw a terminal status.
-            try? mutateStateAndSave { state in
+            attemptCriticalStateMutation { state in
                 _ = state.cancelPendingInteractiveCallback(failureText: "Canceled by /cancel from Messages.")
             }
         }
-        let transition = (try? mutateStateAndSave { state -> CancelTransition in
+        let transition = attemptCriticalStateMutation { state -> CancelTransition in
             // Clearing skips only a pending callback owned by a different
             // job; terminal leftovers are swept like the legacy path did.
             let shouldClearCallback = callbackWasPending || state.pendingInteractiveCallback?.status != "pending"
@@ -1871,7 +2005,7 @@ package final class BridgeService: @unchecked Sendable {
                 processPid: nil,
                 cancelTaskJobId: jobId
             )
-        }) ?? CancelTransition(message: "I couldn't update bridge state to cancel the job.", processPid: nil, cancelTaskJobId: nil)
+        } ?? CancelTransition(message: "I couldn't update bridge state to cancel the job.", processPid: nil, cancelTaskJobId: nil)
         if let pid = transition.processPid {
             _ = terminateProcessTree(rootPid: pid)
         }
@@ -1887,7 +2021,7 @@ package final class BridgeService: @unchecked Sendable {
         let nowDate = now()
         let keysWithJobs = (state.threads ?? []).filter { $0.activeJob != nil }.map(\.key)
         guard !keysWithJobs.isEmpty else { return }
-        try? mutateStateAndSave { state in
+        attemptCriticalStateMutation { state in
             for key in keysWithJobs {
                 state.updateThread(key: key, now: nowDate) { thread in
                     guard var job = thread.activeJob else { return }
@@ -1926,14 +2060,15 @@ package final class BridgeService: @unchecked Sendable {
             }
             if let recipient = job.recipient, let service = job.service {
                 let retryHint = recoverableBatch == nil ? "Please send the request again." : "Reply \"try again\" to rerun the original request."
-                try? await sendReplyRecording(
-                    makeReplySink(config),
-                    recipient: recipient,
-                    service: service,
-                    text: taggedText("That active job stopped before it could finish, so I cleared it. \(retryHint)", threadKey: key),
-                    threadKey: key,
-                    kind: .progress
-                )
+                do {
+                    _ = try await sendReplyRecording(
+                        makeReplySink(config), recipient: recipient, service: service,
+                        text: taggedText("That active job stopped before it could finish, so I cleared it. \(retryHint)", threadKey: key),
+                        threadKey: key, kind: .progress
+                    )
+                } catch {
+                    reportNonpropagatingOperationError(error)
+                }
             }
         }
     }

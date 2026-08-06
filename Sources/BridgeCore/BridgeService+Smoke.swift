@@ -318,7 +318,7 @@ extension BridgeService {
             return key
         }
         func closeProbeThread() {
-            try? mutateStateAndSave { state in
+            attemptCriticalStateMutation { state in
                 state.closeThread(key: key, now: now())
             }
         }
@@ -414,7 +414,7 @@ extension BridgeService {
             return key
         }
         func closeProbeThread() {
-            try? mutateStateAndSave { state in
+            attemptCriticalStateMutation { state in
                 state.closeThread(key: key, now: now())
             }
         }
@@ -694,7 +694,7 @@ extension BridgeService {
         let status = bridgeSmokeSummaryStatus(summary)
         let threadId = bridgeSmokeSummaryValue(prefix: "Thread id:", in: summary)
         let turnId = bridgeSmokeSummaryValue(prefix: "Turn id:", in: summary)
-        try? mutateStateAndSave { state in
+        attemptCriticalStateMutation { state in
             let result = LiveSmokeResult(
                 name: "messages-\(name)",
                 marker: marker,
@@ -713,7 +713,7 @@ extension BridgeService {
               let name = bridgeSmokeName(from: marker) else {
             return
         }
-        try? mutateStateAndSave { state in
+        attemptCriticalStateMutation { state in
             let job = (state.threads ?? []).first { $0.activeJob?.jobId == jobId }?.activeJob
             let detectedStatus = liveSmokeStatus(from: responseText)
             let result = LiveSmokeResult(

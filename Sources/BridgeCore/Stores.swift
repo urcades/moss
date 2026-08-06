@@ -378,10 +378,31 @@ private func mergeBridgeStateForConcurrentSave(incoming: BridgeState, existing: 
         existing: existing.automationScanCursors ?? [:]
     )
     merged.automationScanCursors = cursors.isEmpty ? nil : cursors
+    let observations = mergeAutomationRolloutObservations(
+        incoming: incoming.automationRolloutObservations ?? [:],
+        existing: existing.automationRolloutObservations ?? [:]
+    )
+    merged.automationRolloutObservations = observations.isEmpty ? nil : observations
     // Legacy decode-only carriers (activeJob, pendingBatch, codexSession
     // session fields) simply ride along on the incoming side: nothing writes
     // them post-migration, so forward-bias is trivially correct.
     return merged
+}
+
+private func mergeAutomationRolloutObservations(
+    incoming: [String: AutomationRolloutObservation],
+    existing: [String: AutomationRolloutObservation]
+) -> [String: AutomationRolloutObservation] {
+    var merged = existing
+    for (identity, candidate) in incoming {
+        if let prior = merged[identity], prior.updatedAt > candidate.updatedAt { continue }
+        merged[identity] = candidate
+    }
+    let sorted = merged.sorted { lhs, rhs in
+        lhs.value.updatedAt == rhs.value.updatedAt ? lhs.key < rhs.key : lhs.value.updatedAt > rhs.value.updatedAt
+    }
+    let bounded = Array(sorted.prefix(128)).map { ($0.key, $0.value) }
+    return Dictionary(uniqueKeysWithValues: bounded)
 }
 
 private func mergeAutomationScanCursors(
@@ -395,7 +416,11 @@ private func mergeAutomationScanCursors(
             continue
         }
         if candidate.rolloutIdentity == prior.rolloutIdentity {
-            if prior.invalidatedAt != nil && candidate.invalidatedAt == nil && candidate.updatedAt >= (prior.invalidatedAt ?? prior.updatedAt) {
+            if let priorInvalidatedAt = prior.invalidatedAt,
+               candidate.invalidatedAt == nil,
+               candidate.updatedAt < priorInvalidatedAt {
+                continue
+            } else if prior.invalidatedAt != nil && candidate.invalidatedAt == nil && candidate.updatedAt >= (prior.invalidatedAt ?? prior.updatedAt) {
                 merged[automationId] = candidate
             } else if candidate.invalidatedAt != nil && candidate.updatedAt >= prior.updatedAt {
                 merged[automationId] = candidate

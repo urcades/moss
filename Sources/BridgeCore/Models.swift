@@ -732,8 +732,9 @@ package struct BridgeState: Codable, Equatable, Sendable {
     package var lastRecoverablePromptBatches: [PendingBatch]?
     package var codexSurfaceCheck: CodexSurfaceCheckState?
     package var automationScanCursors: [String: AutomationScanCursor]?
+    package var automationRolloutObservations: [String: AutomationRolloutObservation]?
 
-    package init(lastProcessedGuid: String?, lastProcessedRowId: Int64, pendingBatch: PendingBatch?, activeJob: ActiveJob?, codexSession: CodexSessionState, automationRoutes: [CodexAutomationRoute]? = nil, lastOutboundSend: OutboundSendRecord? = nil, recentMediaRefs: [RecentMediaRef]? = nil, liveSmokeResults: [LiveSmokeResult]? = nil, automationCreationStatus: AutomationCreationStatus? = nil, pendingInteractiveCallback: PendingInteractiveCallback? = nil, lastRecoverablePromptBatch: PendingBatch? = nil, streamPublishLedger: [String: StreamPublishRecord]? = nil, threads: [BridgeThread]? = nil, sentMessageIndex: [SentMessageRef]? = nil, pendingBatches: [PendingBatch]? = nil, lastRecoverablePromptBatches: [PendingBatch]? = nil, codexSurfaceCheck: CodexSurfaceCheckState? = nil, automationScanCursors: [String: AutomationScanCursor]? = nil) {
+    package init(lastProcessedGuid: String?, lastProcessedRowId: Int64, pendingBatch: PendingBatch?, activeJob: ActiveJob?, codexSession: CodexSessionState, automationRoutes: [CodexAutomationRoute]? = nil, lastOutboundSend: OutboundSendRecord? = nil, recentMediaRefs: [RecentMediaRef]? = nil, liveSmokeResults: [LiveSmokeResult]? = nil, automationCreationStatus: AutomationCreationStatus? = nil, pendingInteractiveCallback: PendingInteractiveCallback? = nil, lastRecoverablePromptBatch: PendingBatch? = nil, streamPublishLedger: [String: StreamPublishRecord]? = nil, threads: [BridgeThread]? = nil, sentMessageIndex: [SentMessageRef]? = nil, pendingBatches: [PendingBatch]? = nil, lastRecoverablePromptBatches: [PendingBatch]? = nil, codexSurfaceCheck: CodexSurfaceCheckState? = nil, automationScanCursors: [String: AutomationScanCursor]? = nil, automationRolloutObservations: [String: AutomationRolloutObservation]? = nil) {
         self.lastProcessedGuid = lastProcessedGuid
         self.lastProcessedRowId = lastProcessedRowId
         self.pendingBatch = pendingBatch
@@ -753,6 +754,52 @@ package struct BridgeState: Codable, Equatable, Sendable {
         self.lastRecoverablePromptBatches = lastRecoverablePromptBatches
         self.codexSurfaceCheck = codexSurfaceCheck
         self.automationScanCursors = automationScanCursors
+        self.automationRolloutObservations = automationRolloutObservations
+    }
+}
+
+/// Bounded path-free parser continuity for rollouts that currently contain
+/// no completion for a routed automation.
+package struct AutomationRolloutObservation: Codable, Equatable, Sendable {
+    package var rolloutIdentity: String
+    package var committedByteOffset: UInt64
+    package var observedFileSize: UInt64
+    package var observedModificationStamp: UInt64
+    package var observedChangeStamp: UInt64
+    package var committedBoundaryFingerprint: String?
+    package var committedBoundaryLength: UInt64?
+    package var rolloutSessionId: String?
+    package var pendingAutomationId: String?
+    package var classification: String
+    package var routeSetFingerprint: String
+    package var updatedAt: String
+
+    package init(
+        rolloutIdentity: String,
+        committedByteOffset: UInt64,
+        observedFileSize: UInt64,
+        observedModificationStamp: UInt64,
+        observedChangeStamp: UInt64,
+        committedBoundaryFingerprint: String? = nil,
+        committedBoundaryLength: UInt64? = nil,
+        rolloutSessionId: String? = nil,
+        pendingAutomationId: String? = nil,
+        classification: String = IncrementalAutomationReadClassification.valid.rawValue,
+        routeSetFingerprint: String = "",
+        updatedAt: String
+    ) {
+        self.rolloutIdentity = rolloutIdentity
+        self.committedByteOffset = committedByteOffset
+        self.observedFileSize = observedFileSize
+        self.observedModificationStamp = observedModificationStamp
+        self.observedChangeStamp = observedChangeStamp
+        self.committedBoundaryFingerprint = committedBoundaryFingerprint
+        self.committedBoundaryLength = committedBoundaryLength
+        self.rolloutSessionId = rolloutSessionId
+        self.pendingAutomationId = pendingAutomationId
+        self.classification = classification
+        self.routeSetFingerprint = routeSetFingerprint
+        self.updatedAt = updatedAt
     }
 }
 
@@ -766,6 +813,9 @@ package struct AutomationScanCursor: Codable, Equatable, Sendable {
     package var updatedAt: String
     package var observedFileSize: UInt64?
     package var observedModificationStamp: UInt64?
+    package var observedChangeStamp: UInt64?
+    package var committedBoundaryFingerprint: String?
+    package var committedBoundaryLength: UInt64?
     package var pendingFragmentSize: UInt64?
     package var rolloutSessionId: String?
     package var pendingAutomationId: String?
@@ -784,6 +834,9 @@ package struct AutomationScanCursor: Codable, Equatable, Sendable {
         updatedAt: String,
         observedFileSize: UInt64? = nil,
         observedModificationStamp: UInt64? = nil,
+        observedChangeStamp: UInt64? = nil,
+        committedBoundaryFingerprint: String? = nil,
+        committedBoundaryLength: UInt64? = nil,
         pendingFragmentSize: UInt64? = nil,
         rolloutSessionId: String? = nil,
         pendingAutomationId: String? = nil,
@@ -801,6 +854,9 @@ package struct AutomationScanCursor: Codable, Equatable, Sendable {
         self.updatedAt = updatedAt
         self.observedFileSize = observedFileSize
         self.observedModificationStamp = observedModificationStamp
+        self.observedChangeStamp = observedChangeStamp
+        self.committedBoundaryFingerprint = committedBoundaryFingerprint
+        self.committedBoundaryLength = committedBoundaryLength
         self.pendingFragmentSize = pendingFragmentSize
         self.rolloutSessionId = rolloutSessionId
         self.pendingAutomationId = pendingAutomationId

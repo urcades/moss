@@ -4,16 +4,19 @@ package struct AutomationRolloutFileMetadata: Equatable, Sendable {
     package var identity: String
     package var size: UInt64
     package var modificationStamp: UInt64
+    package var changeStamp: UInt64
 
-    package init(identity: String, size: UInt64, modificationStamp: UInt64) {
+    package init(identity: String, size: UInt64, modificationStamp: UInt64, changeStamp: UInt64 = 0) {
         self.identity = identity
         self.size = size
         self.modificationStamp = modificationStamp
+        self.changeStamp = changeStamp
     }
 }
 
 package protocol AutomationRolloutFileSystem: Sendable {
     func discover(in directory: URL) throws -> [URL]
+    func directoryMetadata(for directory: URL) throws -> AutomationRolloutFileMetadata?
     func metadata(for file: URL) throws -> AutomationRolloutFileMetadata?
     func read(file: URL, offset: UInt64, length: Int) throws -> Data
 }
@@ -36,17 +39,30 @@ package final class LocalAutomationRolloutFileSystem: AutomationRolloutFileSyste
     }
 
     package func metadata(for file: URL) throws -> AutomationRolloutFileMetadata? {
-        guard FileManager.default.fileExists(atPath: file.path) else { return nil }
-        let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
-        guard let size = (attributes[.size] as? NSNumber)?.uint64Value else { return nil }
-        let device = (attributes[.systemNumber] as? NSNumber)?.uint64Value ?? 0
-        let inode = (attributes[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
-        let modified = (attributes[.modificationDate] as? Date) ?? .distantPast
+        guard let metadata = try strictFileMetadata(at: file) else { return nil }
         return AutomationRolloutFileMetadata(
-            identity: "\(device):\(inode)",
-            size: size,
-            modificationStamp: modified.timeIntervalSinceReferenceDate.bitPattern
+            identity: metadata.identity,
+            size: metadata.size,
+            modificationStamp: metadata.modificationStamp,
+            changeStamp: metadata.changeStamp
         )
+    }
+
+    package func directoryMetadata(for directory: URL) throws -> AutomationRolloutFileMetadata? {
+        guard var metadata = try metadata(for: directory) else { return nil }
+        // Directory timestamps are not a sufficient membership token on every
+        // supported file system (their resolution can be coarser than a scan).
+        // Fold the immediate, path-free entry names into the change stamp so a
+        // post-scan check detects a create/remove/rename in a watched directory.
+        let entries = try FileManager.default.contentsOfDirectory(atPath: directory.path).sorted()
+        var membership = Data()
+        for entry in entries {
+            membership.append(contentsOf: entry.utf8)
+            membership.append(0)
+        }
+        metadata.size = UInt64(entries.count)
+        metadata.changeStamp ^= automationBoundaryFingerprintValue(membership)
+        return metadata
     }
 
     package func read(file: URL, offset: UInt64, length: Int) throws -> Data {
@@ -86,14 +102,19 @@ package final class IncrementalAutomationRolloutReader: @unchecked Sendable {
         file: URL,
         routeIds: Set<String>,
         cursor: AutomationScanCursor?,
-        now: Date
+        now: Date,
+        expectedMetadata: AutomationRolloutFileMetadata? = nil
     ) -> IncrementalAutomationReadResult {
+        var auxiliaryBytesRead: UInt64 = 0
         let metadata: AutomationRolloutFileMetadata
         do {
             guard let found = try fileSystem.metadata(for: file) else {
                 return invalid(.missing, cursor: cursor, now: now)
             }
-            metadata = found
+            if let expectedMetadata, found != expectedMetadata {
+                return invalid(.unavailable, cursor: cursor, now: now)
+            }
+            metadata = expectedMetadata ?? found
         } catch {
             return invalid(.unavailable, cursor: cursor, now: now)
         }
@@ -102,13 +123,38 @@ package final class IncrementalAutomationRolloutReader: @unchecked Sendable {
             if let observed = cursor.observedFileSize, metadata.size < observed { return invalid(.truncation, cursor: cursor, now: now) }
             guard cursor.committedByteOffset <= metadata.size else { return invalid(.offsetBeyondEOF, cursor: cursor, now: now) }
             if cursor.observedFileSize == metadata.size,
-               cursor.observedModificationStamp == metadata.modificationStamp {
+               cursor.observedModificationStamp == metadata.modificationStamp,
+               cursor.observedChangeStamp == metadata.changeStamp {
                 return IncrementalAutomationReadResult(runs: [], cursor: cursor, classification: .valid, bytesRead: 0)
             }
             if cursor.observedFileSize == metadata.size,
-               let priorStamp = cursor.observedModificationStamp,
-               priorStamp != metadata.modificationStamp {
+               (cursor.observedModificationStamp != metadata.modificationStamp ||
+                cursor.observedChangeStamp != metadata.changeStamp) {
                 return invalid(.replacement, cursor: cursor, now: now)
+            }
+            if metadata.size > (cursor.observedFileSize ?? cursor.committedByteOffset),
+               cursor.committedByteOffset > 0 {
+                guard let expected = cursor.committedBoundaryFingerprint,
+                      let boundaryLength = cursor.committedBoundaryLength,
+                      boundaryLength <= cursor.committedByteOffset,
+                      boundaryLength <= UInt64(Int.max) else {
+                    return invalid(.replacement, cursor: cursor, now: now)
+                }
+                let boundary: Data
+                do {
+                    boundary = try fileSystem.read(
+                        file: file,
+                        offset: cursor.committedByteOffset - boundaryLength,
+                        length: Int(boundaryLength)
+                    )
+                } catch {
+                    return invalid(.unavailable, cursor: cursor, now: now)
+                }
+                auxiliaryBytesRead &+= UInt64(boundary.count)
+                guard UInt64(boundary.count) == boundaryLength,
+                      automationBoundaryFingerprint(boundary) == expected else {
+                    return invalid(.replacement, cursor: cursor, now: now, bytesRead: UInt64(boundary.count))
+                }
             }
         }
 
@@ -121,7 +167,7 @@ package final class IncrementalAutomationRolloutReader: @unchecked Sendable {
         } catch {
             return invalid(.unavailable, cursor: cursor, now: now)
         }
-        guard UInt64(data.count) == distance else { return invalid(.unavailable, cursor: cursor, now: now, bytesRead: UInt64(data.count)) }
+        guard UInt64(data.count) == distance else { return invalid(.unavailable, cursor: cursor, now: now, bytesRead: auxiliaryBytesRead + UInt64(data.count)) }
 
         let completeCount: Int
         if let newline = data.lastIndex(of: 0x0A) {
@@ -131,7 +177,7 @@ package final class IncrementalAutomationRolloutReader: @unchecked Sendable {
         }
         let complete = data.prefix(completeCount)
         guard let text = String(data: complete, encoding: .utf8) else {
-            return invalid(.malformedJSON, cursor: cursor, now: now, bytesRead: UInt64(data.count))
+            return invalid(.malformedJSON, cursor: cursor, now: now, bytesRead: auxiliaryBytesRead + UInt64(data.count))
         }
 
         var sessionId = cursor?.rolloutSessionId
@@ -139,10 +185,10 @@ package final class IncrementalAutomationRolloutReader: @unchecked Sendable {
         var runs: [CodexAutomationRunResult] = []
         for rawLine in text.split(separator: "\n", omittingEmptySubsequences: true) {
             guard let object = parseJSONObjectLine(String(rawLine)) else {
-                return invalid(.malformedJSON, cursor: cursor, now: now, bytesRead: UInt64(data.count))
+                return invalid(.malformedJSON, cursor: cursor, now: now, bytesRead: auxiliaryBytesRead + UInt64(data.count))
             }
             guard object["type"] is String else {
-                return invalid(.unsupportedEventShape, cursor: cursor, now: now, bytesRead: UInt64(data.count))
+                return invalid(.unsupportedEventShape, cursor: cursor, now: now, bytesRead: auxiliaryBytesRead + UInt64(data.count))
             }
             let payload = object["payload"] as? [String: Any]
             if object["type"] as? String == "session_meta" {
@@ -158,7 +204,7 @@ package final class IncrementalAutomationRolloutReader: @unchecked Sendable {
                   let sessionId else { continue }
             pendingAutomationId = nil
             guard let message = taskPayload["last_agent_message"] as? String else {
-                return invalid(.unsupportedEventShape, cursor: cursor, now: now, bytesRead: UInt64(data.count))
+                return invalid(.unsupportedEventShape, cursor: cursor, now: now, bytesRead: auxiliaryBytesRead + UInt64(data.count))
             }
             let cleaned = sanitizedAutomationMessage(message)
             guard !cleaned.isEmpty else { continue }
@@ -190,14 +236,33 @@ package final class IncrementalAutomationRolloutReader: @unchecked Sendable {
         next.updatedAt = stamp
         next.observedFileSize = metadata.size
         next.observedModificationStamp = metadata.modificationStamp
+        next.observedChangeStamp = metadata.changeStamp
         next.pendingFragmentSize = UInt64(data.count - completeCount)
         next.rolloutSessionId = sessionId
         next.pendingAutomationId = pendingAutomationId
+        let boundaryLength = min(next.committedByteOffset, 64)
+        if boundaryLength > 0 {
+            do {
+                let boundary = try fileSystem.read(
+                    file: file,
+                    offset: next.committedByteOffset - boundaryLength,
+                    length: Int(boundaryLength)
+                )
+                guard UInt64(boundary.count) == boundaryLength else {
+                    return invalid(.unavailable, cursor: cursor, now: now, bytesRead: auxiliaryBytesRead + UInt64(data.count + boundary.count))
+                }
+                auxiliaryBytesRead &+= UInt64(boundary.count)
+                next.committedBoundaryLength = boundaryLength
+                next.committedBoundaryFingerprint = automationBoundaryFingerprint(boundary)
+            } catch {
+                return invalid(.unavailable, cursor: cursor, now: now, bytesRead: auxiliaryBytesRead + UInt64(data.count))
+            }
+        }
         return IncrementalAutomationReadResult(
             runs: runs.sorted { ($0.completedAt ?? "", $0.sessionId) < ($1.completedAt ?? "", $1.sessionId) },
             cursor: next,
             classification: .valid,
-            bytesRead: UInt64(data.count)
+            bytesRead: auxiliaryBytesRead + UInt64(data.count)
         )
     }
 
@@ -218,6 +283,19 @@ package final class IncrementalAutomationRolloutReader: @unchecked Sendable {
         }
         return IncrementalAutomationReadResult(runs: [], cursor: invalidated, classification: classification, bytesRead: bytesRead)
     }
+}
+
+private func automationBoundaryFingerprint(_ data: Data) -> String {
+    String(automationBoundaryFingerprintValue(data), radix: 16)
+}
+
+private func automationBoundaryFingerprintValue(_ data: Data) -> UInt64 {
+    var hash: UInt64 = 14_695_981_039_346_656_037
+    for byte in data {
+        hash ^= UInt64(byte)
+        hash &*= 1_099_511_628_211
+    }
+    return hash
 }
 
 internal let automationCursorAuthorityDelay: TimeInterval = 48 * 60 * 60
