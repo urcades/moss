@@ -247,7 +247,7 @@ struct Task6NativeSQLiteTests {
 
     @Test("every codexmsgctl reply sink propagates the configured database mode")
     func cliCompositionPropagatesMode() throws {
-        let source = try String(contentsOf: task6RepositoryRoot().appendingPathComponent("Sources/codexmsgctl-swift/main.swift"), encoding: .utf8)
+        let source = try String(contentsOf: task6RepositoryRoot().appendingPathComponent("Sources/codexmsgctl-swift/CodexMsgCtlSwift.swift"), encoding: .utf8)
         let calls = source.components(separatedBy: "AppleMessagesReplySink(").dropFirst()
         #expect(!calls.isEmpty)
         for call in calls {
