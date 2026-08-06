@@ -84,8 +84,27 @@ check_built_bundle_identity() {
 }
 
 run_optimized_performance_gates() {
-  swift test -c release --filter 'BridgeCoreTests.RuntimeMetricsBenchmarkTests/enabledRecordingMedianOverheadStaysBelowOnePercent()' || return 1
-  swift test -c release --filter 'BridgeCoreTests.Task6NativeSQLiteTests/nativeFetchPerformanceGate()'
+  local output exit_status
+
+  output="$(mktemp)"
+  swift test -c release --filter 'BridgeCoreTests.RuntimeMetricsBenchmarkTests/enabledRecordingMedianOverheadStaysBelowOnePercent()' 2>&1 | tee "$output"
+  exit_status=$pipestatus[1]
+  if [[ "$exit_status" -ne 0 ]] || ! grep -q '^METRICS_BENCHMARK ' "$output"; then
+    rm -f "$output"
+    echo "optimized metrics benchmark did not run to completion" >&2
+    return 1
+  fi
+  rm -f "$output"
+
+  output="$(mktemp)"
+  swift test -c release --filter 'BridgeCoreTests.Task6NativeSQLiteTests/nativeFetchPerformanceGate()' 2>&1 | tee "$output"
+  exit_status=$pipestatus[1]
+  if [[ "$exit_status" -ne 0 ]] || ! grep -q '^NATIVE_MESSAGES_FETCH_P95_MS=' "$output"; then
+    rm -f "$output"
+    echo "native Messages fetch performance gate did not run to completion" >&2
+    return 1
+  fi
+  rm -f "$output"
 }
 
 step "Toolchain preflight" "$ROOT/BuildSupport/check-toolchain.zsh"
