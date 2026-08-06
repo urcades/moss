@@ -81,6 +81,30 @@ extension BridgeCoreFocusedTests {
           == "/tmp/MessagesCodexBridge.app/Contents/Library/LoginItems/MessagesCodexBridgeHelper.app"
       )
       #expect(containingAppBundle(forExecutablePath: "/usr/bin/true") == nil)
+
+      let noRunningApp = runningBundleIdentityCheck(
+        name: "Running app identity",
+        pids: [],
+        builtBundle: paths.builtAppPath,
+        executablePath: { _ in nil }
+      )
+      #expect(!noRunningApp.ok)
+      #expect(noRunningApp.detail.contains("identity evidence is required"))
+
+      let missingLoadedProgram = launchAgentProvenanceComparisonCheck(
+        name: "Helper LaunchAgent provenance",
+        expectedExecutable: "/tmp/helper",
+        plistProgram: "/tmp/helper",
+        loadedProgram: nil
+      )
+      #expect(!missingLoadedProgram.ok)
+      let matchingLoadedProgram = launchAgentProvenanceComparisonCheck(
+        name: "Helper LaunchAgent provenance",
+        expectedExecutable: "/tmp/helper",
+        plistProgram: "/tmp/helper",
+        loadedProgram: "/tmp/helper"
+      )
+      #expect(matchingLoadedProgram.ok)
     }
 
     @Test

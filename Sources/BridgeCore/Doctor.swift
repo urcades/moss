@@ -317,20 +317,13 @@ package final class Doctor: @unchecked Sendable {
         guard let plistProgram = launchAgentProgramArgument(at: plistPath) else {
             return DoctorCheck(name: name, ok: false, detail: "Missing or unreadable LaunchAgent plist at \(plistPath.path).")
         }
-        let plistMatches = URL(fileURLWithPath: plistProgram).standardizedFileURL.path == expected
         let loadedProgram = (try? runner.runSync("/bin/launchctl", ["print", "gui/\(getuid())/\(label)"], timeoutMs: 5_000)).flatMap(launchctlProgram)
-        let loadedMatches = loadedProgram.map { URL(fileURLWithPath: $0).standardizedFileURL.path == expected }
-        var parts = [
-            "expected \(expected)",
-            "plist \(plistProgram)"
-        ]
-        if let loadedProgram {
-            parts.append("loaded \(loadedProgram)")
-        } else {
-            parts.append("loaded unavailable")
-        }
-        let ok = plistMatches && (loadedMatches ?? true)
-        return DoctorCheck(name: name, ok: ok, detail: parts.joined(separator: "; "))
+        return launchAgentProvenanceComparisonCheck(
+            name: name,
+            expectedExecutable: expected,
+            plistProgram: plistProgram,
+            loadedProgram: loadedProgram
+        )
     }
 
     private func checkRunningLaunchAgentIdentity(name: String, label: String, builtBundle: URL) -> DoctorCheck {
@@ -352,21 +345,11 @@ package final class Doctor: @unchecked Sendable {
     private func checkRunningAppIdentity() -> DoctorCheck {
         let output = (try? runner.runSync("/usr/bin/pgrep", ["-x", "MessagesCodexBridge"], timeoutMs: 5_000)) ?? ""
         let pids = output.split(whereSeparator: \.isNewline).compactMap { Int32($0.trimmingCharacters(in: .whitespaces)) }
-        guard !pids.isEmpty else {
-            return DoctorCheck(name: "Running app identity", ok: true, detail: "not running; no applicable PID")
-        }
-        let checks = pids.map { pid -> DoctorCheck in
-            guard let executablePath = processExecutablePath(pid: pid),
-                  let bundle = containingAppBundle(forExecutablePath: executablePath) else {
-                return DoctorCheck(name: "Running app identity", ok: false, detail: "Unable to resolve app bundle for PID \(pid).")
-            }
-            let check = runtimeBundleIdentityCheck(name: "Running app identity", built: paths.builtAppPath, installed: bundle)
-            return DoctorCheck(name: check.name, ok: check.ok, detail: "pid \(pid); executable \(executablePath); \(check.detail)")
-        }
-        return DoctorCheck(
+        return runningBundleIdentityCheck(
             name: "Running app identity",
-            ok: checks.allSatisfy(\.ok),
-            detail: checks.map(\.detail).joined(separator: " | ")
+            pids: pids,
+            builtBundle: paths.builtAppPath,
+            executablePath: processExecutablePath(pid:)
         )
     }
 
@@ -695,6 +678,47 @@ internal func runtimeDiagnosticChecks(paths: RuntimePaths = .current()) -> [Doct
             installed: installedPermissionBrokerBundlePath(paths: paths)
         )
     ]
+}
+
+internal func launchAgentProvenanceComparisonCheck(
+    name: String,
+    expectedExecutable: String,
+    plistProgram: String,
+    loadedProgram: String?
+) -> DoctorCheck {
+    let expected = URL(fileURLWithPath: expectedExecutable).standardizedFileURL.path
+    let plist = URL(fileURLWithPath: plistProgram).standardizedFileURL.path
+    let loaded = loadedProgram.map { URL(fileURLWithPath: $0).standardizedFileURL.path }
+    let ok = plist == expected && loaded == expected
+    return DoctorCheck(
+        name: name,
+        ok: ok,
+        detail: "expected \(expected); plist \(plistProgram); loaded \(loadedProgram ?? "unavailable")"
+    )
+}
+
+internal func runningBundleIdentityCheck(
+    name: String,
+    pids: [Int32],
+    builtBundle: URL,
+    executablePath: (Int32) -> String?
+) -> DoctorCheck {
+    guard !pids.isEmpty else {
+        return DoctorCheck(name: name, ok: false, detail: "No running PID; identity evidence is required.")
+    }
+    let checks = pids.map { pid -> DoctorCheck in
+        guard let path = executablePath(pid),
+              let bundle = containingAppBundle(forExecutablePath: path) else {
+            return DoctorCheck(name: name, ok: false, detail: "Unable to resolve app bundle for PID \(pid).")
+        }
+        let check = runtimeBundleIdentityCheck(name: name, built: builtBundle, installed: bundle)
+        return DoctorCheck(name: check.name, ok: check.ok, detail: "pid \(pid); executable \(path); \(check.detail)")
+    }
+    return DoctorCheck(
+        name: name,
+        ok: checks.allSatisfy(\.ok),
+        detail: checks.map(\.detail).joined(separator: " | ")
+    )
 }
 
 internal func bridgeSmokeAutomationDiagnosticCheck(paths: RuntimePaths = .current()) -> DoctorCheck {
