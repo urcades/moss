@@ -96,22 +96,40 @@ internal actor MessagesSQLiteDatabase: MessagesDatabaseQuerying {
     }
 
     private func makeQueryControl() -> SQLiteQueryControl {
-        SQLiteQueryControl(deadline: DispatchTime.now().uptimeNanoseconds + UInt64(queryTimeoutMilliseconds) * 1_000_000)
+        SQLiteQueryControl(
+            deadline: DispatchTime.now().uptimeNanoseconds + UInt64(queryTimeoutMilliseconds) * 1_000_000,
+            busyTimeoutMilliseconds: busyTimeoutMilliseconds
+        )
     }
 
     private func execute(sql: String, control: SQLiteQueryControl) throws -> NativeQueryResult {
         try Task.checkCancellation()
+        metrics.recordSQLiteQuery(mode: .native)
         let db = try openConnectionIfNeeded()
-        let statement = try preparedStatement(sql: sql, connection: db)
         let unmanagedControl = Unmanaged.passRetained(control)
         sqlite3_progress_handler(db, 1_000, sqliteQueryProgress, unmanagedControl.toOpaque())
+        sqlite3_busy_handler(db, sqliteQueryBusy, unmanagedControl.toOpaque())
+        var activeStatement: OpaquePointer?
         defer {
             sqlite3_progress_handler(db, 0, nil, nil)
+            sqlite3_busy_handler(db, nil, nil)
             unmanagedControl.release()
-            sqlite3_reset(statement)
-            sqlite3_clear_bindings(statement)
+            if let activeStatement {
+                sqlite3_reset(activeStatement)
+                sqlite3_clear_bindings(activeStatement)
+            }
         }
-        metrics.recordSQLiteQuery(mode: .native)
+        let statement: OpaquePointer
+        do {
+            statement = try preparedStatement(sql: sql, connection: db)
+        } catch {
+            if control.isCancelled { throw CancellationError() }
+            if DispatchTime.now().uptimeNanoseconds >= control.deadline {
+                throw MessagesDatabaseError(message: "Messages database query timed out after \(queryTimeoutMilliseconds) ms.")
+            }
+            throw error
+        }
+        activeStatement = statement
         let count = Int(sqlite3_column_count(statement))
         let columns = (0..<count).map { index in
             String(cString: sqlite3_column_name(statement, Int32(index)))
@@ -122,6 +140,10 @@ internal actor MessagesSQLiteDatabase: MessagesDatabaseQuerying {
             let status = sqlite3_step(statement)
             if status == SQLITE_DONE { break }
             guard status == SQLITE_ROW else {
+                if status == SQLITE_BUSY, control.isCancelled { throw CancellationError() }
+                if status == SQLITE_BUSY, DispatchTime.now().uptimeNanoseconds >= control.deadline {
+                    throw MessagesDatabaseError(message: "Messages database query timed out after \(queryTimeoutMilliseconds) ms.")
+                }
                 if status == SQLITE_INTERRUPT, control.isCancelled { throw CancellationError() }
                 if status == SQLITE_INTERRUPT, DispatchTime.now().uptimeNanoseconds >= control.deadline {
                     throw MessagesDatabaseError(message: "Messages database query timed out after \(queryTimeoutMilliseconds) ms.")
@@ -155,7 +177,6 @@ internal actor MessagesSQLiteDatabase: MessagesDatabaseQuerying {
             throw MessagesDatabaseError(message: "Unable to open Messages database read-only at \(path): \(detail). Grant Full Disk Access to the bridge and helper.")
         }
         sqlite3_extended_result_codes(opened, 1)
-        sqlite3_busy_timeout(opened, busyTimeoutMilliseconds)
         connection = opened
         identity = metadata.identity
         return opened
@@ -233,7 +254,7 @@ internal final class MessagesDatabaseRouter: MessagesDatabaseQuerying, Sendable 
                 let candidate = try await native.rows(sql: sql)
                 if candidate != authoritative {
                     let confirmation = try await cli.rows(sql: sql)
-                    if candidate != confirmation { mismatchHandler("Native Messages SQLite shadow result differed from CLI authority.") }
+                    if confirmation == authoritative { mismatchHandler("Native Messages SQLite shadow result differed from stable CLI authority.") }
                 }
             } catch {
                 mismatchHandler("Native Messages SQLite shadow query failed: \(error)")
@@ -252,7 +273,7 @@ internal final class MessagesDatabaseRouter: MessagesDatabaseQuerying, Sendable 
                 let candidate = try await native.fields(sql: sql)
                 if candidate != authoritative {
                     let confirmation = try await cli.fields(sql: sql)
-                    if candidate != confirmation { mismatchHandler("Native Messages SQLite shadow fields differed from CLI authority.") }
+                    if confirmation == authoritative { mismatchHandler("Native Messages SQLite shadow fields differed from stable CLI authority.") }
                 }
             } catch {
                 mismatchHandler("Native Messages SQLite shadow fields query failed: \(error)")
@@ -271,7 +292,7 @@ internal final class MessagesDatabaseRouter: MessagesDatabaseQuerying, Sendable 
                 let candidate = try await native.fieldRows(sql: sql)
                 if candidate != authoritative {
                     let confirmation = try await cli.fieldRows(sql: sql)
-                    if candidate != confirmation { mismatchHandler("Native Messages SQLite shadow field rows differed from CLI authority.") }
+                    if confirmation == authoritative { mismatchHandler("Native Messages SQLite shadow field rows differed from stable CLI authority.") }
                 }
             } catch {
                 mismatchHandler("Native Messages SQLite shadow field rows query failed: \(error)")
@@ -308,9 +329,16 @@ private struct NativeQueryResult {
 
 private final class SQLiteQueryControl: @unchecked Sendable {
     let deadline: UInt64
+    let busyDeadline: UInt64
     private let lock = NSLock()
     private var cancelled = false
-    init(deadline: UInt64) { self.deadline = deadline }
+    init(deadline: UInt64, busyTimeoutMilliseconds: Int32 = 10_000) {
+        self.deadline = deadline
+        let busyNanos = UInt64(max(1, busyTimeoutMilliseconds)) * 1_000_000
+        let now = DispatchTime.now().uptimeNanoseconds
+        let addition = now.addingReportingOverflow(busyNanos)
+        self.busyDeadline = min(deadline, addition.overflow ? .max : addition.partialValue)
+    }
     func cancel() { lock.withLock { cancelled = true } }
     var isCancelled: Bool { lock.withLock { cancelled } }
 }
@@ -319,6 +347,16 @@ private let sqliteQueryProgress: @convention(c) (UnsafeMutableRawPointer?) -> In
     guard let context else { return 0 }
     let control = Unmanaged<SQLiteQueryControl>.fromOpaque(context).takeUnretainedValue()
     return control.isCancelled || DispatchTime.now().uptimeNanoseconds >= control.deadline ? 1 : 0
+}
+
+private let sqliteQueryBusy: @convention(c) (UnsafeMutableRawPointer?, Int32) -> Int32 = { context, _ in
+    guard let context else { return 0 }
+    let control = Unmanaged<SQLiteQueryControl>.fromOpaque(context).takeUnretainedValue()
+    guard !control.isCancelled else { return 0 }
+    let now = DispatchTime.now().uptimeNanoseconds
+    guard now < control.deadline, now < control.busyDeadline else { return 0 }
+    usleep(1_000)
+    return 1
 }
 
 private func sqliteValue(statement: OpaquePointer, column: Int32) -> SQLiteValue {
@@ -331,7 +369,8 @@ private func sqliteValue(statement: OpaquePointer, column: Int32) -> SQLiteValue
     case SQLITE_BLOB:
         guard let bytes = sqlite3_column_blob(statement, column) else { return .string("") }
         let count = Int(sqlite3_column_bytes(statement, column))
-        return .string(Data(bytes: bytes, count: count).base64EncodedString())
+        let data = Data(bytes: bytes, count: count)
+        return .string(String(data: data, encoding: .isoLatin1) ?? "")
     default: return .null
     }
 }

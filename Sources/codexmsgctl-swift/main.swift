@@ -303,7 +303,8 @@ struct CodexMsgCtlSwift {
         let sink = AppleMessagesReplySink(
             osascriptCommand: config.osascriptCommand,
             chunkSize: config.chunkSize,
-            messagesDbPath: config.messagesDbPath
+            messagesDbPath: config.messagesDbPath,
+            databaseMode: config.effectiveMessagesDatabaseMode
         )
         let result = try await forwardCompletedAutomationRunsOnce(
             paths: paths,
@@ -330,7 +331,7 @@ struct CodexMsgCtlSwift {
         print("Recipient: \(recipient) via \(service)")
         print("Messages DB baseline row: \(beforeRowId)")
         let sendError = await smokeSendError {
-            let evidence = try await AppleMessagesReplySink(osascriptCommand: config.osascriptCommand, chunkSize: config.chunkSize, messagesDbPath: config.messagesDbPath)
+            let evidence = try await AppleMessagesReplySink(osascriptCommand: config.osascriptCommand, chunkSize: config.chunkSize, messagesDbPath: config.messagesDbPath, databaseMode: config.effectiveMessagesDatabaseMode)
                 .sendReply(recipient: recipient, service: service, text: marker)
             print("Send result: \(outboundDeliveryEvidenceText(evidence))")
         }
@@ -361,7 +362,7 @@ struct CodexMsgCtlSwift {
         print("Recipient: \(recipient) via \(service)")
         print("Messages DB baseline row: \(beforeRowId)")
         let sendError = await smokeSendError {
-            let evidence = try await AppleMessagesReplySink(osascriptCommand: config.osascriptCommand, chunkSize: config.chunkSize, messagesDbPath: config.messagesDbPath)
+            let evidence = try await AppleMessagesReplySink(osascriptCommand: config.osascriptCommand, chunkSize: config.chunkSize, messagesDbPath: config.messagesDbPath, databaseMode: config.effectiveMessagesDatabaseMode)
                 .sendAttachment(recipient: recipient, service: service, filePath: attachment.path)
             print("Send result: \(outboundDeliveryEvidenceText(evidence))")
         }
@@ -396,7 +397,7 @@ struct CodexMsgCtlSwift {
         print("Attachment path: \(attachment.path)")
         print("Recipient: \(recipient) via \(service)")
         print("Messages DB baseline row: \(beforeRowId)")
-        let sink = AppleMessagesReplySink(osascriptCommand: config.osascriptCommand, chunkSize: config.chunkSize, messagesDbPath: config.messagesDbPath)
+        let sink = AppleMessagesReplySink(osascriptCommand: config.osascriptCommand, chunkSize: config.chunkSize, messagesDbPath: config.messagesDbPath, databaseMode: config.effectiveMessagesDatabaseMode)
         let attachmentEvidence = try await sink.sendAttachment(recipient: recipient, service: service, filePath: attachment.path)
         print("Attachment send result: \(outboundDeliveryEvidenceText(attachmentEvidence))")
         guard attachmentEvidence.dbError ?? 0 == 0, attachmentEvidence.transferState != 6 else {
@@ -446,7 +447,7 @@ struct CodexMsgCtlSwift {
         guard FileManager.default.fileExists(atPath: artifact.path) else {
             throw StoreError.validation("Smoke generated-image failed: expected artifact was not created at \(artifact.path).")
         }
-        let sink = AppleMessagesReplySink(osascriptCommand: config.osascriptCommand, chunkSize: config.chunkSize, messagesDbPath: config.messagesDbPath)
+        let sink = AppleMessagesReplySink(osascriptCommand: config.osascriptCommand, chunkSize: config.chunkSize, messagesDbPath: config.messagesDbPath, databaseMode: config.effectiveMessagesDatabaseMode)
         let attachmentEvidence = try await sink.sendAttachment(recipient: recipient, service: service, filePath: artifact.path)
         print("Attachment send result: \(outboundDeliveryEvidenceText(attachmentEvidence))")
         guard attachmentEvidence.dbError ?? 0 == 0, attachmentEvidence.transferState != 6 else {
@@ -522,7 +523,7 @@ struct CodexMsgCtlSwift {
         guard FileManager.default.fileExists(atPath: artifact.path) else {
             throw StoreError.validation("Smoke edit-image-check failed: expected edited artifact was not created at \(artifact.path).")
         }
-        let sink = AppleMessagesReplySink(osascriptCommand: config.osascriptCommand, chunkSize: config.chunkSize, messagesDbPath: config.messagesDbPath)
+        let sink = AppleMessagesReplySink(osascriptCommand: config.osascriptCommand, chunkSize: config.chunkSize, messagesDbPath: config.messagesDbPath, databaseMode: config.effectiveMessagesDatabaseMode)
         let attachmentEvidence = try await sink.sendAttachment(recipient: recipient, service: service, filePath: artifact.path)
         print("Attachment send result: \(outboundDeliveryEvidenceText(attachmentEvidence))")
         guard attachmentEvidence.dbError ?? 0 == 0, attachmentEvidence.transferState != 6 else {
@@ -682,7 +683,7 @@ struct CodexMsgCtlSwift {
         print("Attachment path: \(attachment.path)")
         print("Recipient: \(recipient) via \(service)")
         print("Messages DB baseline row: \(beforeRowId)")
-        let evidence = try await AppleMessagesReplySink(osascriptCommand: config.osascriptCommand, chunkSize: config.chunkSize, messagesDbPath: config.messagesDbPath)
+        let evidence = try await AppleMessagesReplySink(osascriptCommand: config.osascriptCommand, chunkSize: config.chunkSize, messagesDbPath: config.messagesDbPath, databaseMode: config.effectiveMessagesDatabaseMode)
             .sendAttachment(recipient: recipient, service: service, filePath: attachment.path)
         print("Send result: \(outboundDeliveryEvidenceText(evidence))")
         let matched = try await waitForSmokeEvidence {

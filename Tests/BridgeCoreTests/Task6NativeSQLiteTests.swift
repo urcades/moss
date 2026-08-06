@@ -37,6 +37,14 @@ struct Task6NativeSQLiteTests {
         #expect(rows[0].string("real") == "2.5")
         #expect(rows[0].string("empty") == nil)
         #expect(rows.last?.string("text") == "row-1002")
+
+        try task6RunSQLite(db, "CREATE TABLE binary_value(blob BLOB, nul_text TEXT); INSERT INTO binary_value VALUES(X'00FF41', CAST(X'610062' AS TEXT));")
+        let binarySQL = "SELECT blob, nul_text FROM binary_value;"
+        let cliRows = try await CLIMessagesDatabase(path: db.path, runner: ProcessRunner()).rows(sql: binarySQL)
+        let nativeRows = try await native.rows(sql: binarySQL)
+        #expect(nativeRows == cliRows)
+        #expect(nativeRows.first?.string("blob") == "\0ÿA")
+        #expect(nativeRows.first?.string("nul_text") == "a")
     }
 
     @Test("native connection reopens after database replacement")
@@ -127,6 +135,20 @@ struct Task6NativeSQLiteTests {
         )
         #expect(try await router.rows(sql: "SELECT") == old)
         #expect(warnings.values.isEmpty)
+
+        let middle = [SQLiteRow(values: ["rowid": .int(2)])]
+        let newer = [SQLiteRow(values: ["rowid": .int(3)])]
+        let threeState = Task6SequencedDatabase(
+            rowResults: [old, newer],
+            fieldResults: [["old"], ["newer"]],
+            fieldRowResults: [[["old"]], [["newer"]]]
+        )
+        let candidate = Task6StubDatabase(rows: middle, fieldRows: [["middle"]])
+        let threeStateRouter = MessagesDatabaseRouter(mode: .shadow, cli: threeState, native: candidate, mismatchHandler: warnings.append)
+        #expect(try await threeStateRouter.rows(sql: "SELECT") == old)
+        #expect(try await threeStateRouter.fields(sql: "SELECT") == ["old"])
+        #expect(try await threeStateRouter.fieldRows(sql: "SELECT") == [["old"]])
+        #expect(warnings.values.isEmpty)
     }
 
     @Test("native open failure retains actionable Full Disk Access guidance")
@@ -195,6 +217,43 @@ struct Task6NativeSQLiteTests {
         try await Task.sleep(nanoseconds: 10_000_000)
         task.cancel()
         await #expect(throws: CancellationError.self) { try await task.value }
+    }
+
+    @Test("native cancellation interrupts a database busy wait promptly")
+    func cancellationWhileBusy() async throws {
+        let db = try makeTask6Database()
+        defer { try? FileManager.default.removeItem(at: db) }
+        try task6RunSQLite(db, "CREATE TABLE lockrow(value INTEGER); INSERT INTO lockrow VALUES(1);")
+        let lock = try task6ExclusiveLock(db)
+        defer { lock.release() }
+        let database = MessagesSQLiteDatabase(path: db.path, busyTimeoutMilliseconds: 10_000, queryTimeoutMilliseconds: 10_000)
+        let started = DispatchTime.now().uptimeNanoseconds
+        let task = Task.detached { try await database.fields(sql: "SELECT value FROM lockrow;") }
+        try await Task.sleep(nanoseconds: 20_000_000)
+        task.cancel()
+        await #expect(throws: CancellationError.self) { try await task.value }
+        let elapsedMs = Double(DispatchTime.now().uptimeNanoseconds - started) / 1_000_000
+        #expect(elapsedMs < 500)
+    }
+
+    @Test("failed native query attempts are counted")
+    func failedNativeMetrics() async {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("task6-metrics-\(UUID().uuidString)")
+        let recorder = RuntimeMetricsRecorder(role: .helper, snapshotDirectory: directory)
+        let database = MessagesSQLiteDatabase(path: "/private/task6-missing-\(UUID().uuidString).sqlite", metrics: recorder)
+        _ = try? await database.rows(sql: "SELECT 1;")
+        #expect(recorder.snapshot().metrics.sqliteNativeQueries == 1)
+    }
+
+    @Test("every codexmsgctl reply sink propagates the configured database mode")
+    func cliCompositionPropagatesMode() throws {
+        let source = try String(contentsOf: task6RepositoryRoot().appendingPathComponent("Sources/codexmsgctl-swift/main.swift"), encoding: .utf8)
+        let calls = source.components(separatedBy: "AppleMessagesReplySink(").dropFirst()
+        #expect(!calls.isEmpty)
+        for call in calls {
+            let initializer = call.prefix { $0 != ")" }
+            #expect(initializer.contains("databaseMode: config.effectiveMessagesDatabaseMode"))
+        }
     }
 }
 
@@ -265,12 +324,51 @@ private struct Task6StubDatabase: MessagesDatabaseQuerying {
 private final class Task6SequencedDatabase: MessagesDatabaseQuerying, @unchecked Sendable {
     private let lock = NSLock()
     private var rowResults: [[SQLiteRow]]
-    init(rowResults: [[SQLiteRow]]) { self.rowResults = rowResults }
+    private var fieldResults: [[String]]
+    private var fieldRowResults: [[[String]]]
+    init(rowResults: [[SQLiteRow]], fieldResults: [[String]] = [], fieldRowResults: [[[String]]] = []) {
+        self.rowResults = rowResults
+        self.fieldResults = fieldResults
+        self.fieldRowResults = fieldRowResults
+    }
     func rows(sql: String) async throws -> [SQLiteRow] {
         lock.withLock { rowResults.count > 1 ? rowResults.removeFirst() : (rowResults.first ?? []) }
     }
-    func fields(sql: String) async throws -> [String] { [] }
-    func fieldRows(sql: String) async throws -> [[String]] { [] }
+    func fields(sql: String) async throws -> [String] {
+        lock.withLock { fieldResults.count > 1 ? fieldResults.removeFirst() : (fieldResults.first ?? []) }
+    }
+    func fieldRows(sql: String) async throws -> [[String]] {
+        lock.withLock { fieldRowResults.count > 1 ? fieldRowResults.removeFirst() : (fieldRowResults.first ?? []) }
+    }
+}
+
+private final class Task6DatabaseLock {
+    let process: Process
+    let input: Pipe
+    init(process: Process, input: Pipe) { self.process = process; self.input = input }
+    func release() {
+        input.fileHandleForWriting.write(Data("ROLLBACK;\n.quit\n".utf8))
+        process.waitUntilExit()
+    }
+}
+
+private func task6ExclusiveLock(_ db: URL) throws -> Task6DatabaseLock {
+    let process = Process()
+    let input = Pipe()
+    let output = Pipe()
+    process.executableURL = URL(fileURLWithPath: "/usr/bin/sqlite3")
+    process.arguments = [db.path]
+    process.standardInput = input
+    process.standardOutput = output
+    try process.run()
+    input.fileHandleForWriting.write(Data("BEGIN EXCLUSIVE; UPDATE lockrow SET value=2; SELECT 'LOCKED';\n".utf8))
+    _ = output.fileHandleForReading.readData(ofLength: 7)
+    return Task6DatabaseLock(process: process, input: input)
+}
+
+private func task6RepositoryRoot() -> URL {
+    URL(fileURLWithPath: #filePath)
+        .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
 }
 
 private final class Task6Invocations: @unchecked Sendable {
