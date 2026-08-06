@@ -557,6 +557,23 @@ internal func waitForReplies(_ sink: CapturingReplySink, count: Int, timeout: Ti
     return replies
 }
 
+internal func waitForReplies(
+    _ sink: CapturingReplySink,
+    timeout: TimeInterval = 5,
+    until condition: ([CapturingReplySink.Reply]) -> Bool
+) async throws -> [CapturingReplySink.Reply] {
+    let deadline = Date().addingTimeInterval(timeout)
+    var replies = await sink.repliesSnapshot()
+    while !condition(replies), Date() < deadline {
+        try await Task.sleep(nanoseconds: 50_000_000)
+        replies = await sink.repliesSnapshot()
+    }
+    guard condition(replies) else {
+        throw TestFailure(description: "Timed out waiting for matching reply; saw \(replies.count)")
+    }
+    return replies
+}
+
 internal func waitForState(_ stores: RuntimeStores, timeout: TimeInterval = 5, condition: (BridgeState) -> Bool) async throws -> BridgeState {
     let deadline = Date().addingTimeInterval(timeout)
     var latest = try stores.state.load()

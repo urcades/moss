@@ -146,24 +146,24 @@ package final class AppleMessagesReplySink: ReplySink {
 
     package func sendAttachment(recipient: String, service: String, filePath: String) async throws -> OutboundDeliveryEvidence {
         let serviceType = service.lowercased().contains("sms") ? "SMS" : "iMessage"
-
-        if isClipboardSendableImage(filePath) {
-            let clipboardPath = try await clipboardPreferredImagePath(from: filePath)
-            return try await sendClipboardImage(recipient: recipient, serviceType: serviceType, filePath: clipboardPath)
-        }
-
+        let sendPath = isClipboardSendableImage(filePath)
+            ? try await preferredImageSendPath(from: filePath)
+            : filePath
         let beforeRowId = try await latestOutgoingMessageRowId()
         do {
             let lines = appleMessagesAttachmentScriptLines()
-            let args = lines.flatMap { ["-e", $0] } + ["--", recipient, serviceType, filePath]
+            let args = lines.flatMap { ["-e", $0] } + ["--", recipient, serviceType, sendPath]
             _ = try await runner.run(osascriptCommand, args, timeoutMs: ProcessTimeoutPolicy.attachmentAppleScriptMilliseconds)
-            return try await verifyAttachmentSend(afterRowId: beforeRowId, originalFileName: URL(fileURLWithPath: filePath).lastPathComponent)
-        } catch let fileSendError {
-            throw fileSendError
+            return try await verifyAttachmentSend(afterRowId: beforeRowId, originalFileName: URL(fileURLWithPath: sendPath).lastPathComponent)
+        } catch {
+            guard isClipboardSendableImage(filePath) else { throw error }
+            var evidence = try await sendClipboardImage(recipient: recipient, serviceType: serviceType, filePath: sendPath)
+            evidence.detail = [evidence.detail, "Succeeded via clipboard compatibility fallback."].compactMap { $0 }.joined(separator: " ")
+            return evidence
         }
     }
 
-    private func clipboardPreferredImagePath(from filePath: String) async throws -> String {
+    private func preferredImageSendPath(from filePath: String) async throws -> String {
         let ext = URL(fileURLWithPath: filePath).pathExtension.lowercased()
         if ext == "jpg" || ext == "jpeg" {
             return filePath

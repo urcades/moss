@@ -96,7 +96,6 @@ struct BridgeCoreFocusedTests {
         try await testOutboundSmokeAttachmentEvidenceFallsBackToLatestAttachment()
         try await testTrustedGateEvidenceFindsInboundCommandAndOutboundReply()
         try await testTrustedGateEvidenceTracksCallbackFollowUp()
-        try await testClipboardAttachmentSendRetriesWhenNoDbRowAppears()
         try await testAttachmentSendWaitsForDelayedMessagesDbRow()
         try await testSmsAttachmentSendUsesSmsServiceAndReportsFailedRow()
         try await testRecentFailedOutboundEvidenceFindsFailedTextAndAttachmentRows()
@@ -174,6 +173,16 @@ struct BridgeCoreFocusedTests {
         try await runAutomationChannelTests()
         try await runCodexSurfaceTests()
         print("BridgeCoreTests passed.")
+    }
+
+    @Test
+    static func nativeImageSendFallsBackToClipboardWhenNoDbRowAppears() async throws {
+        try await testClipboardAttachmentSendRetriesWhenNoDbRowAppears()
+    }
+
+    @Test
+    static func nativeImageSendUsesDirectMessagesTransportFirst() async throws {
+        try await testNativeImageSendUsesDirectMessagesTransportFirst()
     }
 
     private static func testExactCodexCommandsBypassNormalPromptBatching() throws {
@@ -1542,7 +1551,9 @@ struct BridgeCoreFocusedTests {
 
         source.append(MessageItem(rowId: 2, guid: "guid-smoke-app-server-callback-answer", text: "violet", handleId: "+1", service: "iMessage", receivedAt: "2026-01-01T00:00:01.000Z", attachments: []))
         try await service.tick()
-        replies = try await waitForReplies(sink, count: 4)
+        replies = try await waitForReplies(sink) { replies in
+            replies.contains { $0.text.contains("SUCCESS callback reply: violet") }
+        }
         try expect(replies.contains { $0.text == "Got it. I captured that reply for the pending Codex prompt." }, "app-server callback answer is acknowledged")
         try expect(replies.contains { $0.text.contains("SUCCESS callback reply: violet") }, "app-server callback smoke completes original turn")
         state = try await waitForState(stores, timeout: 3) { state in
@@ -1590,7 +1601,9 @@ struct BridgeCoreFocusedTests {
 
         source.append(MessageItem(rowId: 2, guid: "guid-smoke-mcp-elicitation-answer", text: "orange", handleId: "+1", service: "iMessage", receivedAt: "2026-01-01T00:00:01.000Z", attachments: []))
         try await service.tick()
-        replies = try await waitForReplies(sink, count: 4)
+        replies = try await waitForReplies(sink) { replies in
+            replies.contains { $0.text.contains("SUCCESS elicitation reply: orange") }
+        }
         try expect(replies.contains { $0.text == "Got it. I captured that reply for the pending Codex prompt." }, "MCP elicitation answer is acknowledged")
         try expect(replies.contains { $0.text.contains("SUCCESS elicitation reply: orange") }, "MCP elicitation smoke completes original turn")
         state = try await waitForState(stores, timeout: 3) { state in
@@ -2751,9 +2764,43 @@ struct BridgeCoreFocusedTests {
         let evidence = try await sink.sendAttachment(recipient: "+1-520-609-9095", service: "iMessage", filePath: image.path)
 
         try expect(evidence.dbRowId == 50, "clipboard attachment retry finds second-attempt row")
-        try expect(evidence.detail?.contains("Succeeded after clipboard retry 2") == true, "clipboard attachment retry records retry detail")
+        try expect(evidence.detail?.contains("Succeeded via clipboard compatibility fallback") == true, "clipboard attachment fallback records its compatibility path")
         let attempts = try String(contentsOf: countFile, encoding: .utf8)
-        try expect(attempts == "2", "clipboard attachment send retries exactly once after no-row failure")
+        try expect(attempts == "2", "native image send falls back to the clipboard after no-row failure")
+    }
+
+    private static func testNativeImageSendUsesDirectMessagesTransportFirst() async throws {
+        let paths = testPaths()
+        let db = try makeSmokeMessagesDb(paths: paths)
+        let countFile = paths.tmpDir.appendingPathComponent("direct-image-send-count")
+        let image = paths.tmpDir.appendingPathComponent("direct-probe.jpg")
+        try Data([0xff, 0xd8, 0xff, 0xd9]).write(to: image)
+        let script = paths.tmpDir.appendingPathComponent("fake-direct-image-osascript.sh")
+        try Data("""
+        #!/bin/sh
+        count_file=\(shellQuoted(countFile.path))
+        db=\(shellQuoted(db.path))
+        count=0
+        if [ -f "$count_file" ]; then count=$(cat "$count_file"); fi
+        count=$((count + 1))
+        printf "%s" "$count" > "$count_file"
+        /usr/bin/sqlite3 "$db" "INSERT INTO message (ROWID, guid, text, is_from_me, error, date_delivered) VALUES (51, 'direct-image-guid', '', 1, 0, 1); INSERT INTO attachment (ROWID, transfer_name, transfer_state) VALUES (15, 'direct-probe.jpg', 5); INSERT INTO message_attachment_join (message_id, attachment_id) VALUES (51, 15);"
+        exit 0
+        """.utf8).write(to: script)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        let sink = AppleMessagesReplySink(
+            osascriptCommand: script.path,
+            messagesDbPath: db.path,
+            attachmentVerificationTimeoutMs: 100,
+            clipboardAttachmentAttempts: 2
+        )
+
+        let evidence = try await sink.sendAttachment(recipient: "+1-520-609-9095", service: "iMessage", filePath: image.path)
+        let attempts = try String(contentsOf: countFile, encoding: .utf8)
+
+        try expect(evidence.dbRowId == 51, "direct image send returns its Messages row")
+        try expect(evidence.transferState == 5, "direct image send reports successful transfer state")
+        try expect(attempts == "1", "direct image send does not invoke the clipboard fallback after success")
     }
 
     private static func testAttachmentSendWaitsForDelayedMessagesDbRow() async throws {
