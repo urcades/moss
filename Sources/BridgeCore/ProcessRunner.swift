@@ -68,13 +68,14 @@ package struct ProcessResult: Equatable, Sendable {
 package enum ProcessRunnerError: Error, CustomStringConvertible, Sendable {
     case failedToStart(String)
     case timedOut(String)
+    case unsafeToTerminate(String)
     case outputLimitExceeded(String, ProcessResult)
     case blocked(String, ProcessResult)
     case nonZero(String, ProcessResult)
 
     package var description: String {
         switch self {
-        case .failedToStart(let message), .timedOut(let message):
+        case .failedToStart(let message), .timedOut(let message), .unsafeToTerminate(let message):
             return message
         case .outputLimitExceeded(let message, let result),
              .blocked(let message, let result),
@@ -105,6 +106,27 @@ package typealias ProcessOutputHandler = @Sendable (_ stream: ProcessOutputStrea
 package typealias ProcessStartHandler = @Sendable (_ processIdentifier: Int32) -> Void
 internal typealias ProcessCommandObserver = @Sendable (_ invocation: ProcessInvocation) -> Void
 
+internal struct ProcessRunnerSeams: @unchecked Sendable {
+    var identityProvider: @Sendable (Int32) -> ProcessIdentity?
+    var processLauncher: @Sendable (Process) throws -> Void
+    var afterLaunchFailureRecorded: @Sendable () -> Void
+    var beforeInspectorInvocation: @Sendable (ProcessOutputStream) -> Void
+
+    init(
+        identityProvider: @escaping @Sendable (Int32) -> ProcessIdentity? = { DirectProcessTree.identity(of: $0) },
+        processLauncher: @escaping @Sendable (Process) throws -> Void = { try $0.run() },
+        afterLaunchFailureRecorded: @escaping @Sendable () -> Void = {},
+        beforeInspectorInvocation: @escaping @Sendable (ProcessOutputStream) -> Void = { _ in }
+    ) {
+        self.identityProvider = identityProvider
+        self.processLauncher = processLauncher
+        self.afterLaunchFailureRecorded = afterLaunchFailureRecorded
+        self.beforeInspectorInvocation = beforeInspectorInvocation
+    }
+
+    static let production = ProcessRunnerSeams()
+}
+
 @discardableResult
 internal func runSQLiteCompatibilityQuery(
     _ arguments: [String],
@@ -133,11 +155,13 @@ package final class ProcessRunner: @unchecked Sendable {
     private let metrics: any RuntimeMetricsRecording
     private let readChunkSize: Int
     private let commandObserver: ProcessCommandObserver?
+    private let seams: ProcessRunnerSeams
 
     package init(metrics: any RuntimeMetricsRecording = RuntimeMetricsRegistry.current) {
         self.metrics = metrics
         self.readChunkSize = 64 * 1_024
         self.commandObserver = nil
+        self.seams = .production
     }
 
     internal init(
@@ -147,6 +171,7 @@ package final class ProcessRunner: @unchecked Sendable {
         self.metrics = metrics
         self.readChunkSize = max(1, readChunkSize)
         self.commandObserver = nil
+        self.seams = .production
     }
 
     internal init(
@@ -157,6 +182,19 @@ package final class ProcessRunner: @unchecked Sendable {
         self.metrics = metrics
         self.readChunkSize = max(1, readChunkSize)
         self.commandObserver = commandObserver
+        self.seams = .production
+    }
+
+    internal init(
+        metrics: any RuntimeMetricsRecording = RuntimeMetricsRegistry.current,
+        readChunkSize: Int = 64 * 1_024,
+        commandObserver: ProcessCommandObserver? = nil,
+        seams: ProcessRunnerSeams
+    ) {
+        self.metrics = metrics
+        self.readChunkSize = max(1, readChunkSize)
+        self.commandObserver = commandObserver
+        self.seams = seams
     }
 
     package func run(
@@ -174,7 +212,7 @@ package final class ProcessRunner: @unchecked Sendable {
         if URL(fileURLWithPath: executable).lastPathComponent == "sqlite3" {
             metrics.recordSQLiteQuery(mode: .cli)
         }
-        let execution = ProcessExecution()
+        let execution = ProcessExecution(identityProvider: seams.identityProvider)
         return try await withTaskCancellationHandler {
             try await Task.detached {
                 try Self.runBlocking(
@@ -190,6 +228,7 @@ package final class ProcessRunner: @unchecked Sendable {
                     readChunkSize: self.readChunkSize,
                     metrics: self.metrics,
                     commandObserver: self.commandObserver,
+                    seams: self.seams,
                     execution: execution,
                     rejectNonZero: true,
                     trimOutput: false
@@ -213,6 +252,7 @@ package final class ProcessRunner: @unchecked Sendable {
         readChunkSize: Int,
         metrics: any RuntimeMetricsRecording,
         commandObserver: ProcessCommandObserver?,
+        seams: ProcessRunnerSeams,
         execution: ProcessExecution,
         rejectNonZero: Bool,
         trimOutput: Bool
@@ -240,19 +280,29 @@ package final class ProcessRunner: @unchecked Sendable {
             limit: captureLimit,
             inspector: outputInspector,
             handler: outputHandler,
+            beforeInspectorInvocation: seams.beforeInspectorInvocation,
             terminalRequest: { reason in execution.request(reason) }
         )
         commandObserver?(ProcessInvocation(executable: executable, arguments: arguments, cwd: cwd, timeoutMs: timeoutMs))
         try execution.throwIfCancelledBeforeLaunch()
+        process.terminationHandler = { _ in execution.rootDidExit() }
 
         do {
-            try process.run()
+            try seams.processLauncher(process)
         } catch {
-            execution.launchFailed()
-            throw ProcessRunnerError.failedToStart("Failed to start \(executable): \(error.localizedDescription)")
+            let message = "Failed to start \(executable): \(error.localizedDescription)"
+            let winner = execution.recordLaunchFailure(message)
+            seams.afterLaunchFailureRecorded()
+            if winner == .cancelled { throw CancellationError() }
+            if case .launchFailure(let winningMessage) = winner {
+                throw ProcessRunnerError.failedToStart(winningMessage)
+            }
+            throw ProcessRunnerError.failedToStart(message)
         }
         metrics.recordProcessLaunch()
-        let rootIdentity = DirectProcessTree.identity(of: process.processIdentifier)
+        let completion = ProcessRunCompletion()
+        execution.attachCompletion(completion)
+        let rootIdentity = acquireProcessIdentity(process.processIdentifier, using: seams.identityProvider)
         execution.didLaunch(process, rootIdentity: rootIdentity)
 
         let drainGroup = DispatchGroup()
@@ -281,23 +331,33 @@ package final class ProcessRunner: @unchecked Sendable {
             try? inputPipe.fileHandleForWriting.close()
         }
 
-        process.waitUntilExit()
-        drainGroup.wait()
-        collector.finish()
-        execution.processDidExit()
-        execution.waitForCleanup()
+        DispatchQueue.global(qos: .userInitiated).async {
+            process.waitUntilExit()
+            drainGroup.wait()
+            collector.finish()
+            execution.processDidExit()
+            execution.waitForCleanup()
 
-        var result = collector.result(exitCode: process.terminationStatus)
-        if trimOutput {
-            result.stdout = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
-            result.stderr = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
-            result.stdoutRetainedBytes = result.stdout.utf8.count
-            result.stderrRetainedBytes = result.stderr.utf8.count
+            var result = collector.result(exitCode: process.terminationStatus)
+            if trimOutput {
+                result.stdout = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+                result.stderr = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+                result.stdoutRetainedBytes = result.stdout.utf8.count
+                result.stderrRetainedBytes = result.stderr.utf8.count
+            }
+            metrics.recordProcessOutput(
+                stdoutBytes: result.stdoutObservedBytes,
+                stderrBytes: result.stderrObservedBytes
+            )
+            completion.complete(result)
         }
-        metrics.recordProcessOutput(
-            stdoutBytes: result.stdoutObservedBytes,
-            stderrBytes: result.stderrObservedBytes
-        )
+
+        let result: ProcessResult
+        switch completion.wait() {
+        case .completed(let completed): result = completed
+        case .unsafeToTerminate(let message):
+            throw ProcessRunnerError.unsafeToTerminate(message)
+        }
 
         switch execution.terminalReason {
         case .cancelled:
@@ -312,6 +372,8 @@ package final class ProcessRunner: @unchecked Sendable {
                 "\(executable) exceeded its bounded output capture (\(result.truncationDescription ?? "output truncated"))",
                 result
             )
+        case .launchFailure(let message):
+            throw ProcessRunnerError.failedToStart(message)
         case .none, .ordinaryExit:
             break
         }
@@ -378,7 +440,9 @@ package final class ProcessRunner: @unchecked Sendable {
         captureLimit: ProcessCaptureLimit = .default,
         metrics: any RuntimeMetricsRecording = RuntimeMetricsRegistry.current,
         readChunkSize: Int = 64 * 1_024,
-        commandObserver: ProcessCommandObserver? = nil
+        commandObserver: ProcessCommandObserver? = nil,
+        onStart: ProcessStartHandler? = nil,
+        seams: ProcessRunnerSeams = .production
     ) throws -> ProcessResult {
         try runBlocking(
             executable,
@@ -388,20 +452,33 @@ package final class ProcessRunner: @unchecked Sendable {
             timeoutMs: timeoutMs,
             outputInspector: nil,
             outputHandler: nil,
-            onStart: nil,
+            onStart: onStart,
             captureLimit: captureLimit,
             readChunkSize: readChunkSize,
             metrics: metrics,
             commandObserver: commandObserver,
-            execution: ProcessExecution(),
+            seams: seams,
+            execution: ProcessExecution(identityProvider: seams.identityProvider),
             rejectNonZero: false,
             trimOutput: true
         )
     }
 }
 
+private func acquireProcessIdentity(
+    _ pid: Int32,
+    using provider: @Sendable (Int32) -> ProcessIdentity?
+) -> ProcessIdentity? {
+    for attempt in 0..<3 {
+        if let identity = provider(pid), identity.pid == pid { return identity }
+        if attempt < 2 { Thread.sleep(forTimeInterval: 0.005) }
+    }
+    return nil
+}
+
 private enum ProcessTerminalReason: Equatable {
     case ordinaryExit
+    case launchFailure(String)
     case timeout(Int)
     case cancelled
     case blocked(String)
@@ -409,7 +486,7 @@ private enum ProcessTerminalReason: Equatable {
 
     var requiresTermination: Bool {
         switch self {
-        case .ordinaryExit: false
+        case .ordinaryExit, .launchFailure: false
         default: true
         }
     }
@@ -421,9 +498,16 @@ private final class ProcessExecution: @unchecked Sendable {
     private var process: Process?
     private var rootIdentity: ProcessIdentity?
     private var treeTracker: ProcessTreeTracker?
+    private var treeSeed: ProcessTreeSeed?
     private var reason: ProcessTerminalReason?
     private var timeoutTimer: DispatchSourceTimer?
     private var cleanupScheduled = false
+    private let identityProvider: @Sendable (Int32) -> ProcessIdentity?
+    private var completion: ProcessRunCompletion?
+
+    init(identityProvider: @escaping @Sendable (Int32) -> ProcessIdentity?) {
+        self.identityProvider = identityProvider
+    }
 
     var terminalReason: ProcessTerminalReason? { lock.withLock { reason } }
 
@@ -449,11 +533,17 @@ private final class ProcessExecution: @unchecked Sendable {
         if shouldTerminate { startCleanup(process: process, rootIdentity: rootIdentity, tracker: tracker) }
     }
 
-    func launchFailed() {
+    func recordLaunchFailure(_ message: String) -> ProcessTerminalReason {
         lock.withLock {
+            if reason == nil { reason = .launchFailure(message) }
             timeoutTimer?.cancel()
             timeoutTimer = nil
+            return reason ?? .launchFailure(message)
         }
+    }
+
+    func attachCompletion(_ completion: ProcessRunCompletion) {
+        lock.withLock { self.completion = completion }
     }
 
     func scheduleTimeout(milliseconds: Int) {
@@ -485,6 +575,20 @@ private final class ProcessExecution: @unchecked Sendable {
         if let cleanup { startCleanup(process: cleanup.0, rootIdentity: cleanup.1, tracker: cleanup.2) }
     }
 
+    func rootDidExit() {
+        let tracker = lock.withLock { treeTracker }
+        let seed = tracker?.stopAndSeed()
+        lock.withLock {
+            if let seed { treeSeed = seed }
+            let hasTrackedDescendant = seed?.identities.keys.contains { $0 != process?.processIdentifier } ?? false
+            if reason == nil, !hasTrackedDescendant {
+                reason = .ordinaryExit
+                timeoutTimer?.cancel()
+                timeoutTimer = nil
+            }
+        }
+    }
+
     func processDidExit() {
         let tracker = lock.withLock { () -> ProcessTreeTracker? in
             if reason == nil { reason = .ordinaryExit }
@@ -492,7 +596,9 @@ private final class ProcessExecution: @unchecked Sendable {
             timeoutTimer = nil
             return treeTracker
         }
-        _ = tracker?.stopAndSeed()
+        if let seed = tracker?.stopAndSeed() {
+            lock.withLock { treeSeed = treeSeed ?? seed }
+        }
     }
 
     func waitForCleanup() { cleanupGroup.wait() }
@@ -511,16 +617,69 @@ private final class ProcessExecution: @unchecked Sendable {
     ) {
         DispatchQueue.global(qos: .userInitiated).async { [self] in
             defer { cleanupGroup.leave() }
-            DirectProcessTree.terminate(
+            let validatedRoot = rootIdentity ?? acquireProcessIdentity(process.processIdentifier, using: identityProvider)
+            guard let validatedRoot else {
+                reportUnsafeToTerminate(pid: process.processIdentifier)
+                return
+            }
+            let preservedSeed = lock.withLock { treeSeed }
+            let status = DirectProcessTree.terminate(
                 rootPid: process.processIdentifier,
-                rootIdentity: rootIdentity,
-                seed: tracker?.stopAndSeed(),
+                rootIdentity: validatedRoot,
+                seed: preservedSeed ?? tracker?.stopAndSeed(),
                 graceSeconds: 2,
                 signal: { identity, signal in
-                    DirectProcessTree.signalIfIdentityMatches(identity, signal: signal)
+                    DirectProcessTree.signalIfIdentityMatches(
+                        identity,
+                        signal: signal,
+                        identity: identityProvider
+                    )
                 }
             )
+            if case .unsafeToTerminate(let pid) = status { reportUnsafeToTerminate(pid: pid) }
         }
+    }
+
+    private func reportUnsafeToTerminate(pid: Int32) {
+        let completion = lock.withLock { self.completion }
+        completion?.failUnsafeToTerminate(
+            "Refused to terminate PID \(pid) because its exact process identity was unavailable or changed"
+        )
+    }
+}
+
+private enum ProcessRunCompletionValue {
+    case completed(ProcessResult)
+    case unsafeToTerminate(String)
+}
+
+private final class ProcessRunCompletion: @unchecked Sendable {
+    private let condition = NSCondition()
+    private var value: ProcessRunCompletionValue?
+
+    func complete(_ result: ProcessResult) {
+        resolve(.completed(result))
+    }
+
+    func failUnsafeToTerminate(_ message: String) {
+        resolve(.unsafeToTerminate(message))
+    }
+
+    func wait() -> ProcessRunCompletionValue {
+        condition.lock()
+        while value == nil { condition.wait() }
+        let resolved = value!
+        condition.unlock()
+        return resolved
+    }
+
+    private func resolve(_ resolved: ProcessRunCompletionValue) {
+        condition.lock()
+        if value == nil {
+            value = resolved
+            condition.broadcast()
+        }
+        condition.unlock()
     }
 }
 
@@ -530,6 +689,7 @@ private final class ProcessOutputCollector: @unchecked Sendable {
     private let limit: ProcessCaptureLimit
     private let inspector: ProcessOutputInspector?
     private let handler: ProcessOutputHandler?
+    private let beforeInspectorInvocation: @Sendable (ProcessOutputStream) -> Void
     private let terminalRequest: @Sendable (ProcessTerminalReason) -> Void
     private var stdout = StreamCapture()
     private var stderr = StreamCapture()
@@ -538,11 +698,13 @@ private final class ProcessOutputCollector: @unchecked Sendable {
         limit: ProcessCaptureLimit,
         inspector: ProcessOutputInspector?,
         handler: ProcessOutputHandler?,
+        beforeInspectorInvocation: @escaping @Sendable (ProcessOutputStream) -> Void,
         terminalRequest: @escaping @Sendable (ProcessTerminalReason) -> Void
     ) {
         self.limit = limit
         self.inspector = inspector
         self.handler = handler
+        self.beforeInspectorInvocation = beforeInspectorInvocation
         self.terminalRequest = terminalRequest
     }
 
@@ -550,6 +712,7 @@ private final class ProcessOutputCollector: @unchecked Sendable {
         var handlerText = ""
         var recent = ""
         var exceeded = false
+        if inspector != nil { inspectorLock.lock() }
         lock.lock()
         switch stream {
         case .stdout:
@@ -565,7 +728,7 @@ private final class ProcessOutputCollector: @unchecked Sendable {
         if !handlerText.isEmpty { handler?(stream, handlerText) }
         if exceeded { terminalRequest(.outputLimit) }
         if let inspector {
-            inspectorLock.lock()
+            beforeInspectorInvocation(stream)
             let message = inspector(recent)
             inspectorLock.unlock()
             if let message { terminalRequest(.blocked(message)) }

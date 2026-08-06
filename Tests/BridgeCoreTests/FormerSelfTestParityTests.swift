@@ -153,12 +153,15 @@ struct FormerSelfTestParityTests {
         try expect(permissionBlock(in: "Please grant Accessibility to Codex so it can continue.") == nil, "generic grant wording is not a streaming blocker")
         try expect(markerEvents(in: "BRIDGE_PROGRESS: Still working.").contains(.progress("Still working.")), "bridge progress marker")
         try expect(markerEvents(in: "prefix BRIDGE_PROGRESS: ignored").isEmpty, "bridge marker must be line anchored")
+        let processJanitor = ExactProcessFixtureJanitor()
+        defer { processJanitor.cleanup() }
         do {
             _ = try await ProcessRunner().run(
                 "/bin/sh",
-                ["-c", "printf 'Apple event error -10005: cgWindowNotFound\\n'; sleep 5"],
+                ["-c", "printf 'Apple event error -10005: cgWindowNotFound\\n'; while :; do :; done"],
                 timeoutMs: 5000,
-                outputInspector: permissionBlock(in:)
+                outputInspector: permissionBlock(in:),
+                onStart: processJanitor.register
             )
             throw TestFailure(description: "streaming blocker did not stop the process")
         } catch let error as ProcessRunnerError {
@@ -169,6 +172,7 @@ struct FormerSelfTestParityTests {
                 throw TestFailure(description: "streaming blocker raised wrong error: \(error)")
             }
         }
+        try expect(processJanitor.registrationFailures.isEmpty, "streaming blocker emergency janitor captures the exact fixture identity")
 
         let batch = PendingBatch(
             handleId: "+15206099095",

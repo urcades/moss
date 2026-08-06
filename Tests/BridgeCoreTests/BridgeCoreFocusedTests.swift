@@ -4658,16 +4658,24 @@ struct BridgeCoreFocusedTests {
     }
 
     private static func testTerminateProcessTreeIncludesRoot() throws {
+        let janitor = ExactProcessFixtureJanitor()
+        defer { janitor.cleanup() }
         let process = Process()
+        let childPidFile = FileManager.default.temporaryDirectory.appendingPathComponent("BridgeFocusedProcess-\(UUID().uuidString).pid")
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
-        process.arguments = ["-c", "/bin/sleep 60 & wait"]
+        process.arguments = ["-c", "/bin/sleep 60 & echo $! > '\(childPidFile.path)'; wait"]
         process.standardOutput = Pipe()
         process.standardError = Pipe()
         try process.run()
+        janitor.register(process.processIdentifier)
         defer {
             if process.isRunning { process.terminate() }
         }
         Thread.sleep(forTimeInterval: 0.2)
+        if let childText = try? String(contentsOf: childPidFile, encoding: .utf8),
+           let childPid = Int32(childText.trimmingCharacters(in: .whitespacesAndNewlines)) {
+            janitor.register(childPid)
+        }
 
         let result = terminateProcessTree(rootPid: process.processIdentifier)
 

@@ -448,7 +448,7 @@ internal func runCodexSurfaceCheck(
                 return .generatorUnavailable(detail: "generate-json-schema subcommand absent (older codex)", version: version)
             }
             return .generationFailed(detail: String(detail.prefix(300)), version: version)
-        case .failedToStart(let message), .timedOut(let message):
+        case .failedToStart(let message), .timedOut(let message), .unsafeToTerminate(let message):
             return .transientFailure(detail: message)
         case .blocked(let message, _):
             return .transientFailure(detail: message)

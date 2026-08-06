@@ -45,6 +45,8 @@ struct Task4ProcessRunnerTests {
 
     @Test(arguments: [ProcessOutputStream.stdout, .stderr])
     func reportsIndependentBoundedCaptureAndFullObservedMetrics(stream: ProcessOutputStream) async throws {
+        let janitor = ExactProcessFixtureJanitor()
+        defer { janitor.cleanup() }
         let limit = 4_096
         let total = 64 * 1_024
         let metrics = RuntimeMetricsRecorder(
@@ -59,6 +61,7 @@ struct Task4ProcessRunnerTests {
             _ = try await ProcessRunner(metrics: metrics).run(
                 "/bin/sh",
                 ["-c", command],
+                onStart: janitor.register,
                 captureLimit: ProcessCaptureLimit(stdoutBytes: limit, stderrBytes: limit)
             )
             Issue.record("Expected the selected stream to exceed its capture bound")
@@ -120,17 +123,29 @@ struct Task4ProcessRunnerTests {
 
     @Test
     func serializesInspectorAcrossStreamsAndReturnsBlockedResult() async throws {
+        let janitor = ExactProcessFixtureJanitor()
+        defer { janitor.cleanup() }
         let probe = InspectorProbe()
         let pidFile = temporaryPIDFile()
+        let releaseFile = temporaryPIDFile()
         let started = Task4LockedValue<Int32?>(nil)
-        do {
-            _ = try await ProcessRunner(readChunkSize: 1).run(
+        let task = Task {
+            try await ProcessRunner(readChunkSize: 1).run(
                 "/bin/sh",
-                ["-c", "sleep 30 & echo $! > '\(pidFile.path)'; i=0; while [ $i -lt 1000 ]; do printf o; printf e >&2; i=$((i+1)); done; wait"],
+                ["-c", "sleep 30 & echo $! > '\(pidFile.path)'; while [ ! -e '\(releaseFile.path)' ]; do :; done; i=0; while [ $i -lt 1000 ]; do printf o; printf e >&2; i=$((i+1)); done; wait"],
                 timeoutMs: 10_000,
                 outputInspector: { recent in probe.inspect(recent) },
-                onStart: { pid in started.withValue { $0 = pid } }
+                onStart: { pid in
+                    janitor.register(pid)
+                    started.withValue { $0 = pid }
+                }
             )
+        }
+        let child = try await waitForPID(in: pidFile)
+        janitor.register(child)
+        FileManager.default.createFile(atPath: releaseFile.path, contents: Data())
+        do {
+            _ = try await task.value
             Issue.record("Expected inspector cancellation")
         } catch let error as ProcessRunnerError {
             guard case .blocked(let message, let result) = error else {
@@ -142,7 +157,6 @@ struct Task4ProcessRunnerTests {
             #expect(!result.stderr.isEmpty)
         }
         #expect(probe.maximumConcurrentCalls == 1)
-        let child = try await waitForPID(in: pidFile)
         let root = try #require(started.value)
         #expect(await eventuallyGone(root))
         #expect(await eventuallyGone(child))
@@ -159,6 +173,35 @@ struct Task4ProcessRunnerTests {
 
         #expect(probe.callCount > 10)
         #expect(probe.maximumConcurrentCalls == 1)
+    }
+
+    @Test
+    func inspectorViewsFollowTheSerializedTwoStreamBufferOrder() async throws {
+        let gate = FirstInspectorGate()
+        let views = Task4LockedValue<[String]>([])
+        let runner = ProcessRunner(
+            readChunkSize: 1,
+            seams: ProcessRunnerSeams(beforeInspectorInvocation: gate.pauseFirst)
+        )
+        let task = Task {
+            try await runner.run(
+                "/bin/sh",
+                ["-c", "printf A; printf B >&2"],
+                outputInspector: { recent in
+                    views.withValue { $0.append(recent) }
+                    return nil
+                }
+            )
+        }
+
+        #expect(gate.waitUntilPaused())
+        try await Task.sleep(for: .milliseconds(50))
+        gate.resume()
+        _ = try await task.value
+
+        #expect(views.value.count == 2)
+        #expect(views.value.first == "A" || views.value.first == "B")
+        #expect(views.value.last == "A\nB")
     }
 
     @Test
@@ -204,17 +247,23 @@ struct Task4ProcessRunnerTests {
 
     @Test
     func asyncCancellationTerminatesRootAndDescendant() async throws {
+        let janitor = ExactProcessFixtureJanitor()
+        defer { janitor.cleanup() }
         let pidFile = temporaryPIDFile()
         let started = Task4LockedValue<Int32?>(nil)
-        let command = "trap '' TERM; /bin/sh -c 'trap \"\" TERM; while :; do sleep 1; done' & echo $! > '\(pidFile.path)'; while :; do sleep 1; done"
+        let command = "trap '' TERM; /bin/sh -c 'trap \"\" TERM; while :; do :; done' & echo $! > '\(pidFile.path)'; while :; do :; done"
         let task = Task {
             try await ProcessRunner().run(
                 "/bin/sh",
                 ["-c", command],
-                onStart: { pid in started.withValue { $0 = pid } }
+                onStart: { pid in
+                    janitor.register(pid)
+                    started.withValue { $0 = pid }
+                }
             )
         }
         let child = try await waitForPID(in: pidFile)
+        janitor.register(child)
         let root = try #require(started.value)
         task.cancel()
         do {
@@ -230,17 +279,27 @@ struct Task4ProcessRunnerTests {
 
     @Test
     func timeoutKillsTermIgnoringRootAndDescendantAfterTwoSecondGrace() async throws {
+        let janitor = ExactProcessFixtureJanitor()
+        defer { janitor.cleanup() }
         let pidFile = temporaryPIDFile()
         let started = Task4LockedValue<Int32?>(nil)
-        let command = "trap '' TERM; /bin/sh -c 'trap \"\" TERM; while :; do sleep 1; done' & echo $! > '\(pidFile.path)'; while :; do sleep 1; done"
+        let command = "trap '' TERM; /bin/sh -c 'trap \"\" TERM; while :; do :; done' & echo $! > '\(pidFile.path)'; while :; do :; done"
         let start = ContinuousClock.now
-        do {
-            _ = try await ProcessRunner().run(
+        let task = Task {
+            try await ProcessRunner().run(
                 "/bin/sh",
                 ["-c", command],
-                timeoutMs: 100,
-                onStart: { pid in started.withValue { $0 = pid } }
+                timeoutMs: 500,
+                onStart: { pid in
+                    janitor.register(pid)
+                    started.withValue { $0 = pid }
+                }
             )
+        }
+        let child = try await waitForPID(in: pidFile)
+        janitor.register(child)
+        do {
+            _ = try await task.value
             Issue.record("Expected timeout")
         } catch let error as ProcessRunnerError {
             guard case .timedOut = error else {
@@ -249,7 +308,6 @@ struct Task4ProcessRunnerTests {
             }
         }
         let elapsed = start.duration(to: .now)
-        let child = try await waitForPID(in: pidFile)
         let root = try #require(started.value)
         #expect(elapsed >= .seconds(2))
         #expect(await eventuallyGone(root))
@@ -258,6 +316,8 @@ struct Task4ProcessRunnerTests {
 
     @Test
     func timeoutTerminatesResponsiveRootAndDescendantBeforeKillGraceAndRecordsMetrics() async throws {
+        let janitor = ExactProcessFixtureJanitor()
+        defer { janitor.cleanup() }
         let pidFile = temporaryPIDFile()
         let started = Task4LockedValue<Int32?>(nil)
         let metrics = RuntimeMetricsRecorder(
@@ -266,13 +326,21 @@ struct Task4ProcessRunnerTests {
             processIdentifier: Int32.random(in: 30_001...40_000)
         )
         let start = ContinuousClock.now
-        do {
-            _ = try await ProcessRunner(metrics: metrics).run(
+        let task = Task {
+            try await ProcessRunner(metrics: metrics).run(
                 "/bin/sh",
                 ["-c", "sleep 30 & echo $! > '\(pidFile.path)'; wait"],
-                timeoutMs: 100,
-                onStart: { pid in started.withValue { $0 = pid } }
+                timeoutMs: 500,
+                onStart: { pid in
+                    janitor.register(pid)
+                    started.withValue { $0 = pid }
+                }
             )
+        }
+        let child = try await waitForPID(in: pidFile)
+        janitor.register(child)
+        do {
+            _ = try await task.value
             Issue.record("Expected timeout")
         } catch let error as ProcessRunnerError {
             guard case .timedOut = error else {
@@ -284,7 +352,6 @@ struct Task4ProcessRunnerTests {
         }
 
         let elapsed = start.duration(to: .now)
-        let child = try await waitForPID(in: pidFile)
         let root = try #require(started.value)
         #expect(elapsed < .seconds(2))
         #expect(await eventuallyGone(root))
@@ -296,16 +363,26 @@ struct Task4ProcessRunnerTests {
 
     @Test
     func timeoutAfterRootExitTerminatesTrackedDescendantHoldingPipes() async throws {
+        let janitor = ExactProcessFixtureJanitor()
+        defer { janitor.cleanup() }
         let pidFile = temporaryPIDFile()
         let started = Task4LockedValue<Int32?>(nil)
         let start = ContinuousClock.now
-        do {
-            _ = try await ProcessRunner().run(
+        let task = Task {
+            try await ProcessRunner().run(
                 "/bin/sh",
                 ["-c", "sleep 5 & echo $! > '\(pidFile.path)'; sleep 0.15"],
                 timeoutMs: 300,
-                onStart: { pid in started.withValue { $0 = pid } }
+                onStart: { pid in
+                    janitor.register(pid)
+                    started.withValue { $0 = pid }
+                }
             )
+        }
+        let child = try await waitForPID(in: pidFile)
+        janitor.register(child)
+        do {
+            _ = try await task.value
             Issue.record("Expected timeout while the descendant retained the output pipes")
         } catch let error as ProcessRunnerError {
             guard case .timedOut = error else {
@@ -316,7 +393,6 @@ struct Task4ProcessRunnerTests {
             Issue.record("Expected timedOut, got \(error)")
         }
 
-        let child = try await waitForPID(in: pidFile)
         _ = try #require(started.value)
         #expect(start.duration(to: .now) < .seconds(2))
         #expect(await eventuallyGone(child))
@@ -324,8 +400,15 @@ struct Task4ProcessRunnerTests {
 
     @Test
     func naturalExitWinsTimeoutRaceAndNoLateTimerChangesResult() async throws {
+        let janitor = ExactProcessFixtureJanitor()
+        defer { janitor.cleanup() }
         for _ in 0..<40 {
-            let result = try await ProcessRunner().run("/usr/bin/true", [], timeoutMs: 50)
+            let result = try await ProcessRunner().run(
+                "/usr/bin/true",
+                [],
+                timeoutMs: 50,
+                onStart: janitor.register
+            )
             #expect(result.exitCode == 0)
         }
         try await Task.sleep(for: .milliseconds(100))
@@ -343,17 +426,20 @@ struct Task4ProcessRunnerTests {
             processSnapshot([(root, 1), (reusedChild, 100), (lateChild, 200)]),
         ])
         let signals = LockedSignals()
-        var now = Date(timeIntervalSince1970: 1_000)
+        var now: UInt64 = 1_000
 
-        DirectProcessTree.terminate(
+        _ = DirectProcessTree.terminate(
             rootPid: root.pid,
             rootIdentity: root,
             graceSeconds: 2,
             pollIntervalSeconds: 1,
-            now: { now },
-            sleep: { now.addTimeInterval($0) },
+            monotonicNow: { now },
+            sleep: { now += UInt64($0 * 1_000_000_000) },
             snapshots: snapshots.next,
-            signal: signals.append
+            signal: { identity, signal in
+                signals.append(identity, signal)
+                return true
+            }
         )
 
         #expect(signals.values.prefix(2).map(\.identity) == [child, root])
@@ -361,7 +447,7 @@ struct Task4ProcessRunnerTests {
         #expect(!signals.values.contains { $0.identity == reusedChild })
         #expect(!signals.values.contains { $0.identity == child && $0.signal == .kill })
         #expect(signals.values.filter { $0.signal == .kill }.map(\.identity) == [lateChild, root])
-        #expect(now == Date(timeIntervalSince1970: 1_002))
+        #expect(now == 2_000_001_000)
     }
 
     @Test
@@ -373,21 +459,186 @@ struct Task4ProcessRunnerTests {
         let detached = processSnapshot([(child, 1), (lateChild, child.pid)])
         let snapshots = LockedSnapshots([initial, detached, detached, detached])
         let signals = LockedSignals()
-        var now = Date(timeIntervalSince1970: 2_000)
+        var now: UInt64 = 2_000
 
-        DirectProcessTree.terminate(
+        _ = DirectProcessTree.terminate(
             rootPid: root.pid,
             rootIdentity: root,
             graceSeconds: 2,
             pollIntervalSeconds: 1,
-            now: { now },
-            sleep: { now.addTimeInterval($0) },
+            monotonicNow: { now },
+            sleep: { now += UInt64($0 * 1_000_000_000) },
             snapshots: snapshots.next,
-            signal: signals.append
+            signal: { identity, signal in
+                signals.append(identity, signal)
+                return true
+            }
         )
 
         #expect(signals.values.contains { $0.identity == lateChild && $0.signal == .terminate })
         #expect(signals.values.filter { $0.signal == .kill }.map(\.identity) == [lateChild, child])
+    }
+
+    @Test(arguments: [-86_400.0, 86_400.0])
+    func processTreeGraceIsIndependentOfBackwardAndForwardWallTime(jump: Double) {
+        let root = ProcessIdentity(pid: 120, startToken: "root")
+        let snapshots = LockedSnapshots(Array(repeating: processSnapshot([(root, 1)]), count: 5))
+        let signals = LockedSignals()
+        var monotonic: UInt64 = 7
+        var wall = Date(timeIntervalSince1970: 10_000)
+
+        _ = DirectProcessTree.terminate(
+            rootPid: root.pid,
+            rootIdentity: root,
+            graceSeconds: 2,
+            pollIntervalSeconds: 1,
+            monotonicNow: { monotonic },
+            sleep: { seconds in
+                monotonic += UInt64(seconds * 1_000_000_000)
+                wall.addTimeInterval(jump)
+            },
+            snapshots: snapshots.next,
+            signal: { identity, signal in
+                signals.append(identity, signal)
+                return true
+            }
+        )
+
+        #expect(monotonic == 2_000_000_007)
+        #expect(wall != Date(timeIntervalSince1970: 10_000))
+        #expect(signals.values.map(\.signal) == [.terminate, .kill])
+    }
+
+    @Test
+    func processTreeGraceHandlesUptimeCrossingDeadlineBetweenReads() {
+        let root = ProcessIdentity(pid: 121, startToken: "root")
+        let snapshots = LockedSnapshots(Array(repeating: processSnapshot([(root, 1)]), count: 4))
+        let signals = LockedSignals()
+        let reads = LockedMonotonicReads([0, 1_999_999_999, 2_000_000_001, 2_000_000_001])
+
+        _ = DirectProcessTree.terminate(
+            rootPid: root.pid,
+            rootIdentity: root,
+            graceSeconds: 2,
+            monotonicNow: reads.next,
+            sleep: { _ in },
+            snapshots: snapshots.next,
+            signal: { identity, signal in
+                signals.append(identity, signal)
+                return true
+            }
+        )
+
+        #expect(signals.values.map(\.signal) == [.terminate, .kill])
+    }
+
+    @Test
+    func transientRootIdentityFailureRetriesAndStillTerminatesSafely() async throws {
+        let janitor = ExactProcessFixtureJanitor()
+        defer { janitor.cleanup() }
+        let attempts = Task4LockedValue(0)
+        let runner = ProcessRunner(seams: ProcessRunnerSeams(identityProvider: { pid in
+            let attempt = attempts.withValue { value -> Int in
+                value += 1
+                return value
+            }
+            return attempt < 3 ? nil : DirectProcessTree.identity(of: pid)
+        }))
+        let started = Task4LockedValue<Int32?>(nil)
+
+        do {
+            _ = try await runner.run(
+                "/bin/sleep",
+                ["30"],
+                timeoutMs: 100,
+                onStart: { pid in
+                    janitor.register(pid)
+                    started.withValue { $0 = pid }
+                }
+            )
+            Issue.record("Expected timeout")
+        } catch let error as ProcessRunnerError {
+            guard case .timedOut = error else {
+                Issue.record("Expected timedOut, got \(error)")
+                return
+            }
+        }
+
+        let root = try #require(started.value)
+        #expect(attempts.value >= 3)
+        #expect(await eventuallyGone(root))
+        #expect(janitor.registrationFailures.isEmpty)
+    }
+
+    @Test
+    func permanentRootIdentityFailureReturnsUnsafeErrorAndSupervisesNaturalExit() async throws {
+        let janitor = ExactProcessFixtureJanitor()
+        defer { janitor.cleanup() }
+        let started = Task4LockedValue<Int32?>(nil)
+        let start = ContinuousClock.now
+        let runner = ProcessRunner(seams: ProcessRunnerSeams(identityProvider: { _ in nil }))
+
+        do {
+            _ = try await runner.run(
+                "/bin/sleep",
+                ["0.5"],
+                timeoutMs: 50,
+                onStart: { pid in
+                    janitor.register(pid)
+                    started.withValue { $0 = pid }
+                }
+            )
+            Issue.record("Expected unsafeToTerminate")
+        } catch let error as ProcessRunnerError {
+            guard case .unsafeToTerminate = error else {
+                Issue.record("Expected unsafeToTerminate, got \(error)")
+                return
+            }
+        }
+
+        let root = try #require(started.value)
+        #expect(start.duration(to: .now) < .milliseconds(300))
+        #expect(DirectProcessTree.identity(of: root) != nil)
+        #expect(await eventuallyGone(root))
+        #expect(janitor.registrationFailures.isEmpty)
+    }
+
+    @Test
+    func permanentRootRevalidationFailureNeverSignalsAndReturnsUnsafeError() async throws {
+        let janitor = ExactProcessFixtureJanitor()
+        defer { janitor.cleanup() }
+        let started = Task4LockedValue<Int32?>(nil)
+        let attempts = Task4LockedValue(0)
+        let runner = ProcessRunner(seams: ProcessRunnerSeams(identityProvider: { pid in
+            let attempt = attempts.withValue { value -> Int in
+                value += 1
+                return value
+            }
+            return attempt == 1 ? DirectProcessTree.identity(of: pid) : nil
+        }))
+
+        do {
+            _ = try await runner.run(
+                "/bin/sleep",
+                ["0.5"],
+                timeoutMs: 50,
+                onStart: { pid in
+                    janitor.register(pid)
+                    started.withValue { $0 = pid }
+                }
+            )
+            Issue.record("Expected unsafeToTerminate")
+        } catch let error as ProcessRunnerError {
+            guard case .unsafeToTerminate = error else {
+                Issue.record("Expected unsafeToTerminate, got \(error)")
+                return
+            }
+        }
+
+        let root = try #require(started.value)
+        #expect(DirectProcessTree.identity(of: root) != nil)
+        #expect(await eventuallyGone(root))
+        #expect(janitor.registrationFailures.isEmpty)
     }
 
     @Test
@@ -424,6 +675,8 @@ struct Task4ProcessRunnerTests {
 
     @Test
     func synchronousRunnerDrainsBothStreamsAndEnforcesBounds() throws {
+        let janitor = ExactProcessFixtureJanitor()
+        defer { janitor.cleanup() }
         let bytes = 256 * 1_024
         let result = try ProcessRunner.runSyncResult(
             "/bin/sh",
@@ -434,27 +687,80 @@ struct Task4ProcessRunnerTests {
         #expect(result.stdout == String(repeating: "S", count: bytes))
         #expect(result.stderr == String(repeating: "E", count: bytes))
 
+        let chunk = String(repeating: "X", count: 1_024)
         #expect(throws: ProcessRunnerError.self) {
             _ = try ProcessRunner.runSyncResult(
                 "/bin/sh",
-                ["-c", "/usr/bin/head -c \(bytes) /dev/zero"],
+                ["-c", "trap '' TERM; i=0; while [ $i -lt 64 ]; do printf '\(chunk)'; i=$((i+1)); done"],
                 timeoutMs: 5_000,
-                captureLimit: ProcessCaptureLimit(stdoutBytes: 1_024, stderrBytes: 1_024)
+                captureLimit: ProcessCaptureLimit(stdoutBytes: 1_024, stderrBytes: 1_024),
+                onStart: janitor.register
             )
         }
+        #expect(janitor.registrationFailures.isEmpty)
     }
 
     @Test
     func synchronousRunnerTimeoutTerminatesItsValidatedProcess() throws {
+        let janitor = ExactProcessFixtureJanitor()
+        defer { janitor.cleanup() }
         let start = ContinuousClock.now
         #expect(throws: ProcessRunnerError.self) {
             _ = try ProcessRunner.runSyncResult(
                 "/bin/sleep",
                 ["30"],
-                timeoutMs: 100
+                timeoutMs: 100,
+                onStart: janitor.register
             )
         }
         #expect(start.duration(to: .now) < .seconds(2))
+        #expect(janitor.registrationFailures.isEmpty)
+    }
+
+    @Test
+    func cancellationWinsWhenItPrecedesInjectedLaunchFailure() async {
+        let gate = LaunchPreparationGate()
+        let runner = ProcessRunner(seams: ProcessRunnerSeams(processLauncher: { _ in
+            gate.pause()
+            throw InjectedLaunchFailure()
+        }))
+        let task = Task { try await runner.run("/usr/bin/true", []) }
+
+        #expect(gate.waitUntilEntered())
+        task.cancel()
+        gate.resume()
+        do {
+            _ = try await task.value
+            Issue.record("Expected CancellationError")
+        } catch is CancellationError {
+        } catch {
+            Issue.record("Expected CancellationError, got \(error)")
+        }
+    }
+
+    @Test
+    func launchFailureWinsWhenItPrecedesConcurrentCancellation() async {
+        let recorded = LaunchPreparationGate()
+        let runner = ProcessRunner(seams: ProcessRunnerSeams(
+            processLauncher: { _ in throw InjectedLaunchFailure() },
+            afterLaunchFailureRecorded: recorded.pause
+        ))
+        let task = Task { try await runner.run("/usr/bin/true", []) }
+
+        #expect(recorded.waitUntilEntered())
+        task.cancel()
+        recorded.resume()
+        do {
+            _ = try await task.value
+            Issue.record("Expected failedToStart")
+        } catch let error as ProcessRunnerError {
+            guard case .failedToStart = error else {
+                Issue.record("Expected failedToStart, got \(error)")
+                return
+            }
+        } catch {
+            Issue.record("Expected failedToStart, got \(error)")
+        }
     }
 
     @Test
@@ -516,6 +822,29 @@ private final class LaunchPreparationGate: @unchecked Sendable {
     func waitUntilEntered() -> Bool { entered.wait(timeout: .now() + 2) == .success }
     func resume() { release.signal() }
 }
+
+private final class FirstInspectorGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private let paused = DispatchSemaphore(value: 0)
+    private let release = DispatchSemaphore(value: 0)
+    private var hasPaused = false
+
+    func pauseFirst(_ stream: ProcessOutputStream) {
+        let shouldPause = lock.withLock { () -> Bool in
+            guard !hasPaused else { return false }
+            hasPaused = true
+            return true
+        }
+        guard shouldPause else { return }
+        paused.signal()
+        release.wait()
+    }
+
+    func waitUntilPaused() -> Bool { paused.wait(timeout: .now() + 2) == .success }
+    func resume() { release.signal() }
+}
+
+private struct InjectedLaunchFailure: Error {}
 
 private final class InspectorProbe: @unchecked Sendable {
     private let lock = NSLock()
@@ -600,6 +929,20 @@ private final class LockedSnapshots: @unchecked Sendable {
     func next() -> [Int32: ProcessSnapshot] {
         lock.withLock {
             let value = storage[min(index, storage.count - 1)]
+            index += 1
+            return value
+        }
+    }
+}
+
+private final class LockedMonotonicReads: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [UInt64]
+    private var index = 0
+    init(_ values: [UInt64]) { self.values = values }
+    func next() -> UInt64 {
+        lock.withLock {
+            let value = values[min(index, values.count - 1)]
             index += 1
             return value
         }

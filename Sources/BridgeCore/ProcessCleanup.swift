@@ -21,6 +21,11 @@ internal enum ProcessTreeSignal: Int32, Sendable {
     case kill = 9
 }
 
+internal enum ProcessTreeTerminationStatus: Equatable, Sendable {
+    case complete
+    case unsafeToTerminate(pid: Int32)
+}
+
 internal struct ProcessTreeSeed: Sendable {
     var identities: [Int32: ProcessIdentity]
     var parentPids: [Int32: Int32]
@@ -111,29 +116,30 @@ internal enum DirectProcessTree {
         seed: ProcessTreeSeed? = nil,
         graceSeconds: Double,
         pollIntervalSeconds: Double = 0.05,
-        now: () -> Date = Date.init,
+        monotonicNow: () -> UInt64 = { DispatchTime.now().uptimeNanoseconds },
         sleep: (Double) -> Void = { Thread.sleep(forTimeInterval: $0) },
         snapshots: () -> [Int32: ProcessSnapshot] = systemSnapshot,
-        signal: (ProcessIdentity, ProcessTreeSignal) -> Void
-    ) {
-        guard rootPid > 1, let rootIdentity else { return }
+        signal: (ProcessIdentity, ProcessTreeSignal) -> Bool
+    ) -> ProcessTreeTerminationStatus {
+        guard rootPid > 1 else { return .unsafeToTerminate(pid: rootPid) }
+        guard let rootIdentity else { return .unsafeToTerminate(pid: rootPid) }
         var current = snapshots()
         if let currentRoot = current[rootPid] {
-            guard currentRoot.identity == rootIdentity else { return }
+            guard currentRoot.identity == rootIdentity else { return .complete }
         } else {
-            guard seed?.identities[rootPid] == rootIdentity else { return }
+            guard seed?.identities[rootPid] == rootIdentity else { return .complete }
         }
         var tracked = seed?.identities ?? [rootPid: rootIdentity]
         tracked[rootPid] = rootIdentity
         var trackedParent = seed?.parentPids ?? [:]
         trackedParent[rootPid] = trackedParent[rootPid] ?? current[rootPid]?.parentPid ?? 0
 
-        func discoverNew(_ snapshot: [Int32: ProcessSnapshot], sendTerminate: Bool) {
+        func discoverNew(_ snapshot: [Int32: ProcessSnapshot], sendTerminate: Bool) -> ProcessTreeTerminationStatus {
             let byParent = Dictionary(grouping: snapshot.values, by: \.parentPid)
             var expanded: Set<Int32> = []
 
-            func visitChildren(of parent: Int32) {
-                guard expanded.insert(parent).inserted else { return }
+            func visitChildren(of parent: Int32) -> ProcessTreeTerminationStatus {
+                guard expanded.insert(parent).inserted else { return .complete }
                 let children = (byParent[parent] ?? []).sorted { $0.identity.pid < $1.identity.pid }
                 for child in children where child.identity.pid > 1 {
                     let pid = child.identity.pid
@@ -147,9 +153,13 @@ internal enum DirectProcessTree {
                         tracked[pid] = child.identity
                         trackedParent[pid] = parent
                     }
-                    visitChildren(of: pid)
-                    if isNew, sendTerminate { signal(child.identity, .terminate) }
+                    let childStatus = visitChildren(of: pid)
+                    guard childStatus == .complete else { return childStatus }
+                    if isNew, sendTerminate, !signal(child.identity, .terminate) {
+                        return .unsafeToTerminate(pid: child.identity.pid)
+                    }
                 }
+                return .complete
             }
 
             let liveTrackedRoots = tracked
@@ -157,8 +167,10 @@ internal enum DirectProcessTree {
                 .map(\.key)
                 .sorted()
             for pid in liveTrackedRoots {
-                visitChildren(of: pid)
+                let status = visitChildren(of: pid)
+                guard status == .complete else { return status }
             }
+            return .complete
         }
 
         func trackedDescendantsFirst() -> [Int32] {
@@ -175,28 +187,40 @@ internal enum DirectProcessTree {
             return visit(rootPid) + [rootPid]
         }
 
-        discoverNew(current, sendTerminate: false)
+        var status = discoverNew(current, sendTerminate: false)
+        guard status == .complete else { return status }
         for pid in trackedDescendantsFirst() {
             guard let expected = tracked[pid], current[pid]?.identity == expected else { continue }
-            signal(expected, .terminate)
+            guard signal(expected, .terminate) else { return .unsafeToTerminate(pid: expected.pid) }
         }
 
-        let deadline = now().addingTimeInterval(max(0, graceSeconds))
-        while now() < deadline {
-            sleep(min(max(0.01, pollIntervalSeconds), max(0.01, deadline.timeIntervalSince(now()))))
+        let graceNanoseconds = UInt64(min(Double(UInt64.max), max(0, graceSeconds) * 1_000_000_000))
+        let startedAt = monotonicNow()
+        func elapsedNanoseconds() -> UInt64 {
+            let current = monotonicNow()
+            return current >= startedAt ? current - startedAt : 0
+        }
+        while true {
+            let elapsed = elapsedNanoseconds()
+            guard elapsed < graceNanoseconds else { break }
+            let remaining = Double(graceNanoseconds - elapsed) / 1_000_000_000
+            sleep(min(max(0.001, pollIntervalSeconds), remaining))
             current = snapshots()
-            discoverNew(current, sendTerminate: true)
-            if tracked.allSatisfy({ current[$0.key]?.identity != $0.value }) { return }
+            status = discoverNew(current, sendTerminate: true)
+            guard status == .complete else { return status }
+            if tracked.allSatisfy({ current[$0.key]?.identity != $0.value }) { return .complete }
         }
 
         current = snapshots()
-        discoverNew(current, sendTerminate: true)
+        status = discoverNew(current, sendTerminate: true)
+        guard status == .complete else { return status }
         for pid in trackedDescendantsFirst() {
             guard let expected = tracked[pid], current[pid]?.identity == expected else { continue }
             // The final snapshot identity is passed to the signalling adapter;
             // the system adapter must revalidate it immediately before use.
-            signal(expected, .kill)
+            guard signal(expected, .kill) else { return .unsafeToTerminate(pid: expected.pid) }
         }
+        return .complete
     }
 
     static func systemSnapshot() -> [Int32: ProcessSnapshot] {
@@ -275,25 +299,24 @@ package func terminateProcessTree(
     rootPid: Int32,
     graceSeconds: Double = 2,
     killPollIntervalSeconds: Double = 0.1,
-    sleeper: (Double) -> Void = { Thread.sleep(forTimeInterval: $0) },
-    clock: () -> Date = Date.init
+    sleeper: (Double) -> Void = { Thread.sleep(forTimeInterval: $0) }
 ) -> ProcessCleanupResult {
     let rootIdentity = DirectProcessTree.identity(of: rootPid)
     var terminated: [Int32] = []
     var killed: [Int32] = []
-    DirectProcessTree.terminate(
+    _ = DirectProcessTree.terminate(
         rootPid: rootPid,
         rootIdentity: rootIdentity,
         graceSeconds: graceSeconds,
         pollIntervalSeconds: killPollIntervalSeconds,
-        now: clock,
         sleep: sleeper,
         signal: { identity, signal in
-            guard DirectProcessTree.signalIfIdentityMatches(identity, signal: signal) else { return }
+            guard DirectProcessTree.signalIfIdentityMatches(identity, signal: signal) else { return false }
             switch signal {
             case .terminate: terminated.append(identity.pid)
             case .kill: killed.append(identity.pid)
             }
+            return true
         }
     )
     return ProcessCleanupResult(rootPid: rootPid, terminatedPids: terminated, killedPids: killed)
