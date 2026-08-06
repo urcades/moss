@@ -9,6 +9,27 @@
   identity across the app, helper, and permission broker.
 - Added toolchain preflight and release packaging checks that reject version
   mismatches before producing a release artifact.
+- Internalized `BridgeCore`, removed redundant executable test/probe products,
+  deleted inert configuration/helpers, and split oversized implementation and
+  test support by responsibility.
+- Added aggregate runtime metrics, unchanged-save suppression, cached config,
+  incremental automation cursors with legacy/shadow/cursor rollout modes, and
+  preserved delivery watermarks as the at-most-once authority.
+- Added read-only native SQLite support with CLI/shadow/native modes while
+  retaining CLI rollback, prepared statements, cancellation, and Full Disk
+  Access diagnostics.
+- Hardened subprocess execution with concurrent bounded output draining,
+  cancellation, explicit timeouts, PID start-identity revalidation, SIGTERM,
+  and a two-second process-tree SIGKILL grace.
+- Added poll/shadow/event permission-broker modes with event coalescing,
+  process-scoped scans, a five-second fallback, a durable seven-day miss-rate
+  gate, bounded status writes, and terminated-process observer cleanup.
+- Bounded helper, broker, and event logs to five 5 MiB generations; added
+  end-tail event reading and report-only eight-day retention for unreferenced
+  bridge-owned artifacts with symlink and path-containment protection.
+- Measured Codex app-server startup at 34.76 ms median versus 28.835 seconds
+  median for short bridge turns. Connection pooling was rejected; one-shot
+  isolation remains authoritative.
 
 ## v0.10.1
 
