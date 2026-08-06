@@ -77,6 +77,22 @@ struct Task7PermissionBrokerTests {
         #expect(!coordinator.shouldWrite(permissionBrokerStatus(status, applying: snapshot)))
     }
 
+    @Test("unchanged prompt candidates emit at most once per thirty seconds")
+    func eventDeduplication() {
+        let clock = Task7Clock()
+        let deduplicator = PermissionBrokerEventDeduplicator(now: clock.now)
+
+        #expect(deduplicator.shouldReport(fingerprint: "persistent-prompt"))
+        for _ in 1...59 {
+            clock.advance(seconds: 0.5)
+            #expect(!deduplicator.shouldReport(fingerprint: "persistent-prompt"))
+        }
+        clock.advance(seconds: 0.5)
+        #expect(deduplicator.shouldReport(fingerprint: "persistent-prompt"))
+        #expect(deduplicator.shouldReport(fingerprint: "changed-prompt"))
+        #expect(!deduplicator.shouldReport(fingerprint: "changed-prompt"))
+    }
+
     @Test("event scheduler coalesces by process and bounds fallback scans")
     func eventScheduler() {
         let scheduler = PermissionBrokerEventScheduler(mode: .event, pollIntervalMilliseconds: 500, now: 0)

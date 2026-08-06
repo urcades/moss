@@ -138,6 +138,35 @@ package final class PermissionBrokerStatusCoordinator: @unchecked Sendable {
     }
 }
 
+package final class PermissionBrokerEventDeduplicator: @unchecked Sendable {
+    package static let repeatInterval: TimeInterval = 30
+
+    private let lock = NSLock()
+    private let repeatInterval: TimeInterval
+    private let now: @Sendable () -> Date
+    private var lastReportedAt: [String: Date] = [:]
+
+    package init(
+        repeatInterval: TimeInterval = PermissionBrokerEventDeduplicator.repeatInterval,
+        now: @escaping @Sendable () -> Date = Date.init
+    ) {
+        self.repeatInterval = repeatInterval
+        self.now = now
+    }
+
+    package func shouldReport(fingerprint: String) -> Bool {
+        lock.withLock {
+            let timestamp = now()
+            if let prior = lastReportedAt[fingerprint], timestamp.timeIntervalSince(prior) < repeatInterval {
+                return false
+            }
+            lastReportedAt = lastReportedAt.filter { timestamp.timeIntervalSince($0.value) < repeatInterval }
+            lastReportedAt[fingerprint] = timestamp
+            return true
+        }
+    }
+}
+
 package func permissionBrokerStatusSemanticallyEqual(
     _ lhs: PermissionBrokerStatus,
     _ rhs: PermissionBrokerStatus

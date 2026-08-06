@@ -45,6 +45,7 @@ private final class PermissionBroker {
     private let runtimeMode: PermissionBrokerRuntimeMode
     private let metrics: any RuntimeMetricsRecording
     private let statusCoordinator = PermissionBrokerStatusCoordinator()
+    private let eventDeduplicator = PermissionBrokerEventDeduplicator()
     private let scheduler: PermissionBrokerEventScheduler
     private let shadowTracker: PermissionBrokerShadowTracker?
     private var currentShadowSnapshot: PermissionBrokerShadowSnapshot?
@@ -191,6 +192,8 @@ private final class PermissionBroker {
 
         for candidate in candidates {
             let decision = permissionBrokerDecision(for: candidate.snapshot, config: config)
+            let eventFingerprint = permissionPromptFingerprint(candidate.snapshot, buttonLabel: decision.buttonLabel)
+            guard eventDeduplicator.shouldReport(fingerprint: eventFingerprint) else { continue }
             let kind = decision.shouldClick ? (dryRun ? "wouldClick" : "clicked") : "ignored"
             var event = PermissionBrokerEvent(
                 kind: kind,
