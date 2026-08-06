@@ -178,6 +178,9 @@ package func validateConfig(_ config: BridgeConfig) throws {
     if let mode = config.messagesDatabaseMode, MessagesDatabaseMode(rawValue: mode) == nil {
         throw StoreError.validation("Config field messagesDatabaseMode must be one of cli, shadow, native.")
     }
+    if let mode = config.permissionBrokerMode, PermissionBrokerRuntimeMode(rawValue: mode) == nil {
+        throw StoreError.validation("Config field permissionBrokerMode must be one of poll, shadow, event.")
+    }
 }
 
 package extension BridgeConfig {
@@ -204,6 +207,9 @@ package extension BridgeConfig {
     }
     var effectiveMessagesDatabaseMode: MessagesDatabaseMode {
         messagesDatabaseMode.flatMap(MessagesDatabaseMode.init(rawValue:)) ?? .cli
+    }
+    var effectivePermissionBrokerMode: PermissionBrokerRuntimeMode {
+        permissionBrokerMode.flatMap(PermissionBrokerRuntimeMode.init(rawValue:)) ?? .poll
     }
 
     mutating func syncTrustedSenders(_ senders: [String]) {

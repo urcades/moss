@@ -10,8 +10,13 @@ struct MessagesCodexPermissionBroker {
         let metrics = RuntimeMetricsRecorder(role: .broker, snapshotDirectory: paths.runtimeMetricsDir)
         RuntimeMetricsRegistry.configure(metrics)
         let stores = RuntimeStores(paths: paths)
-        let config = ((try? stores.config.load()) ?? defaultBridgeConfig(paths: paths)).effectivePermissionBroker
-        let broker = PermissionBroker(paths: paths, config: config, metrics: metrics)
+        let bridgeConfig = (try? stores.config.load()) ?? defaultBridgeConfig(paths: paths)
+        let broker = PermissionBroker(
+            paths: paths,
+            config: bridgeConfig.effectivePermissionBroker,
+            runtimeMode: bridgeConfig.effectivePermissionBrokerMode,
+            metrics: metrics
+        )
         let termination = RuntimeTerminationController()
         let signalObserver = RuntimeTerminationSignalObserver(termination: termination)
         defer { signalObserver.cancel() }
@@ -32,13 +37,16 @@ struct MessagesCodexPermissionBroker {
 private final class PermissionBroker {
     private let paths: RuntimePaths
     private let config: PermissionBrokerConfig
+    private let runtimeMode: PermissionBrokerRuntimeMode
     private let metrics: any RuntimeMetricsRecording
+    private let statusCoordinator = PermissionBrokerStatusCoordinator()
     private var recentActions: [String: Date] = [:]
     private var lastKnownAccessibilityTrusted: Bool?
 
-    init(paths: RuntimePaths, config: PermissionBrokerConfig, metrics: any RuntimeMetricsRecording) {
+    init(paths: RuntimePaths, config: PermissionBrokerConfig, runtimeMode: PermissionBrokerRuntimeMode, metrics: any RuntimeMetricsRecording) {
         self.paths = paths
         self.config = config
+        self.runtimeMode = runtimeMode
         self.metrics = metrics
     }
 
@@ -66,6 +74,7 @@ private final class PermissionBroker {
             metrics.flushIfDue()
         }
         func persistStatus(_ status: PermissionBrokerStatus) {
+            guard statusCoordinator.shouldWrite(status) else { return }
             statusWriteAttempts += 1
             do {
                 try writePermissionBrokerStatus(status, paths: paths)
@@ -74,11 +83,25 @@ private final class PermissionBroker {
                 // Broker status is diagnostic; the scan continues.
             }
         }
+        guard permissionBrokerShouldScanAccessibility(enabled: config.enabled, dryRun: dryRun) else {
+            persistStatus(PermissionBrokerStatus(
+                running: true,
+                accessibilityTrusted: false,
+                mode: runtimeMode.rawValue,
+                lastScanAt: DateCodec.iso(),
+                lastActionAt: nil,
+                lastEventId: nil,
+                lastSummary: "Permission broker is disabled; Accessibility scanning is off.",
+                processId: getpid()
+            ))
+            return
+        }
+
         let trusted = checkAccessibilityTrust()
         var status = PermissionBrokerStatus(
             running: true,
             accessibilityTrusted: trusted,
-            mode: dryRun ? "dryRun" : config.mode,
+            mode: dryRun ? "dryRun" : runtimeMode.rawValue,
             lastScanAt: DateCodec.iso(),
             lastActionAt: nil,
             lastEventId: nil,

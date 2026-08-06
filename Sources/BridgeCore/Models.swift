@@ -87,6 +87,7 @@ package struct BridgeConfig: Codable, Equatable, Sendable {
     /// Nil preserves the pre-Task-5 legacy full-scan authority.
     package var automationScanMode: String?
     package var messagesDatabaseMode: String? = nil
+    package var permissionBrokerMode: String? = nil
     package var permissionBroker: PermissionBrokerConfig?
 }
 
@@ -100,6 +101,12 @@ package enum MessagesDatabaseMode: String, Codable, Equatable, Sendable {
     case cli
     case shadow
     case native
+}
+
+package enum PermissionBrokerRuntimeMode: String, Codable, Equatable, Sendable {
+    case poll
+    case shadow
+    case event
 }
 
 package struct PermissionBrokerConfig: Codable, Equatable, Sendable {
