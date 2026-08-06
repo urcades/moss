@@ -285,7 +285,7 @@ Success means the bridge cannot break silently when Codex updates — the exact 
 
 - Deterministic gates:
   - `swift test` includes the codex-surface suite: the drift alarm fires against a doctored schema fixture (missing methods are diffed and produce the exact ⚠️ warning text once per (missing set, version) episode; a version change re-arms; a verified pass clears the episode; malformed vs missing schema files classify distinctly; generator-unavailable stays silent; transient failures preserve the last verification and keep Doctor OK; the `codexSurfaceCheck` state merge round-trips forward-biased; the 24h cadence fails open on unparseable stamps).
-  - The frozen consumed surface (28 methods in `CodexConsumedSurface`) is pinned by test so it can only change deliberately, in step with `CodexAppServerSupport.swift`.
+  - The frozen consumed surface (28 methods in `CodexConsumedSurface`) is pinned by test so it can only change deliberately, in step with `CodexAppServerClient.swift` and `CodexAppServerRequests.swift`.
   - Orchestration instructions reference only durable surfaces (`codex exec`, `~/.codex/automations`, never `codex_app.*`); the bridge-context digest renders bounded from seeded state and prompt assembly includes it exactly once.
   - The automation channel suite covers out-of-band adoption: an agent-created automation.toml with no route is adopted, announced once, and its completed run forwarded on the SAME tick (state-box write honored); inactive/paused/smoke automations are never adopted.
 - Live gates:

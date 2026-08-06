@@ -256,7 +256,7 @@ Per house convention (forward-biased merges in `Stores.swift`):
 
 ## 12. Testing (four-evidence gate, per docs/BRIDGE_GATE_GOALS.md)
 
-1. **Deterministic fake-runtime** (`swift run BridgeCoreTests`): registry merge
+1. **Deterministic fake-runtime** (`swift test`): registry merge
    laws (union, newest-wins, tombstone-wins, prune-survival); routing layer
    precedence; per-destination batching; concurrency cap + queueing; ack-and-inject
    callback flow; tapback/inline-reply parsing against fixture rows; legacy-state

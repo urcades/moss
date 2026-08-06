@@ -23,7 +23,8 @@ underneath it.
 ## The bridge's exact consumed protocol surface
 
 Frozen in `CodexConsumedSurface` (`Sources/BridgeCore/CodexSurfaceCheck.swift`),
-which must track `Sources/BridgeCore/CodexAppServerSupport.swift`. The
+which must track the consumed methods in `CodexAppServerClient.swift` and
+`CodexAppServerRequests.swift`. The
 drift alarm diffs exactly this list — 28 methods, split 15 HARD / 13 SOFT
 — against the generated schema.
 

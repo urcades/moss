@@ -5,7 +5,8 @@ import Foundation
 /// The exact Codex app-server protocol surface this bridge consumes, frozen
 /// as literal method strings.
 ///
-/// This list MUST track `Sources/BridgeCore/CodexAppServerSupport.swift`:
+/// This list MUST track the consumed methods in `CodexAppServerClient.swift`
+/// and `CodexAppServerRequests.swift`:
 /// - `clientRequestMethods` are every `rpc.request(method:)` /
 ///   `optionalRequest(method:)` string the bridge sends.
 /// - `serverRequestMethods` are the request cases of `AppServerMethod` the
