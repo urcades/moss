@@ -40,6 +40,22 @@ package func permissionBrokerStatus(
     return result
 }
 
+package func permissionBrokerShadowSnapshot(from status: PermissionBrokerStatus?) -> PermissionBrokerShadowSnapshot? {
+    guard let status,
+          let startedAt = DateCodec.parse(status.shadowStartedAt),
+          let observedPrompts = status.shadowObservedPrompts,
+          let missedPrompts = status.shadowMissedPrompts,
+          let missRate = status.shadowMissRate,
+          let eventAuthorityEligible = status.eventAuthorityEligible else { return nil }
+    return PermissionBrokerShadowSnapshot(
+        startedAt: startedAt,
+        observedPrompts: observedPrompts,
+        missedPrompts: missedPrompts,
+        missRate: missRate,
+        eventAuthorityEligible: eventAuthorityEligible
+    )
+}
+
 package struct PermissionBrokerScheduleDecision: Equatable, Sendable {
     package var runFullScan: Bool
     package var processIdentifiers: [Int32]

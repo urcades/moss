@@ -29,6 +29,9 @@ struct Task7PermissionBrokerTests {
         status.shadowMissRate = 0.0005
         status.eventAuthorityEligible = true
         #expect(permissionBrokerEffectiveRuntimeMode(requested: .event, status: status, now: now) == .event)
+        let admittedEvidence = permissionBrokerShadowSnapshot(from: status)
+        let eventScanStatus = permissionBrokerStatus(task7Status(summary: "event scan"), applying: admittedEvidence)
+        #expect(permissionBrokerEffectiveRuntimeMode(requested: .event, status: eventScanStatus, now: now) == .event)
         status.shadowMissRate = 0.001
         #expect(permissionBrokerEffectiveRuntimeMode(requested: .event, status: status, now: now) == .shadow)
         #expect(permissionBrokerEffectiveRuntimeMode(requested: .poll, status: nil, now: now) == .poll)

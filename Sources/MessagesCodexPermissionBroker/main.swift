@@ -62,8 +62,8 @@ private final class PermissionBroker {
             pollIntervalMilliseconds: config.scanIntervalMs,
             now: DispatchTime.now().uptimeNanoseconds
         )
+        let prior = readPermissionBrokerStatus(paths: paths)
         if runtimeMode == .shadow {
-            let prior = readPermissionBrokerStatus(paths: paths)
             let tracker = PermissionBrokerShadowTracker(
                 startedAt: prior?.shadowStartedAt.flatMap(DateCodec.parse) ?? Date(),
                 observedPrompts: prior?.shadowObservedPrompts ?? 0,
@@ -74,7 +74,9 @@ private final class PermissionBroker {
             self.currentShadowSnapshot = tracker.snapshot()
         } else {
             self.shadowTracker = nil
-            self.currentShadowSnapshot = nil
+            self.currentShadowSnapshot = runtimeMode == .event
+                ? permissionBrokerShadowSnapshot(from: prior)
+                : nil
         }
     }
 
