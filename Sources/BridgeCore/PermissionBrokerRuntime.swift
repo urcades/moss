@@ -4,6 +4,62 @@ package func permissionBrokerShouldScanAccessibility(enabled: Bool, dryRun: Bool
     enabled || dryRun
 }
 
+package func permissionBrokerShouldObserveEvents(enabled: Bool, mode: PermissionBrokerRuntimeMode) -> Bool {
+    enabled && mode != .poll
+}
+
+package struct PermissionBrokerScheduleDecision: Equatable, Sendable {
+    package var runFullScan: Bool
+    package var processIdentifiers: [Int32]
+    package var receivedEventCount: Int
+}
+
+package final class PermissionBrokerEventScheduler: @unchecked Sendable {
+    package static let coalescingNanoseconds: UInt64 = 100_000_000
+    package static let fallbackNanoseconds: UInt64 = 5_000_000_000
+
+    private let lock = NSLock()
+    private let mode: PermissionBrokerRuntimeMode
+    private let fullScanInterval: UInt64
+    private var nextFullScanAt: UInt64
+    private var pending: [Int32: UInt64] = [:]
+    private var receivedEventCount = 0
+
+    package init(mode: PermissionBrokerRuntimeMode, pollIntervalMilliseconds: Int, now: UInt64) {
+        self.mode = mode
+        fullScanInterval = mode == .event
+            ? Self.fallbackNanoseconds
+            : UInt64(max(100, pollIntervalMilliseconds)) * 1_000_000
+        nextFullScanAt = now
+    }
+
+    package func recordEvent(processIdentifier: Int32, at timestamp: UInt64) {
+        guard processIdentifier > 0, mode != .poll else { return }
+        lock.withLock {
+            pending[processIdentifier] = min(pending[processIdentifier] ?? timestamp, timestamp)
+            receivedEventCount += 1
+        }
+    }
+
+    package func takeDecision(at timestamp: UInt64) -> PermissionBrokerScheduleDecision {
+        lock.withLock {
+            let runFullScan = timestamp >= nextFullScanAt
+            if runFullScan { nextFullScanAt = timestamp &+ fullScanInterval }
+            let ready = pending.compactMap { processIdentifier, firstSeen -> Int32? in
+                timestamp &- min(timestamp, firstSeen) >= Self.coalescingNanoseconds ? processIdentifier : nil
+            }.sorted()
+            for processIdentifier in ready { pending.removeValue(forKey: processIdentifier) }
+            let events = receivedEventCount
+            receivedEventCount = 0
+            return PermissionBrokerScheduleDecision(
+                runFullScan: runFullScan,
+                processIdentifiers: ready,
+                receivedEventCount: events
+            )
+        }
+    }
+}
+
 package final class PermissionBrokerStatusCoordinator: @unchecked Sendable {
     package static let heartbeatInterval: TimeInterval = 30
 

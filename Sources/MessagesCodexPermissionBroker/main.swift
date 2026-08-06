@@ -40,6 +40,8 @@ private final class PermissionBroker {
     private let runtimeMode: PermissionBrokerRuntimeMode
     private let metrics: any RuntimeMetricsRecording
     private let statusCoordinator = PermissionBrokerStatusCoordinator()
+    private let scheduler: PermissionBrokerEventScheduler
+    private var eventSource: BrokerAccessibilityEventSource?
     private var recentActions: [String: Date] = [:]
     private var lastKnownAccessibilityTrusted: Bool?
 
@@ -48,26 +50,61 @@ private final class PermissionBroker {
         self.config = config
         self.runtimeMode = runtimeMode
         self.metrics = metrics
+        self.scheduler = PermissionBrokerEventScheduler(
+            mode: runtimeMode,
+            pollIntervalMilliseconds: config.scanIntervalMs,
+            now: DispatchTime.now().uptimeNanoseconds
+        )
     }
 
     nonisolated func runForever(termination: RuntimeTerminationController) async {
+        await MainActor.run { self.startEventSourceIfNeeded() }
         try? await runOrderlyRuntimeLoop(termination: termination) {
             await MainActor.run {
                 autoreleasepool {
-                    self.scan(dryRun: false)
+                    let decision = self.scheduler.takeDecision(at: DispatchTime.now().uptimeNanoseconds)
+                    var recordedEvents = false
+                    if self.runtimeMode != .poll {
+                        for processIdentifier in decision.processIdentifiers {
+                            self.scan(
+                                dryRun: false,
+                                processIdentifier: processIdentifier,
+                                observationOnly: self.runtimeMode == .shadow,
+                                receivedEvents: recordedEvents ? 0 : decision.receivedEventCount
+                            )
+                            recordedEvents = true
+                        }
+                    }
+                    if decision.runFullScan {
+                        self.scan(
+                            dryRun: false,
+                            receivedEvents: recordedEvents ? 0 : decision.receivedEventCount
+                        )
+                        recordedEvents = true
+                    }
+                    if !recordedEvents, decision.receivedEventCount > 0 {
+                        self.metrics.recordBrokerScan(nodesVisited: 0, receivedEvents: decision.receivedEventCount)
+                    }
                 }
-                return UInt64(max(self.config.scanIntervalMs, 100)) * 1_000_000
+                return PermissionBrokerEventScheduler.coalescingNanoseconds
             }
         }
+        await MainActor.run { self.stopEventSource() }
     }
 
-    func scan(dryRun: Bool) {
+    func scan(
+        dryRun: Bool,
+        processIdentifier: Int32? = nil,
+        observationOnly: Bool = false,
+        receivedEvents: Int = 0
+    ) {
         var nodesVisited = 0
         var statusWriteAttempts = 0
         var statusWrites = 0
         defer {
             metrics.recordBrokerScan(
                 nodesVisited: nodesVisited,
+                receivedEvents: receivedEvents,
                 statusWriteAttempts: statusWriteAttempts,
                 statusWrites: statusWrites
             )
@@ -113,7 +150,8 @@ private final class PermissionBroker {
             return
         }
 
-        let candidates = collectPrompts(nodesVisited: &nodesVisited)
+        let candidates = collectPrompts(processIdentifier: processIdentifier, nodesVisited: &nodesVisited)
+        if observationOnly { return }
         if candidates.isEmpty {
             status.lastSummary = "No permission prompts visible."
             persistStatus(status)
@@ -198,9 +236,10 @@ private final class PermissionBroker {
         return recentActions[fingerprint] != nil
     }
 
-    private func collectPrompts(nodesVisited: inout Int) -> [PromptCandidate] {
+    private func collectPrompts(processIdentifier: Int32?, nodesVisited: inout Int) -> [PromptCandidate] {
         NSWorkspace.shared.runningApplications.flatMap { app -> [PromptCandidate] in
             guard !app.isTerminated else { return [] }
+            if let processIdentifier, app.processIdentifier != processIdentifier { return [] }
             let ownerBundleId = app.bundleIdentifier
             let localizedName = app.localizedName
             guard brokerShouldInspectApp(bundleId: ownerBundleId, localizedName: localizedName, config: config) else { return [] }
@@ -211,6 +250,18 @@ private final class PermissionBroker {
                 promptCandidate(window: window, ownerName: ownerName, ownerBundleId: ownerBundleId, nodesVisited: &nodesVisited)
             }
         }
+    }
+
+    private func startEventSourceIfNeeded() {
+        guard permissionBrokerShouldObserveEvents(enabled: config.enabled, mode: runtimeMode), eventSource == nil else { return }
+        let source = BrokerAccessibilityEventSource(config: config, scheduler: scheduler)
+        source.start()
+        eventSource = source
+    }
+
+    private func stopEventSource() {
+        eventSource?.stop()
+        eventSource = nil
     }
 
     private func promptCandidate(window: AXUIElement, ownerName: String, ownerBundleId: String?, nodesVisited: inout Int) -> PromptCandidate? {
@@ -233,6 +284,82 @@ private final class PermissionBroker {
             buttonLabels: buttons.map(\.label)
         )
         return PromptCandidate(snapshot: snapshot, buttons: buttons)
+    }
+}
+
+private final class BrokerAXRegistration {
+    let processIdentifier: Int32
+    let scheduler: PermissionBrokerEventScheduler
+    init(processIdentifier: Int32, scheduler: PermissionBrokerEventScheduler) {
+        self.processIdentifier = processIdentifier
+        self.scheduler = scheduler
+    }
+}
+
+private let brokerAXObserverCallback: AXObserverCallback = { _, _, _, context in
+    guard let context else { return }
+    let registration = Unmanaged<BrokerAXRegistration>.fromOpaque(context).takeUnretainedValue()
+    registration.scheduler.recordEvent(
+        processIdentifier: registration.processIdentifier,
+        at: DispatchTime.now().uptimeNanoseconds
+    )
+}
+
+@MainActor
+private final class BrokerAccessibilityEventSource {
+    private let config: PermissionBrokerConfig
+    private let scheduler: PermissionBrokerEventScheduler
+    private var observers: [Int32: AXObserver] = [:]
+    private var registrations: [Int32: BrokerAXRegistration] = [:]
+    private var workspaceToken: NSObjectProtocol?
+
+    init(config: PermissionBrokerConfig, scheduler: PermissionBrokerEventScheduler) {
+        self.config = config
+        self.scheduler = scheduler
+    }
+
+    func start() {
+        for application in NSWorkspace.shared.runningApplications { install(application) }
+        workspaceToken = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didLaunchApplicationNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            guard let application = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+            MainActor.assumeIsolated { self?.install(application) }
+        }
+    }
+
+    func stop() {
+        if let workspaceToken { NSWorkspace.shared.notificationCenter.removeObserver(workspaceToken) }
+        workspaceToken = nil
+        for observer in observers.values {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .defaultMode)
+        }
+        observers.removeAll()
+        registrations.removeAll()
+    }
+
+    private func install(_ application: NSRunningApplication) {
+        let pid = application.processIdentifier
+        guard pid > 0, observers[pid] == nil, !application.isTerminated,
+              brokerShouldInspectApp(bundleId: application.bundleIdentifier, localizedName: application.localizedName, config: config) else { return }
+        var observer: AXObserver?
+        guard AXObserverCreate(pid, brokerAXObserverCallback, &observer) == .success, let observer else { return }
+        let registration = BrokerAXRegistration(processIdentifier: pid, scheduler: scheduler)
+        let context = Unmanaged.passUnretained(registration).toOpaque()
+        let applicationElement = AXUIElementCreateApplication(pid)
+        var registered = false
+        for notification in [kAXWindowCreatedNotification, kAXFocusedWindowChangedNotification] {
+            if AXObserverAddNotification(observer, applicationElement, notification as CFString, context) == .success {
+                registered = true
+            }
+        }
+        guard registered else { return }
+        registrations[pid] = registration
+        observers[pid] = observer
+        CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .defaultMode)
+        scheduler.recordEvent(processIdentifier: pid, at: DispatchTime.now().uptimeNanoseconds)
     }
 }
 

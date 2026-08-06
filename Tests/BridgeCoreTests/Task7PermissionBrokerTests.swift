@@ -23,6 +23,10 @@ struct Task7PermissionBrokerTests {
         #expect(!permissionBrokerShouldScanAccessibility(enabled: false, dryRun: false))
         #expect(permissionBrokerShouldScanAccessibility(enabled: true, dryRun: false))
         #expect(permissionBrokerShouldScanAccessibility(enabled: false, dryRun: true))
+        #expect(!permissionBrokerShouldObserveEvents(enabled: false, mode: .event))
+        #expect(!permissionBrokerShouldObserveEvents(enabled: true, mode: .poll))
+        #expect(permissionBrokerShouldObserveEvents(enabled: true, mode: .shadow))
+        #expect(permissionBrokerShouldObserveEvents(enabled: true, mode: .event))
     }
 
     @Test("status writes occur on semantic change or thirty-second heartbeat only")
@@ -44,6 +48,42 @@ struct Task7PermissionBrokerTests {
         #expect(!coordinator.shouldWrite(status))
         status.lastScanAt = DateCodec.iso(Date(timeIntervalSince1970: 5_000))
         #expect(!coordinator.shouldWrite(status))
+    }
+
+    @Test("event scheduler coalesces by process and bounds fallback scans")
+    func eventScheduler() {
+        let scheduler = PermissionBrokerEventScheduler(mode: .event, pollIntervalMilliseconds: 500, now: 0)
+        #expect(scheduler.takeDecision(at: 0).runFullScan)
+        scheduler.recordEvent(processIdentifier: 42, at: 10)
+        scheduler.recordEvent(processIdentifier: 42, at: 20)
+        scheduler.recordEvent(processIdentifier: 7, at: 30)
+        let beforeWindow = scheduler.takeDecision(at: 99_999_999)
+        #expect(beforeWindow.processIdentifiers.isEmpty)
+        #expect(beforeWindow.receivedEventCount == 3)
+        let coalesced = scheduler.takeDecision(at: 100_000_030)
+        #expect(coalesced.processIdentifiers == [7, 42])
+        #expect(coalesced.receivedEventCount == 0)
+
+        var fallbackScans = 0
+        for tenth in 1...600 {
+            if scheduler.takeDecision(at: UInt64(tenth) * 100_000_000).runFullScan { fallbackScans += 1 }
+        }
+        #expect(fallbackScans == 12)
+    }
+
+    @Test("poll ignores events while shadow keeps poll authority and event observations")
+    func compatibilitySchedules() {
+        let poll = PermissionBrokerEventScheduler(mode: .poll, pollIntervalMilliseconds: 500, now: 0)
+        _ = poll.takeDecision(at: 0)
+        poll.recordEvent(processIdentifier: 9, at: 1)
+        #expect(poll.takeDecision(at: 100_000_001).processIdentifiers.isEmpty)
+        #expect(poll.takeDecision(at: 500_000_000).runFullScan)
+
+        let shadow = PermissionBrokerEventScheduler(mode: .shadow, pollIntervalMilliseconds: 500, now: 0)
+        #expect(shadow.takeDecision(at: 0).runFullScan)
+        shadow.recordEvent(processIdentifier: 9, at: 1)
+        #expect(shadow.takeDecision(at: 100_000_001).processIdentifiers == [9])
+        #expect(shadow.takeDecision(at: 500_000_000).runFullScan)
     }
 }
 
