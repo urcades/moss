@@ -34,7 +34,7 @@ internal func outboundEvidenceFields<S: StringProtocol>(_ row: S) -> [String] {
 /// returns the parsed columns of the single result row (empty when no row
 /// matched).
 internal func queryOutboundEvidenceFields(messagesDbPath: String, sql: String, runner: ProcessRunner) async throws -> [String] {
-    let result = try await runner.run("/usr/bin/sqlite3", ["-readonly", messagesDbPath, sql])
+    let result = try await runSQLiteCompatibilityQuery(["-readonly", messagesDbPath, sql], runner: runner)
     return outboundEvidenceFields(result.stdout)
 }
 
@@ -42,6 +42,6 @@ internal func queryOutboundEvidenceFields(messagesDbPath: String, sql: String, r
 /// verification only has to inspect rows created afterwards.
 package func latestOutgoingMessageRowId(messagesDbPath: String, runner: ProcessRunner = ProcessRunner()) async throws -> Int64 {
     let sql = "SELECT COALESCE(MAX(ROWID), 0) FROM message WHERE is_from_me = 1;"
-    let result = try await runner.run("/usr/bin/sqlite3", ["-readonly", messagesDbPath, sql])
+    let result = try await runSQLiteCompatibilityQuery(["-readonly", messagesDbPath, sql], runner: runner)
     return Int64(result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)) ?? 0
 }

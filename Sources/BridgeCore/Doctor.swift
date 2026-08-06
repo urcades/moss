@@ -336,7 +336,7 @@ package final class Doctor: @unchecked Sendable {
         let serviceList = services.map { "'\($0)'" }.joined(separator: ",")
         let clientList = clients.map { "'\($0)'" }.joined(separator: ",")
         let sql = "select service,client from access where auth_value=2 and service in (\(serviceList)) and client in (\(clientList));"
-        let output = (try? ProcessRunner().runSync("/usr/bin/sqlite3", [db, sql])) ?? ""
+        let output = (try? runSQLiteCompatibilityQuerySync([db, sql])) ?? ""
         return output.isEmpty
             ? DoctorCheck(name: name, ok: false, detail: missingDetail)
             : DoctorCheck(name: name, ok: true, detail: output.replacingOccurrences(of: "\n", with: "; "))
@@ -347,7 +347,7 @@ package final class Doctor: @unchecked Sendable {
         let clients = bridgeClients()
         let clientList = clients.map { "'\($0)'" }.joined(separator: ",")
         let sql = "select client from access where service='kTCCServiceAppleEvents' and auth_value=2 and indirect_object_identifier='\(target)' and client in (\(clientList));"
-        let output = (try? ProcessRunner().runSync("/usr/bin/sqlite3", [db, sql])) ?? ""
+        let output = (try? runSQLiteCompatibilityQuerySync([db, sql])) ?? ""
         return output.isEmpty
             ? DoctorCheck(name: name, ok: false, detail: "Missing Automation grant to \(target); trigger the Computer Use probe from the signed app.")
             : DoctorCheck(name: name, ok: true, detail: output.replacingOccurrences(of: "\n", with: "; "))
@@ -967,7 +967,7 @@ package func recentFailedOutboundEvidence(config: BridgeConfig, limit: Int = 5, 
         ],
         limit: "\(boundedLimit)"
     )
-    let result = try await runner.run("/usr/bin/sqlite3", ["-readonly", config.messagesDbPath, sql])
+    let result = try await runSQLiteCompatibilityQuery(["-readonly", config.messagesDbPath, sql], runner: runner)
     return result.stdout
         .split(separator: "\n")
         .compactMap { line -> OutboundSmokeEvidence? in

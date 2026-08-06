@@ -201,7 +201,7 @@ package func latestTrustedInboundImageMediaRef(
     ORDER BY m.ROWID DESC, a.ROWID DESC
     LIMIT 25;
     """
-    let result = try await runner.run("/usr/bin/sqlite3", ["-readonly", "-json", config.messagesDbPath, sql])
+    let result = try await runSQLiteCompatibilityQuery(["-readonly", "-json", config.messagesDbPath, sql], runner: runner)
     let output = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !output.isEmpty else { return nil }
     let rows = try JSONDecoder().decode([SQLiteRow].self, from: Data(output.utf8))
@@ -249,7 +249,7 @@ internal func appServerCompatibleImagePath(
     if let conversion {
         try await conversion(path, output.path)
     } else {
-        _ = try await runner.run("/usr/bin/sips", ["-s", "format", "jpeg", "-s", "formatOptions", "90", "-Z", "2400", path, "--out", output.path], timeoutMs: 20_000)
+        _ = try await runner.run("/usr/bin/sips", ["-s", "format", "jpeg", "-s", "formatOptions", "90", "-Z", "2400", path, "--out", output.path], timeoutMs: ProcessTimeoutPolicy.imageConversionMilliseconds)
     }
     guard FileManager.default.fileExists(atPath: output.path) else { return nil }
     return output.path

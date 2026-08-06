@@ -96,7 +96,7 @@ package final class SQLiteMessageSource: MessageSource {
     }
 
     private func query<T: Decodable>(_ sql: String) async throws -> [T] {
-        let result = try await runner.run("/usr/bin/sqlite3", ["-readonly", "-json", dbPath, sql])
+        let result = try await runSQLiteCompatibilityQuery(["-readonly", "-json", dbPath, sql], runner: runner)
         let output = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !output.isEmpty else {
             return []

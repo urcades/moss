@@ -131,7 +131,7 @@ package final class AppleMessagesReplySink: ReplySink {
         do {
             let lines = appleMessagesAttachmentScriptLines()
             let args = lines.flatMap { ["-e", $0] } + ["--", recipient, serviceType, filePath]
-            _ = try await runner.run(osascriptCommand, args)
+            _ = try await runner.run(osascriptCommand, args, timeoutMs: ProcessTimeoutPolicy.attachmentAppleScriptMilliseconds)
             return try await verifyAttachmentSend(afterRowId: beforeRowId, originalFileName: URL(fileURLWithPath: filePath).lastPathComponent)
         } catch let fileSendError {
             throw fileSendError
@@ -152,7 +152,7 @@ package final class AppleMessagesReplySink: ReplySink {
         var lastNoRowFailure: OutboundDeliveryFailure?
         for attempt in 1...clipboardAttachmentAttempts {
             let fallbackBeforeRowId = try await latestOutgoingMessageRowId()
-            _ = try await runner.run(osascriptCommand, args)
+            _ = try await runner.run(osascriptCommand, args, timeoutMs: ProcessTimeoutPolicy.attachmentAppleScriptMilliseconds)
             do {
                 var evidence = try await verifyAttachmentSend(afterRowId: fallbackBeforeRowId, originalFileName: nil)
                 if attempt > 1 {
@@ -175,7 +175,7 @@ package final class AppleMessagesReplySink: ReplySink {
         let directory = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("MessagesCodexBridgeAttachments", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let output = directory.appendingPathComponent("\(UUID().uuidString).jpg")
-        _ = try await runner.run("/usr/bin/sips", ["-s", "format", "jpeg", "-s", "formatOptions", "82", "-Z", "1600", filePath, "--out", output.path])
+        _ = try await runner.run("/usr/bin/sips", ["-s", "format", "jpeg", "-s", "formatOptions", "82", "-Z", "1600", filePath, "--out", output.path], timeoutMs: ProcessTimeoutPolicy.imageConversionMilliseconds)
         guard FileManager.default.fileExists(atPath: output.path) else { return nil }
         return output.path
     }
@@ -265,7 +265,7 @@ package final class AppleMessagesReplySink: ReplySink {
             "end run"
         ]
         let args = lines.flatMap { ["-e", $0] } + ["--", recipient, serviceType, text]
-        _ = try await runner.run(osascriptCommand, args)
+        _ = try await runner.run(osascriptCommand, args, timeoutMs: ProcessTimeoutPolicy.textAppleScriptMilliseconds)
     }
 }
 

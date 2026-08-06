@@ -452,6 +452,8 @@ internal func runCodexSurfaceCheck(
             return .transientFailure(detail: message)
         case .blocked(let message, _):
             return .transientFailure(detail: message)
+        case .outputLimitExceeded(let message, _):
+            return .transientFailure(detail: message)
         }
     } catch {
         return .transientFailure(detail: String(describing: error))
