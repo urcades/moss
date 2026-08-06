@@ -52,9 +52,9 @@ extension BridgeService {
     /// exposure style used elsewhere. Deterministic suites use this to cover
     /// smoke subcommands independently of the Messages routing whitelist.
     package func runCodexSmokeCommandForTesting(_ command: String, message: MessageItem) async throws {
-        let config = try stores.config.load()
+        let config = try configProvider.load()
         try await runCodexSmokeCommand(command, message: message, config: config)
-        try stores.state.save(state)
+        try saveStateSnapshot()
     }
 
     private func runTextSmoke(marker: String, message: MessageItem, sink: ReplySink) async -> String {
@@ -208,7 +208,7 @@ extension BridgeService {
            let recovered = try? await latestTrustedInboundImageMediaRef(config: config, recipient: message.handleId, service: message.service) {
             refs.append(recovered)
             state.recentMediaRefs = Array(refs.suffix(30))
-            try stores.state.save(state)
+            try saveStateSnapshot()
         }
         do {
             let smoke = try buildInboundImageSmokeRequest(

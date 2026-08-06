@@ -8,6 +8,8 @@ private let notesToSelfDisplayName = "Notes to Self"
 package final class BridgeService: @unchecked Sendable {
     let paths: RuntimePaths
     let stores: RuntimeStores
+    let configProvider: any BridgeConfigurationProviding
+    private let statePersistence: SerializedStatePersistenceCoordinator
     private let makeSource: (BridgeConfig) -> MessageSource
     let makeReplySink: (BridgeConfig) -> ReplySink
     let makeCodex: (BridgeConfig) -> any CodexBackend
@@ -41,6 +43,7 @@ package final class BridgeService: @unchecked Sendable {
     package init(
         paths: RuntimePaths = .current(),
         stores: RuntimeStores? = nil,
+        configProvider: (any BridgeConfigurationProviding)? = nil,
         makeSource: @escaping (BridgeConfig) -> MessageSource,
         makeReplySink: @escaping (BridgeConfig) -> ReplySink,
         makeCodex: @escaping (BridgeConfig) -> any CodexBackend,
@@ -53,8 +56,14 @@ package final class BridgeService: @unchecked Sendable {
         metrics: any RuntimeMetricsRecording = RuntimeMetricsRegistry.current,
         tickUptimeNanoseconds: @escaping @Sendable () -> UInt64 = { DispatchTime.now().uptimeNanoseconds }
     ) {
+        let resolvedStores = stores ?? RuntimeStores(paths: paths, metrics: metrics)
         self.paths = paths
-        self.stores = stores ?? RuntimeStores(paths: paths, metrics: metrics)
+        self.stores = resolvedStores
+        self.configProvider = configProvider ?? CachedBridgeConfigurationProvider(
+            url: paths.configPath,
+            defaultValue: { defaultBridgeConfig(paths: paths) }
+        )
+        self.statePersistence = SerializedStatePersistenceCoordinator(store: resolvedStores.state, metrics: metrics)
         self.makeSource = makeSource
         self.makeReplySink = makeReplySink
         self.makeCodex = makeCodex
@@ -117,6 +126,8 @@ package final class BridgeService: @unchecked Sendable {
         try await makeSource(config).initializeCursor(state: &cursorState)
         state = cursorState
         try stores.state.save(state)
+        state = try stores.state.load()
+        try statePersistence.establishBaseline(state)
     }
 
     package func runForever(
@@ -128,7 +139,7 @@ package final class BridgeService: @unchecked Sendable {
         try await runOrderlyRuntimeLoop(termination: termination) {
             guard !self.stopped else { return nil }
             let didMeaningfulWork = try await tick()
-            let config = try stores.config.load()
+            let config = try configProvider.load()
             idleTicks = didMeaningfulWork ? 0 : idleTicks + 1
             if currentIntervalMs <= 0 {
                 currentIntervalMs = config.pollIntervalMs
@@ -142,6 +153,7 @@ package final class BridgeService: @unchecked Sendable {
             guard !self.stopped else { return nil }
             return UInt64(currentIntervalMs) * 1_000_000
         }
+        try statePersistence.flushForCleanShutdown()
     }
 
     package func stop() {
@@ -186,7 +198,7 @@ package final class BridgeService: @unchecked Sendable {
     }
 
     private func performTick() async throws -> Bool {
-        let config = try stores.config.load()
+        let config = try configProvider.load()
         try await expireAndRecover(config: config)
         let fetchedMessages = try await processInboundMessages(config: config)
         syncPendingBatch()
@@ -194,7 +206,7 @@ package final class BridgeService: @unchecked Sendable {
         await forwardAutomationCompletions(config: config)
         maybeStartCodexSurfaceCheck(config: config)
         try pruneExpiredStreamPublishLedger()
-        try saveStateSnapshot()
+        try saveStateSnapshot(urgency: .noncritical)
         return fetchedMessages || ranQueuedJobs || hasPendingTickWork(stateBox.snapshot())
     }
 
@@ -252,6 +264,7 @@ package final class BridgeService: @unchecked Sendable {
             now: now(),
             maximumFilesToRead: 50,
             metrics: metrics,
+            automationScanMode: config.effectiveAutomationScanMode,
             applyStateMutation: applyAutomationStateMutation,
             sendDelivery: { delivery in
                 // Delivery sends anchor to the route's pinned registry thread:
@@ -543,7 +556,7 @@ package final class BridgeService: @unchecked Sendable {
     private func queueConversationalTapback(_ event: TapbackEvent, message: MessageItem, targetGuid: String, threadKey: String) async {
         let config: BridgeConfig
         do {
-            config = try stores.config.load()
+            config = try configProvider.load()
         } catch {
             logBridgeServiceWarning("Dropping tapback \(message.guid): could not load config (\(error)).")
             return
@@ -589,7 +602,7 @@ package final class BridgeService: @unchecked Sendable {
     private func steerThreadForDislike(fromTapback message: MessageItem, threadKey: String) async {
         let config: BridgeConfig
         do {
-            config = try stores.config.load()
+            config = try configProvider.load()
         } catch {
             logBridgeServiceWarning("Dropping dislike tapback \(message.guid): could not load config (\(error)).")
             return
@@ -624,7 +637,7 @@ package final class BridgeService: @unchecked Sendable {
         guard let thread = state.thread(forKey: threadKey) else { return }
         let config: BridgeConfig
         do {
-            config = try stores.config.load()
+            config = try configProvider.load()
         } catch {
             logBridgeServiceWarning("Dropping question tapback \(message.guid): could not load config (\(error)).")
             return
@@ -829,7 +842,7 @@ package final class BridgeService: @unchecked Sendable {
             setThreadStatus(.running, threadKey: owningKey)
         }
         try saveStateSnapshot()
-        let config = try stores.config.load()
+        let config = try configProvider.load()
         if callback.method == bridgeSmokeCallbackMethod {
             try mutateStateAndSave { state in
                 state.clearPendingInteractiveCallback()
@@ -1016,21 +1029,21 @@ package final class BridgeService: @unchecked Sendable {
             return [terminalState, state]
         }
         for snapshot in snapshots {
-            try? stores.state.save(snapshot)
+            try? statePersistence.save(snapshot, urgency: .critical)
         }
     }
 
     private func handleLocalCommand(_ command: String, message: MessageItem) async throws {
-        let config = try stores.config.load()
+        let config = try configProvider.load()
         if command == "/codex", message.text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "/codex retry-last-send" {
             let text = try await retryLastOutboundSend(config: config)
             _ = try await makeReplySink(config).sendReply(recipient: message.handleId, service: message.service, text: text)
-            try stores.state.save(state)
+            try statePersistence.save(state, urgency: .critical)
             return
         }
         if command == "/codex", isCodexSmokeCommand(message.text) {
             try await runCodexSmokeCommand(message.text, message: message, config: config)
-            try stores.state.save(state)
+            try statePersistence.save(state, urgency: .critical)
             return
         }
         let anchorKey = resolveAnchoredThreadKey(message)
@@ -1038,11 +1051,11 @@ package final class BridgeService: @unchecked Sendable {
             ? try await runCodexCommand(message.text, config: config, recipient: message.handleId, service: message.service, anchorKey: anchorKey)
             : runLocalCommand(message.text, anchorKey: anchorKey)
         try await sendReplyRecording(makeReplySink(config), recipient: message.handleId, service: message.service, text: text)
-        try stores.state.save(state)
+        try statePersistence.save(state, urgency: .critical)
     }
 
-    func saveStateSnapshot() throws {
-        try stores.state.save(stateBox.snapshot())
+    func saveStateSnapshot(urgency: StateSaveUrgency = .critical) throws {
+        try statePersistence.save(stateBox.snapshot(), urgency: urgency)
     }
 
     @discardableResult
@@ -1056,13 +1069,13 @@ package final class BridgeService: @unchecked Sendable {
             }
             return state
         }
-        try stores.state.save(snapshot)
+        try statePersistence.save(snapshot, urgency: .critical)
         return try result!.get()
     }
 
     func startPromptBatch(_ batch: PendingBatch) async throws {
         let batch = batch
-        let config = try stores.config.load()
+        let config = try configProvider.load()
         let replySink = makeReplySink(config)
         try await recoverPreviousImageReferenceIfNeeded(for: batch)
         if shouldAskForMissingSourceImage(batch) {

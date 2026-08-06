@@ -163,7 +163,7 @@ extension BridgeService {
         }
         if !lines.isEmpty { lines.append("") }
         lines.append("Codex automation routes:")
-        let staleAfterMs = ((try? stores.config.load()) ?? nil)?.effectiveAutomationStaleAfterMs ?? BridgeConstants.defaultAutomationStaleAfterMs
+        let staleAfterMs = ((try? configProvider.load()) ?? nil)?.effectiveAutomationStaleAfterMs ?? BridgeConstants.defaultAutomationStaleAfterMs
         for route in routes.sorted(by: { $0.automationId < $1.automationId }) {
             var line = "- \(route.name) (\(route.automationId)) -> \(route.recipient) via \(route.service); last delivered: \(route.lastDeliveredAt ?? "never")"
             if codexAutomationRouteIsStale(route, staleAfterMs: staleAfterMs, now: now()) {
@@ -300,7 +300,7 @@ extension BridgeService {
         let subcommand = parts.dropFirst().first?.lowercased() ?? "status"
         switch subcommand {
         case "status":
-            let config = (try? stores.config.load()) ?? defaultBridgeConfig(paths: paths)
+            let config = (try? configProvider.load()) ?? defaultBridgeConfig(paths: paths)
             let broker = config.effectivePermissionBroker
             let status = readPermissionBrokerStatus(paths: paths)
             return """
@@ -323,7 +323,7 @@ extension BridgeService {
             guard parts.count >= 3 else { return "Use /permissions auto on or /permissions auto off." }
             let enabled = parts[2].lowercased() == "on"
             do {
-                var config = try stores.config.load()
+                var config = try configProvider.load()
                 var broker = config.effectivePermissionBroker
                 broker.enabled = enabled
                 config.permissionBroker = broker
@@ -449,7 +449,7 @@ extension BridgeService {
     private func automationRoutesStatusSuffix() -> String {
         let routes = state.automationRoutes ?? []
         guard !routes.isEmpty else { return "" }
-        let staleAfterMs = ((try? stores.config.load()) ?? nil)?.effectiveAutomationStaleAfterMs ?? BridgeConstants.defaultAutomationStaleAfterMs
+        let staleAfterMs = ((try? configProvider.load()) ?? nil)?.effectiveAutomationStaleAfterMs ?? BridgeConstants.defaultAutomationStaleAfterMs
         let staleCount = routes.filter { codexAutomationRouteIsStale($0, staleAfterMs: staleAfterMs, now: now()) }.count
         return "\nAutomations: \(routes.count) routes (\(staleCount) stale)"
     }

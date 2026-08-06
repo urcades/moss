@@ -84,7 +84,15 @@ package struct BridgeConfig: Codable, Equatable, Sendable {
     /// never delivered, since its creation) before the bridge sends one
     /// staleness warning. Nil uses the 36h default.
     package var automationStaleAfterMs: Int?
+    /// Nil preserves the pre-Task-5 legacy full-scan authority.
+    package var automationScanMode: String?
     package var permissionBroker: PermissionBrokerConfig?
+}
+
+package enum AutomationScanMode: String, Codable, Equatable, Sendable {
+    case legacy
+    case shadow
+    case cursor
 }
 
 package struct PermissionBrokerConfig: Codable, Equatable, Sendable {
@@ -723,8 +731,9 @@ package struct BridgeState: Codable, Equatable, Sendable {
     /// any recoverable-slot mutation or save) — never read.
     package var lastRecoverablePromptBatches: [PendingBatch]?
     package var codexSurfaceCheck: CodexSurfaceCheckState?
+    package var automationScanCursors: [String: AutomationScanCursor]?
 
-    package init(lastProcessedGuid: String?, lastProcessedRowId: Int64, pendingBatch: PendingBatch?, activeJob: ActiveJob?, codexSession: CodexSessionState, automationRoutes: [CodexAutomationRoute]? = nil, lastOutboundSend: OutboundSendRecord? = nil, recentMediaRefs: [RecentMediaRef]? = nil, liveSmokeResults: [LiveSmokeResult]? = nil, automationCreationStatus: AutomationCreationStatus? = nil, pendingInteractiveCallback: PendingInteractiveCallback? = nil, lastRecoverablePromptBatch: PendingBatch? = nil, streamPublishLedger: [String: StreamPublishRecord]? = nil, threads: [BridgeThread]? = nil, sentMessageIndex: [SentMessageRef]? = nil, pendingBatches: [PendingBatch]? = nil, lastRecoverablePromptBatches: [PendingBatch]? = nil, codexSurfaceCheck: CodexSurfaceCheckState? = nil) {
+    package init(lastProcessedGuid: String?, lastProcessedRowId: Int64, pendingBatch: PendingBatch?, activeJob: ActiveJob?, codexSession: CodexSessionState, automationRoutes: [CodexAutomationRoute]? = nil, lastOutboundSend: OutboundSendRecord? = nil, recentMediaRefs: [RecentMediaRef]? = nil, liveSmokeResults: [LiveSmokeResult]? = nil, automationCreationStatus: AutomationCreationStatus? = nil, pendingInteractiveCallback: PendingInteractiveCallback? = nil, lastRecoverablePromptBatch: PendingBatch? = nil, streamPublishLedger: [String: StreamPublishRecord]? = nil, threads: [BridgeThread]? = nil, sentMessageIndex: [SentMessageRef]? = nil, pendingBatches: [PendingBatch]? = nil, lastRecoverablePromptBatches: [PendingBatch]? = nil, codexSurfaceCheck: CodexSurfaceCheckState? = nil, automationScanCursors: [String: AutomationScanCursor]? = nil) {
         self.lastProcessedGuid = lastProcessedGuid
         self.lastProcessedRowId = lastProcessedRowId
         self.pendingBatch = pendingBatch
@@ -743,6 +752,64 @@ package struct BridgeState: Codable, Equatable, Sendable {
         self.pendingBatches = pendingBatches
         self.lastRecoverablePromptBatches = lastRecoverablePromptBatches
         self.codexSurfaceCheck = codexSurfaceCheck
+        self.automationScanCursors = automationScanCursors
+    }
+}
+
+/// Durable rollout metadata only. It contains no path, prompt, message,
+/// sender, or rollout content.
+package struct AutomationScanCursor: Codable, Equatable, Sendable {
+    package var rolloutIdentity: String
+    package var committedByteOffset: UInt64
+    package var lastCompleteTurnId: String?
+    package var discoveredAt: String
+    package var updatedAt: String
+    package var observedFileSize: UInt64?
+    package var observedModificationStamp: UInt64?
+    package var pendingFragmentSize: UInt64?
+    package var rolloutSessionId: String?
+    package var pendingAutomationId: String?
+    package var matchWindowStartedAt: String?
+    package var lastMatchAt: String?
+    package var matchedNonemptyCompletion: Bool?
+    package var lastMismatchAt: String?
+    package var invalidationReason: String?
+    package var invalidatedAt: String?
+
+    package init(
+        rolloutIdentity: String,
+        committedByteOffset: UInt64,
+        lastCompleteTurnId: String?,
+        discoveredAt: String,
+        updatedAt: String,
+        observedFileSize: UInt64? = nil,
+        observedModificationStamp: UInt64? = nil,
+        pendingFragmentSize: UInt64? = nil,
+        rolloutSessionId: String? = nil,
+        pendingAutomationId: String? = nil,
+        matchWindowStartedAt: String? = nil,
+        lastMatchAt: String? = nil,
+        matchedNonemptyCompletion: Bool? = nil,
+        lastMismatchAt: String? = nil,
+        invalidationReason: String? = nil,
+        invalidatedAt: String? = nil
+    ) {
+        self.rolloutIdentity = rolloutIdentity
+        self.committedByteOffset = committedByteOffset
+        self.lastCompleteTurnId = lastCompleteTurnId
+        self.discoveredAt = discoveredAt
+        self.updatedAt = updatedAt
+        self.observedFileSize = observedFileSize
+        self.observedModificationStamp = observedModificationStamp
+        self.pendingFragmentSize = pendingFragmentSize
+        self.rolloutSessionId = rolloutSessionId
+        self.pendingAutomationId = pendingAutomationId
+        self.matchWindowStartedAt = matchWindowStartedAt
+        self.lastMatchAt = lastMatchAt
+        self.matchedNonemptyCompletion = matchedNonemptyCompletion
+        self.lastMismatchAt = lastMismatchAt
+        self.invalidationReason = invalidationReason
+        self.invalidatedAt = invalidatedAt
     }
 }
 

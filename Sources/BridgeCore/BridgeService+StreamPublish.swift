@@ -142,7 +142,7 @@ extension BridgeService {
     }
 
     func handleStreamPublish(_ message: MessageItem) async throws {
-        let config = try stores.config.load()
+        let config = try configProvider.load()
         let replySink = makeReplySink(config)
         if !message.attachments.isEmpty {
             try updateStreamPublishRecord(guid: message.guid) { record in

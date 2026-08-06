@@ -581,7 +581,8 @@ struct RuntimeMetricsTests {
         #expect(metrics.cumulativeTickDurationNanoseconds == 50)
         #expect(metrics.maximumTickDurationNanoseconds == 50)
         #expect(metrics.stateSaveAttempts > 0)
-        #expect(metrics.stateWrites == metrics.stateSaveAttempts)
+        #expect(metrics.stateWrites < metrics.stateSaveAttempts)
+        #expect(metrics.stateWrites + metrics.stateSkippedUnchangedWrites == metrics.stateSaveAttempts)
         #expect(!FileManager.default.fileExists(atPath: metricsDirectory.appendingPathComponent("helper-501.json").path))
     }
 }

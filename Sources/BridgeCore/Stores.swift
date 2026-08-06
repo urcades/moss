@@ -52,6 +52,7 @@ package func defaultBridgeConfig(paths: RuntimePaths, codexCommand: String? = ni
         longTaskProgressIntervalMs: BridgeConstants.defaultLongTaskProgressIntervalMs,
         activeJobAckEnabled: true,
         activeJobAckText: BridgeConstants.defaultActiveJobAckText,
+        automationScanMode: nil,
         permissionBroker: defaultPermissionBrokerConfig()
     )
 }
@@ -171,6 +172,9 @@ package func validateConfig(_ config: BridgeConfig) throws {
     if let idleMax = config.pollIdleMaxIntervalMs, idleMax < config.pollIntervalMs {
         throw StoreError.validation("Config field pollIdleMaxIntervalMs must be greater than or equal to pollIntervalMs.")
     }
+    if let mode = config.automationScanMode, AutomationScanMode(rawValue: mode) == nil {
+        throw StoreError.validation("Config field automationScanMode must be one of legacy, shadow, cursor.")
+    }
 }
 
 package extension BridgeConfig {
@@ -192,6 +196,9 @@ package extension BridgeConfig {
     var effectivePollIdleBackoffEnabled: Bool { pollIdleBackoffEnabled ?? true }
     var effectivePollIdleMaxIntervalMs: Int { pollIdleMaxIntervalMs ?? BridgeConstants.defaultPollIdleMaxIntervalMs }
     var effectiveAutomationStaleAfterMs: Int { automationStaleAfterMs ?? BridgeConstants.defaultAutomationStaleAfterMs }
+    var effectiveAutomationScanMode: AutomationScanMode {
+        automationScanMode.flatMap(AutomationScanMode.init(rawValue:)) ?? .legacy
+    }
 
     mutating func syncTrustedSenders(_ senders: [String]) {
         let normalized = normalizedTrustedSenderList(senders)
@@ -252,8 +259,17 @@ package final class JSONFileStore<Value: Codable>: @unchecked Sendable {
     }
 
     package func save(_ value: Value) throws {
+        _ = try save(value, recordsMetrics: true)
+    }
+
+    @discardableResult
+    internal func saveIfChangedUnmetered(_ value: Value) throws -> Bool {
+        try save(value, recordsMetrics: false)
+    }
+
+    private func save(_ value: Value, recordsMetrics: Bool) throws -> Bool {
         let recordsStateSave = value is BridgeState
-        if recordsStateSave { metrics.recordStateSaveAttempt() }
+        if recordsStateSave && recordsMetrics { metrics.recordStateSaveAttempt() }
         writeLock.lock()
         defer { writeLock.unlock() }
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -265,6 +281,10 @@ package final class JSONFileStore<Value: Codable>: @unchecked Sendable {
             valueToWrite = value
         }
         let data = try JSONEncoder.pretty.encode(valueToWrite)
+        if let existingData = try? Data(contentsOf: url), existingData == data {
+            if recordsStateSave && recordsMetrics { metrics.recordStateSaveSkippedUnchanged() }
+            return false
+        }
         let tmp = url.deletingLastPathComponent().appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
         try data.write(to: tmp, options: .atomic)
         if FileManager.default.fileExists(atPath: url.path) {
@@ -272,7 +292,8 @@ package final class JSONFileStore<Value: Codable>: @unchecked Sendable {
         } else {
             try FileManager.default.moveItem(at: tmp, to: url)
         }
-        if recordsStateSave { metrics.recordStateWrite() }
+        if recordsStateSave && recordsMetrics { metrics.recordStateWrite() }
+        return true
     }
 
     @discardableResult
@@ -352,9 +373,40 @@ private func mergeBridgeStateForConcurrentSave(incoming: BridgeState, existing: 
         incoming: incoming.codexSurfaceCheck,
         existing: existing.codexSurfaceCheck
     )
+    let cursors = mergeAutomationScanCursors(
+        incoming: incoming.automationScanCursors ?? [:],
+        existing: existing.automationScanCursors ?? [:]
+    )
+    merged.automationScanCursors = cursors.isEmpty ? nil : cursors
     // Legacy decode-only carriers (activeJob, pendingBatch, codexSession
     // session fields) simply ride along on the incoming side: nothing writes
     // them post-migration, so forward-bias is trivially correct.
+    return merged
+}
+
+private func mergeAutomationScanCursors(
+    incoming: [String: AutomationScanCursor],
+    existing: [String: AutomationScanCursor]
+) -> [String: AutomationScanCursor] {
+    var merged = existing
+    for (automationId, candidate) in incoming {
+        guard let prior = existing[automationId] else {
+            merged[automationId] = candidate
+            continue
+        }
+        if candidate.rolloutIdentity == prior.rolloutIdentity {
+            if prior.invalidatedAt != nil && candidate.invalidatedAt == nil && candidate.updatedAt >= (prior.invalidatedAt ?? prior.updatedAt) {
+                merged[automationId] = candidate
+            } else if candidate.invalidatedAt != nil && candidate.updatedAt >= prior.updatedAt {
+                merged[automationId] = candidate
+            } else if candidate.committedByteOffset > prior.committedByteOffset ||
+                (candidate.committedByteOffset == prior.committedByteOffset && candidate.updatedAt >= prior.updatedAt) {
+                merged[automationId] = candidate
+            }
+        } else if candidate.updatedAt >= prior.updatedAt {
+            merged[automationId] = candidate
+        }
+    }
     return merged
 }
 
