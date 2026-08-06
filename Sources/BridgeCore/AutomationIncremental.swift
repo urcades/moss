@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 package struct AutomationRolloutFileMetadata: Equatable, Sendable {
@@ -5,12 +6,20 @@ package struct AutomationRolloutFileMetadata: Equatable, Sendable {
     package var size: UInt64
     package var modificationStamp: UInt64
     package var changeStamp: UInt64
+    package var membershipFingerprint: String?
 
-    package init(identity: String, size: UInt64, modificationStamp: UInt64, changeStamp: UInt64 = 0) {
+    package init(
+        identity: String,
+        size: UInt64,
+        modificationStamp: UInt64,
+        changeStamp: UInt64 = 0,
+        membershipFingerprint: String? = nil
+    ) {
         self.identity = identity
         self.size = size
         self.modificationStamp = modificationStamp
         self.changeStamp = changeStamp
+        self.membershipFingerprint = membershipFingerprint
     }
 }
 
@@ -52,16 +61,25 @@ package final class LocalAutomationRolloutFileSystem: AutomationRolloutFileSyste
         guard var metadata = try metadata(for: directory) else { return nil }
         // Directory timestamps are not a sufficient membership token on every
         // supported file system (their resolution can be coarser than a scan).
-        // Fold the immediate, path-free entry names into the change stamp so a
-        // post-scan check detects a create/remove/rename in a watched directory.
-        let entries = try FileManager.default.contentsOfDirectory(atPath: directory.path).sorted()
-        var membership = Data()
-        for entry in entries {
-            membership.append(contentsOf: entry.utf8)
-            membership.append(0)
+        // Include the complete descendant membership so changes in nested
+        // directories cannot evade a stable-snapshot check between discovery
+        // and parsing. Only the digest survives this call; no path is persisted.
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .isRegularFileKey, .isSymbolicLinkKey]
+        let enumerator = FileManager.default.enumerator(
+            at: directory,
+            includingPropertiesForKeys: Array(keys),
+            options: [.skipsHiddenFiles]
+        )
+        var entries: [String] = []
+        while let entry = enumerator?.nextObject() as? URL {
+            let values = try entry.resourceValues(forKeys: keys)
+            let kind = values.isSymbolicLink == true ? "l" : values.isDirectory == true ? "d" : values.isRegularFile == true ? "f" : "o"
+            let relative = String(entry.path.dropFirst(directory.path.count)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            entries.append("\(kind):\(relative)")
         }
+        let membership = Data(entries.sorted().joined(separator: "\u{0}").utf8)
         metadata.size = UInt64(entries.count)
-        metadata.changeStamp ^= automationBoundaryFingerprintValue(membership)
+        metadata.membershipFingerprint = automationSHA256(membership)
         return metadata
     }
 
@@ -134,7 +152,8 @@ package final class IncrementalAutomationRolloutReader: @unchecked Sendable {
             }
             if metadata.size > (cursor.observedFileSize ?? cursor.committedByteOffset),
                cursor.committedByteOffset > 0 {
-                guard let expected = cursor.committedBoundaryFingerprint,
+                guard cursor.continuityEvidenceVersion == automationContinuityEvidenceVersion,
+                      let expected = cursor.committedBoundaryFingerprint,
                       let boundaryLength = cursor.committedBoundaryLength,
                       boundaryLength <= cursor.committedByteOffset,
                       boundaryLength <= UInt64(Int.max) else {
@@ -152,7 +171,11 @@ package final class IncrementalAutomationRolloutReader: @unchecked Sendable {
                 }
                 auxiliaryBytesRead &+= UInt64(boundary.count)
                 guard UInt64(boundary.count) == boundaryLength,
-                      automationBoundaryFingerprint(boundary) == expected else {
+                      automationBoundaryFingerprint(
+                        boundary,
+                        committedOffset: cursor.committedByteOffset,
+                        boundaryLength: boundaryLength
+                      ) == expected else {
                     return invalid(.replacement, cursor: cursor, now: now, bytesRead: UInt64(boundary.count))
                 }
             }
@@ -240,7 +263,7 @@ package final class IncrementalAutomationRolloutReader: @unchecked Sendable {
         next.pendingFragmentSize = UInt64(data.count - completeCount)
         next.rolloutSessionId = sessionId
         next.pendingAutomationId = pendingAutomationId
-        let boundaryLength = min(next.committedByteOffset, 64)
+        let boundaryLength = min(next.committedByteOffset, automationContinuityBoundaryLength)
         if boundaryLength > 0 {
             do {
                 let boundary = try fileSystem.read(
@@ -253,7 +276,12 @@ package final class IncrementalAutomationRolloutReader: @unchecked Sendable {
                 }
                 auxiliaryBytesRead &+= UInt64(boundary.count)
                 next.committedBoundaryLength = boundaryLength
-                next.committedBoundaryFingerprint = automationBoundaryFingerprint(boundary)
+                next.committedBoundaryFingerprint = automationBoundaryFingerprint(
+                    boundary,
+                    committedOffset: next.committedByteOffset,
+                    boundaryLength: boundaryLength
+                )
+                next.continuityEvidenceVersion = automationContinuityEvidenceVersion
             } catch {
                 return invalid(.unavailable, cursor: cursor, now: now, bytesRead: auxiliaryBytesRead + UInt64(data.count))
             }
@@ -285,17 +313,25 @@ package final class IncrementalAutomationRolloutReader: @unchecked Sendable {
     }
 }
 
-private func automationBoundaryFingerprint(_ data: Data) -> String {
-    String(automationBoundaryFingerprintValue(data), radix: 16)
+private let automationContinuityEvidenceVersion = 2
+private let automationContinuityBoundaryLength: UInt64 = 4_096
+
+private func automationBoundaryFingerprint(
+    _ data: Data,
+    committedOffset: UInt64,
+    boundaryLength: UInt64
+) -> String {
+    var evidence = Data("codex-automation-continuity-v2\u{0}".utf8)
+    for value in [committedOffset, boundaryLength] {
+        var bigEndian = value.bigEndian
+        withUnsafeBytes(of: &bigEndian) { evidence.append(contentsOf: $0) }
+    }
+    evidence.append(data)
+    return automationSHA256(evidence)
 }
 
-private func automationBoundaryFingerprintValue(_ data: Data) -> UInt64 {
-    var hash: UInt64 = 14_695_981_039_346_656_037
-    for byte in data {
-        hash ^= UInt64(byte)
-        hash &*= 1_099_511_628_211
-    }
-    return hash
+private func automationSHA256(_ data: Data) -> String {
+    SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
 }
 
 internal let automationCursorAuthorityDelay: TimeInterval = 48 * 60 * 60

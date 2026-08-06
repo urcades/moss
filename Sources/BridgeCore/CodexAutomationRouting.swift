@@ -323,6 +323,11 @@ package func forwardCompletedAutomationRunsOnce(
             } else {
                 _ = try await replySink.sendReply(recipient: route.recipient, service: route.service, text: run.message)
             }
+        } catch let error as OutboundPostTransportPersistenceError {
+            // The transport already accepted this delivery. The pre-send
+            // watermark remains the at-most-once authority; rolling it back
+            // here would duplicate the message after restart.
+            throw error
         } catch {
             try rollBackAutomationDeliveryWatermark(applyMutation: applyMutation, priorRoute: route, failedRun: run, attemptedDeliveredAt: deliveredAt)
             throw error
@@ -475,6 +480,7 @@ private func incrementalAutomationScan(
     var filesOpened = 0
     var identitiesRead = Set<String>()
     var bootstrapCompletionStamps: [String: String] = [:]
+    var bootstrapAuthorityUnavailable = false
 
     for route in routes {
         guard let cursor = cursors[route.automationId], cursor.invalidatedAt == nil else { continue }
@@ -502,7 +508,10 @@ private func incrementalAutomationScan(
         comparableIds.insert(route.automationId)
         runs.append(contentsOf: result.runs)
         for run in result.runs where run.automationId != route.automationId {
-            nextCursors[run.automationId] = next
+            nextCursors[run.automationId] = cursorByTransferringParserContinuity(
+                from: next,
+                preservingEvidenceFrom: nextCursors[run.automationId]
+            )
         }
     }
 
@@ -524,9 +533,11 @@ private func incrementalAutomationScan(
         if let priorObservation,
            priorObservation.routeSetFingerprint == routeFingerprint,
            priorObservation.classification != IncrementalAutomationReadClassification.valid.rawValue,
+           priorObservation.classification != IncrementalAutomationReadClassification.unavailable.rawValue,
            priorObservation.observedFileSize == metadata.size,
            priorObservation.observedModificationStamp == metadata.modificationStamp,
            priorObservation.observedChangeStamp == metadata.changeStamp {
+            bootstrapAuthorityUnavailable = true
             continue
         }
         let result = reader.read(
@@ -539,6 +550,7 @@ private func incrementalAutomationScan(
         bytesRead &+= result.bytesRead
         if result.bytesRead > 0 { filesOpened += 1 }
         guard result.classification == .valid, let next = result.cursor else {
+            bootstrapAuthorityUnavailable = true
             nextObservations[metadata.identity] = automationObservation(
                 metadata: metadata,
                 cursor: result.cursor,
@@ -563,7 +575,10 @@ private func incrementalAutomationScan(
         for run in result.runs {
             let stamp = run.completedAt ?? ""
             if bootstrapCompletionStamps[run.automationId] == nil || stamp >= (bootstrapCompletionStamps[run.automationId] ?? "") {
-                nextCursors[run.automationId] = next
+                nextCursors[run.automationId] = cursorByTransferringParserContinuity(
+                    from: next,
+                    preservingEvidenceFrom: nextCursors[run.automationId]
+                )
                 bootstrapCompletionStamps[run.automationId] = stamp
             }
             if cursors[run.automationId] == nil {
@@ -577,6 +592,10 @@ private func incrementalAutomationScan(
         retaining: Set(snapshot.metadata.values.map(\.identity)),
         now: now
     )
+    if bootstrapAuthorityUnavailable {
+        authoritativeIds.removeAll()
+        comparableIds.removeAll()
+    }
     metrics.recordAutomationScan(filesEnumerated: candidateCount, filesOpened: filesOpened, rolloutBytesRead: bytesRead)
     return IncrementalAutomationScan(
         scan: CodexAutomationScanResult(
@@ -592,6 +611,31 @@ private func incrementalAutomationScan(
     )
 }
 
+private func cursorByTransferringParserContinuity(
+    from source: AutomationScanCursor,
+    preservingEvidenceFrom target: AutomationScanCursor?
+) -> AutomationScanCursor {
+    var projected = source
+    guard let target, target.rolloutIdentity == source.rolloutIdentity else {
+        projected.discoveredAt = source.updatedAt
+        projected.matchWindowStartedAt = nil
+        projected.lastMatchAt = nil
+        projected.lastMismatchAt = nil
+        projected.matchedNonemptyCompletion = false
+        projected.invalidationReason = nil
+        projected.invalidatedAt = nil
+        return projected
+    }
+    projected.discoveredAt = target.discoveredAt
+    projected.matchWindowStartedAt = target.matchWindowStartedAt
+    projected.lastMatchAt = target.lastMatchAt
+    projected.lastMismatchAt = target.lastMismatchAt
+    projected.matchedNonemptyCompletion = target.matchedNonemptyCompletion
+    projected.invalidationReason = target.invalidationReason
+    projected.invalidatedAt = target.invalidatedAt
+    return projected
+}
+
 private func automationCursor(from observation: AutomationRolloutObservation) -> AutomationScanCursor {
     AutomationScanCursor(
         rolloutIdentity: observation.rolloutIdentity,
@@ -604,6 +648,7 @@ private func automationCursor(from observation: AutomationRolloutObservation) ->
         observedChangeStamp: observation.observedChangeStamp,
         committedBoundaryFingerprint: observation.committedBoundaryFingerprint,
         committedBoundaryLength: observation.committedBoundaryLength,
+        continuityEvidenceVersion: observation.continuityEvidenceVersion,
         rolloutSessionId: observation.rolloutSessionId,
         pendingAutomationId: observation.pendingAutomationId
     )
@@ -624,6 +669,7 @@ private func automationObservation(
         observedChangeStamp: metadata.changeStamp,
         committedBoundaryFingerprint: cursor?.committedBoundaryFingerprint,
         committedBoundaryLength: cursor?.committedBoundaryLength,
+        continuityEvidenceVersion: cursor?.continuityEvidenceVersion,
         rolloutSessionId: cursor?.rolloutSessionId,
         pendingAutomationId: cursor?.pendingAutomationId,
         classification: classification.rawValue,

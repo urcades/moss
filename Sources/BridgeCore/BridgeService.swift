@@ -10,6 +10,19 @@ package struct CriticalStatePersistenceError: Error, CustomStringConvertible, Se
     }
 }
 
+/// The external transport returned success, but recording that accepted send
+/// failed afterward. Callers must surface the persistence failure without
+/// retrying or rolling back a pre-send at-most-once watermark.
+package struct OutboundPostTransportPersistenceError: Error, CustomStringConvertible, Sendable {
+    package let description: String
+    package let criticalPersistenceError: CriticalStatePersistenceError?
+
+    package init(_ error: Error) {
+        description = "Outbound transport succeeded, but post-send persistence failed: \(error)"
+        criticalPersistenceError = error as? CriticalStatePersistenceError
+    }
+}
+
 private let notesToSelfThreadKey = "notes-to-self"
 private let notesToSelfDisplayName = "Notes to Self"
 
@@ -1468,6 +1481,13 @@ package final class BridgeService: @unchecked Sendable {
                 session.lastErrorAt = nil
                 state.codexSession = session
             }
+        } catch let error as OutboundPostTransportPersistenceError {
+            if let critical = error.criticalPersistenceError {
+                reportCriticalPersistenceFailure(critical)
+            } else {
+                logBridgeServiceWarning(error.description)
+            }
+            return
         } catch let error as CodexBackendFailure {
             // Mirror the generic catch's cancellation detection: a /cancel
             // that already cleared the job (or marked it canceling) must not
@@ -1596,6 +1616,8 @@ package final class BridgeService: @unchecked Sendable {
             for attachment in outgoing.attachments {
                 do {
                     try await sendAttachmentRecording(replySink, recipient: recipient, service: service, filePath: attachment, threadKey: threadKey)
+                } catch let error as OutboundPostTransportPersistenceError {
+                    throw error
                 } catch {
                     throw StoreError.validation("Could not send attachment \(attachment): \(error)")
                 }
@@ -1626,8 +1648,12 @@ package final class BridgeService: @unchecked Sendable {
             try recordOutboundSendFailed(attemptId: attemptId, error: error, retryable: true)
             throw error
         }
-        try recordOutboundSendCompleted(attemptId: attemptId, evidence: evidence)
-        try indexSentMessageGuid(evidence: evidence, threadKey: threadKey, kind: kind)
+        do {
+            try recordOutboundSendCompleted(attemptId: attemptId, evidence: evidence)
+            try indexSentMessageGuid(evidence: evidence, threadKey: threadKey, kind: kind)
+        } catch {
+            throw OutboundPostTransportPersistenceError(error)
+        }
         return evidence.dbGuid
     }
 
@@ -1640,9 +1666,13 @@ package final class BridgeService: @unchecked Sendable {
             try recordOutboundSendFailed(attemptId: attemptId, error: error, retryable: true)
             throw error
         }
-        try recordOutboundSendCompleted(attemptId: attemptId, evidence: evidence)
-        try recordOutboundMediaRef(recipient: recipient, service: service, filePath: filePath, evidence: evidence)
-        try indexSentMessageGuid(evidence: evidence, threadKey: threadKey, kind: .reply)
+        do {
+            try recordOutboundSendCompleted(attemptId: attemptId, evidence: evidence)
+            try recordOutboundMediaRef(recipient: recipient, service: service, filePath: filePath, evidence: evidence)
+            try indexSentMessageGuid(evidence: evidence, threadKey: threadKey, kind: .reply)
+        } catch {
+            throw OutboundPostTransportPersistenceError(error)
+        }
     }
 
     private func indexSentMessageGuid(evidence: OutboundDeliveryEvidence, threadKey: String?, kind: SentMessageKind) throws {

@@ -8,11 +8,11 @@ internal struct StrictFileMetadata: Equatable, Sendable {
     var changeStamp: UInt64
 }
 
-internal func strictFileMetadata(at url: URL) throws -> StrictFileMetadata? {
+internal func strictFileMetadata(at url: URL, followSymbolicLinks: Bool = false) throws -> StrictFileMetadata? {
     var value = stat()
     let result = url.withUnsafeFileSystemRepresentation { path in
         guard let path else { return Int32(-1) }
-        return lstat(path, &value)
+        return followSymbolicLinks ? stat(path, &value) : lstat(path, &value)
     }
     if result != 0 {
         if errno == ENOENT { return nil }

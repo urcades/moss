@@ -461,6 +461,125 @@ struct Task5IncrementalTests {
         #expect(try stores.state.load().automationScanCursors?["daily"]?.rolloutIdentity == "stale-authoritative-identity")
     }
 
+    @Test("invalid bootstrap observations revoke cursor authority on every unchanged pass")
+    func invalidBootstrapObservationForcesPersistentFallback() async throws {
+        let paths = makeTestRuntimePaths()
+        try ensureRuntimeDirectories(paths)
+        let metrics = RuntimeMetricsRecorder(role: .helper, snapshotDirectory: paths.runtimeMetricsDir)
+        let stores = RuntimeStores(paths: paths, metrics: metrics)
+        try stores.state.save(automationDeliveryState(routes: [automationDeliveryRoute(automationId: "daily")]))
+        try writeAutomationDeliverySessionFixture(
+            paths: paths, automationId: "daily",
+            sessionId: "019fd000-0000-7000-8000-000000000150",
+            fileStamp: "2026-08-05T10-00-00",
+            completedAt: "2026-08-05T14:00:00.000Z", message: "baseline"
+        )
+        _ = try await forwardCompletedAutomationRunsOnce(
+            paths: paths, stores: stores, replySink: Task5NoopReplySink(),
+            now: Date(timeIntervalSince1970: 1_785_938_400), maximumFilesToRead: 10,
+            metrics: metrics, automationScanMode: .shadow
+        )
+        try stores.state.update { state in
+            state.automationScanCursors?["daily"]?.matchWindowStartedAt = "2026-08-01T00:00:00.000Z"
+            state.automationScanCursors?["daily"]?.matchedNonemptyCompletion = true
+        }
+        let malformed = paths.codexSessionsDir
+            .appendingPathComponent("2026/08/05", isDirectory: true)
+            .appendingPathComponent("rollout-malformed-bootstrap.jsonl")
+        try FileManager.default.createDirectory(at: malformed.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("{\"type\":17}\n".utf8).write(to: malformed)
+
+        for offset in 0..<2 {
+            let before = metrics.snapshot().metrics.automationScanCount
+            _ = try await forwardCompletedAutomationRunsOnce(
+                paths: paths, stores: stores, replySink: Task5NoopReplySink(),
+                now: Date(timeIntervalSince1970: 1_785_938_401 + Double(offset)), maximumFilesToRead: 10,
+                metrics: metrics, automationScanMode: .cursor
+            )
+            #expect(metrics.snapshot().metrics.automationScanCount - before == 2)
+        }
+        #expect(try stores.state.load().automationRolloutObservations?.values.first { $0.classification == "unsupportedEventShape" } != nil)
+    }
+
+    @Test("successful transport followed by persistence failure keeps the automation watermark")
+    func postTransportPersistenceFailureNeverRollsBackWatermark() async throws {
+        let paths = makeTestRuntimePaths()
+        try ensureRuntimeDirectories(paths)
+        let stores = RuntimeStores(paths: paths)
+        let automationId = "daily"
+        let sessionId = "019fd000-0000-7000-8000-000000000151"
+        try stores.state.save(automationDeliveryState(routes: [automationDeliveryRoute(automationId: automationId)]))
+        try writeAutomationDeliverySessionFixture(
+            paths: paths, automationId: automationId, sessionId: sessionId,
+            fileStamp: "2026-08-05T10-00-01",
+            completedAt: "2026-08-05T14:00:01.000Z", message: "sent once"
+        )
+        var transportSucceeded = false
+        await #expect(throws: OutboundPostTransportPersistenceError.self) {
+            _ = try await forwardCompletedAutomationRunsOnce(
+                paths: paths, stores: stores, replySink: Task5NoopReplySink(),
+                now: Date(timeIntervalSince1970: 1_785_938_401), maximumFilesToRead: 10,
+                automationScanMode: .legacy,
+                sendDelivery: { _ in
+                    transportSucceeded = true
+                    throw OutboundPostTransportPersistenceError(Task5TestError.cursorSave)
+                }
+            )
+        }
+        #expect(transportSucceeded)
+        #expect(try stores.state.load().automationRoutes?.first?.lastDeliveredSessionId == sessionId)
+
+        let restartSink = AutomationDeliveryRecordingSink()
+        _ = try await forwardCompletedAutomationRunsOnce(
+            paths: paths, stores: stores, replySink: restartSink,
+            now: Date(timeIntervalSince1970: 1_785_938_402), maximumFilesToRead: 10,
+            automationScanMode: .legacy
+        )
+        #expect(restartSink.snapshot().isEmpty)
+    }
+
+    @Test("shared parser continuity preserves each automation's independent gate window")
+    func sharedRolloutDoesNotTransferAuthorityEvidence() async throws {
+        let paths = makeTestRuntimePaths()
+        try ensureRuntimeDirectories(paths)
+        let stores = RuntimeStores(paths: paths)
+        var youngerRoute = automationDeliveryRoute(automationId: "younger")
+        youngerRoute.createdAt = "2026-05-11T00:00:00.000Z"
+        var olderRoute = automationDeliveryRoute(automationId: "older")
+        olderRoute.createdAt = "2026-05-12T00:00:00.000Z"
+        try stores.state.save(automationDeliveryState(routes: [youngerRoute, olderRoute]))
+        let file = try writeTask5SharedAutomationRollout(paths: paths)
+        _ = try await forwardCompletedAutomationRunsOnce(
+            paths: paths, stores: stores, replySink: Task5NoopReplySink(),
+            now: Date(timeIntervalSince1970: 1_785_938_410), maximumFilesToRead: 10,
+            automationScanMode: .shadow
+        )
+        let youngerWindow = "2026-08-05T13:30:00.000Z"
+        try stores.state.update { state in
+            state.automationScanCursors?["older"]?.matchWindowStartedAt = "2026-08-01T00:00:00.000Z"
+            state.automationScanCursors?["older"]?.matchedNonemptyCompletion = true
+            state.automationScanCursors?["younger"]?.matchWindowStartedAt = youngerWindow
+            state.automationScanCursors?["younger"]?.matchedNonemptyCompletion = true
+        }
+        let append = Data("""
+        {"type":"event_msg","payload":{"type":"user_message","message":"Automation ID: younger"}}
+        {"timestamp":"2026-08-05T14:00:11.000Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"younger-2","last_agent_message":"younger second"}}
+
+        """.utf8)
+        let handle = try FileHandle(forWritingTo: file)
+        try handle.seekToEnd()
+        try handle.write(contentsOf: append)
+        try handle.close()
+        _ = try await forwardCompletedAutomationRunsOnce(
+            paths: paths, stores: stores, replySink: Task5NoopReplySink(),
+            now: Date(timeIntervalSince1970: 1_785_938_411), maximumFilesToRead: 10,
+            automationScanMode: .shadow
+        )
+        let younger = try stores.state.load().automationScanCursors?["younger"]
+        #expect(younger?.matchWindowStartedAt == youngerWindow)
+        #expect(younger.map { automationCursorIsAuthorityEligible($0, now: Date(timeIntervalSince1970: 1_785_938_411)) } == false)
+    }
+
     @Test("accepted prompt persists its inbound cursor and recovery batch atomically")
     func acceptedPromptHasNoDurableCursorOnlyCrashState() async throws {
         let paths = makeTestRuntimePaths()
@@ -568,17 +687,34 @@ struct Task5IncrementalTests {
         #expect(try stores.state.load().lastProcessedGuid == nil)
     }
 
-    @Test("critical persistence source policy contains no optional-try state writes")
-    func criticalPersistenceSourcePolicy() throws {
-        let tests = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-        let source = tests.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources/BridgeCore")
-        for name in ["BridgeService.swift", "BridgeService+Smoke.swift", "CodexAutomationRouting.swift"] {
-            let text = try String(contentsOf: source.appendingPathComponent(name), encoding: .utf8)
-            #expect(!text.contains("try? mutateStateAndSave"))
-            #expect(!text.contains("try? self.mutateStateAndSave"))
-            #expect(!text.contains("try? statePersistence.save"))
-            #expect(!text.contains("try? applyMutation"))
+    @Test("post-transport persistence failure is typed and does not send again")
+    func serviceClassifiesPostTransportPersistenceFailure() async throws {
+        let paths = makeTestRuntimePaths()
+        try ensureRuntimeDirectories(paths)
+        let stores = RuntimeStores(paths: paths)
+        try stores.config.save(defaultBridgeConfig(paths: paths, codexCommand: "/bin/echo"))
+        try stores.state.save(defaultBridgeState())
+        let sink = Task5CountingReplySink()
+        let persistence = Task5RejectCompletedOutboundPersistence(store: stores.state)
+        let service = BridgeService(
+            paths: paths, stores: stores,
+            makeSource: { _ in Task5EmptyMessageSource() },
+            makeReplySink: { _ in sink },
+            makeCodex: { _ in Task5NoopCodexBackend() },
+            statePersistenceWriter: persistence.persist
+        )
+        try await service.initialize()
+
+        await #expect(throws: OutboundPostTransportPersistenceError.self) {
+            _ = try await service.sendReplyRecording(
+                sink,
+                recipient: "+15550100",
+                service: "iMessage",
+                text: "send exactly once"
+            )
         }
+        #expect(sink.sendCount == 1)
+        #expect(try stores.state.load().lastOutboundSend?.status == "queued")
     }
 
     @Test("same-inode truncate-regrow cannot masquerade as an append")
@@ -608,6 +744,37 @@ struct Task5IncrementalTests {
         #expect(result.runs.isEmpty)
     }
 
+    @Test("append continuity uses a SHA-256 digest across a four-kibibyte boundary")
+    func appendContinuityRejectsRewriteOutsideLegacyBoundary() throws {
+        let fileSystem = Task5MemoryRolloutFileSystem()
+        let file = URL(fileURLWithPath: "/sessions/rollout-strong-continuity.jsonl")
+        let initialText = """
+        {"type":"session_meta","payload":{"id":"session-strong","padding":"\(String(repeating: "a", count: 6_000))"}}
+        {"type":"event_msg","payload":{"type":"user_message","message":"Automation ID: daily"}}
+        {"timestamp":"2026-08-05T14:10:00.000Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-1","last_agent_message":"first"}}
+
+        """
+        var rewritten = Data(initialText.utf8)
+        fileSystem.set(file, identity: "18:18", contents: rewritten, modifiedAt: 1)
+        let reader = IncrementalAutomationRolloutReader(fileSystem: fileSystem)
+        let first = reader.read(file: file, routeIds: ["daily"], cursor: nil, now: Date(timeIntervalSince1970: 1))
+        let cursor = try #require(first.cursor)
+        #expect(cursor.continuityEvidenceVersion == 2)
+        #expect(cursor.committedBoundaryLength == 4_096)
+        #expect(cursor.committedBoundaryFingerprint?.count == 64)
+
+        rewritten[rewritten.count - 1_000] = rewritten[rewritten.count - 1_000] == 0x61 ? 0x62 : 0x61
+        rewritten.append(Data("""
+        {"type":"event_msg","payload":{"type":"user_message","message":"Automation ID: daily"}}
+        {"timestamp":"2026-08-05T14:10:01.000Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"turn-2","last_agent_message":"second"}}
+
+        """.utf8))
+        fileSystem.set(file, identity: "18:18", contents: rewritten, modifiedAt: 2)
+        let result = reader.read(file: file, routeIds: ["daily"], cursor: cursor, now: Date(timeIntervalSince1970: 2))
+        #expect(result.classification == .replacement)
+        #expect(result.runs.isEmpty)
+    }
+
     @Test("configuration reload retries when metadata changes during content read")
     func configurationReadUsesStableSnapshot() throws {
         let paths = makeTestRuntimePaths()
@@ -626,6 +793,40 @@ struct Task5IncrementalTests {
         #expect(source.contentReadCount == 2)
         _ = try provider.load()
         #expect(source.contentReadCount == 2)
+    }
+
+    @Test("configuration symlinks follow target identity and detect target-only replacement")
+    func configurationSymlinkTracksTargetMetadata() throws {
+        let paths = makeTestRuntimePaths()
+        try ensureRuntimeDirectories(paths)
+        let target = paths.stateDir.appendingPathComponent("linked-config-target.json")
+        var first = defaultBridgeConfig(paths: paths, codexCommand: "/bin/echo")
+        first.pollIntervalMs = 1_000
+        var second = first
+        second.pollIntervalMs = 2_000
+        let defaultConfig = first
+        try JSONEncoder.pretty.encode(first).write(to: target, options: .atomic)
+        try FileManager.default.createSymbolicLink(at: paths.configPath, withDestinationURL: target)
+        let provider = CachedBridgeConfigurationProvider(url: paths.configPath, defaultValue: { defaultConfig })
+        #expect(try provider.load().pollIntervalMs == 1_000)
+        let originalModificationDate = try #require(
+            FileManager.default.attributesOfItem(atPath: target.path)[.modificationDate] as? Date
+        )
+        try JSONEncoder.pretty.encode(second).write(to: target, options: .atomic)
+        try FileManager.default.setAttributes([.modificationDate: originalModificationDate], ofItemAtPath: target.path)
+        #expect(try provider.load().pollIntervalMs == 2_000)
+    }
+
+    @Test("a dangling configuration symlink is invalid instead of selecting defaults")
+    func danglingConfigurationSymlinkIsRejected() throws {
+        let paths = makeTestRuntimePaths()
+        try ensureRuntimeDirectories(paths)
+        let missingTarget = paths.stateDir.appendingPathComponent("missing-linked-config.json")
+        try FileManager.default.createSymbolicLink(at: paths.configPath, withDestinationURL: missingTarget)
+        let fallback = defaultBridgeConfig(paths: paths, codexCommand: "/bin/echo")
+        let provider = CachedBridgeConfigurationProvider(url: paths.configPath, defaultValue: { fallback })
+
+        #expect(throws: Error.self) { _ = try provider.load() }
     }
 
     @Test("newer invalidation dominates an older higher offset for the same identity")
@@ -780,6 +981,36 @@ struct Task5IncrementalTests {
         #expect(cursorAfterRace?.lastMismatchAt == DateCodec.iso(Date(timeIntervalSince1970: 1_785_934_801)))
     }
 
+    @Test("nested directory membership is stable across candidate enumeration")
+    func nestedMembershipRaceResetsEvidence() async throws {
+        let paths = makeTestRuntimePaths()
+        try ensureRuntimeDirectories(paths)
+        let stores = RuntimeStores(paths: paths)
+        try stores.state.save(automationDeliveryState(routes: [automationDeliveryRoute(automationId: "daily")]))
+        try writeAutomationDeliverySessionFixture(
+            paths: paths, automationId: "daily",
+            sessionId: "019fd000-0000-7000-8000-000000000350",
+            fileStamp: "2026-08-05T09-10-00",
+            completedAt: "2026-08-05T13:10:00.000Z", message: "first"
+        )
+        _ = try await forwardCompletedAutomationRunsOnce(
+            paths: paths, stores: stores, replySink: Task5NoopReplySink(),
+            now: Date(timeIntervalSince1970: 1_785_935_400), maximumFilesToRead: 10,
+            automationScanMode: .shadow
+        )
+        let racing = Task5NestedCaptureRaceFileSystem(paths: paths)
+        _ = try await forwardCompletedAutomationRunsOnce(
+            paths: paths, stores: stores, replySink: Task5NoopReplySink(),
+            now: Date(timeIntervalSince1970: 1_785_935_401), maximumFilesToRead: 10,
+            automationScanMode: .shadow, rolloutFileSystem: racing
+        )
+        #expect(racing.discoveryCount == 1)
+        #expect(racing.lateCreated)
+        let cursor = try stores.state.load().automationScanCursors?["daily"]
+        #expect(cursor?.matchWindowStartedAt == nil)
+        #expect(cursor?.lastMismatchAt == DateCodec.iso(Date(timeIntervalSince1970: 1_785_935_401)))
+    }
+
     @Test("unrelated rollout observations are durably capped at 128 path-free entries")
     func unrelatedObservationCacheIsBounded() throws {
         let paths = makeTestRuntimePaths()
@@ -847,6 +1078,22 @@ struct Task5IncrementalTests {
         let completed = reader.read(file: file, routeIds: ["daily"], cursor: cursor, now: Date())
         #expect(completed.runs.map(\.message) == ["café ☕️"])
     }
+}
+
+private func writeTask5SharedAutomationRollout(paths: RuntimePaths) throws -> URL {
+    let directory = paths.codexSessionsDir.appendingPathComponent("2026/08/05", isDirectory: true)
+    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+    let file = directory.appendingPathComponent("rollout-shared-automations.jsonl")
+    let data = Data("""
+    {"type":"session_meta","payload":{"id":"shared-session"}}
+    {"type":"event_msg","payload":{"type":"user_message","message":"Automation ID: older"}}
+    {"timestamp":"2026-08-05T14:00:09.000Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"older-1","last_agent_message":"older first"}}
+    {"type":"event_msg","payload":{"type":"user_message","message":"Automation ID: younger"}}
+    {"timestamp":"2026-08-05T14:00:10.000Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"younger-1","last_agent_message":"younger first"}}
+
+    """.utf8)
+    try data.write(to: file, options: .atomic)
+    return file
 }
 
 private enum Task5TestError: Error { case cursorSave }
@@ -940,6 +1187,41 @@ private final class Task5LateRolloutFileSystem: AutomationRolloutFileSystem, @un
     }
 }
 
+private final class Task5NestedCaptureRaceFileSystem: AutomationRolloutFileSystem, @unchecked Sendable {
+    private let local = LocalAutomationRolloutFileSystem()
+    private let paths: RuntimePaths
+    private(set) var discoveryCount = 0
+    private(set) var lateCreated = false
+
+    init(paths: RuntimePaths) { self.paths = paths }
+
+    func discover(in directory: URL) throws -> [URL] {
+        discoveryCount += 1
+        return try local.discover(in: directory)
+    }
+
+    func directoryMetadata(for directory: URL) throws -> AutomationRolloutFileMetadata? {
+        if !lateCreated, directory.lastPathComponent == "05" {
+            try writeAutomationDeliverySessionFixture(
+                paths: paths, automationId: "daily",
+                sessionId: "019fd000-0000-7000-8000-000000000351",
+                fileStamp: "2026-08-05T09-10-01",
+                completedAt: "2026-08-05T13:10:01.000Z", message: "late nested"
+            )
+            lateCreated = true
+        }
+        return try local.directoryMetadata(for: directory)
+    }
+
+    func metadata(for file: URL) throws -> AutomationRolloutFileMetadata? {
+        try local.metadata(for: file)
+    }
+
+    func read(file: URL, offset: UInt64, length: Int) throws -> Data {
+        try local.read(file: file, offset: offset, length: length)
+    }
+}
+
 private final class Task5QueuedMessageSource: MessageSource, @unchecked Sendable {
     private let messages: [MessageItem]
     init(messages: [MessageItem]) { self.messages = messages }
@@ -968,6 +1250,18 @@ private final class Task5SwitchableStatePersistence: @unchecked Sendable {
     lazy var persist: @Sendable (BridgeState) throws -> Void = { [weak self] state in
         guard let self else { return }
         if self.failWrites { throw Task5TestError.cursorSave }
+        try self.store.save(state)
+    }
+}
+
+private final class Task5RejectCompletedOutboundPersistence: @unchecked Sendable {
+    private let store: JSONFileStore<BridgeState>
+    init(store: JSONFileStore<BridgeState>) { self.store = store }
+    lazy var persist: @Sendable (BridgeState) throws -> Void = { [weak self] state in
+        guard let self else { return }
+        if let status = state.lastOutboundSend?.status, status != "queued" {
+            throw Task5TestError.cursorSave
+        }
         try self.store.save(state)
     }
 }

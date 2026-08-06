@@ -28,7 +28,12 @@ package final class LocalBridgeConfigurationSource: BridgeConfigurationSource, @
     package init(url: URL) { self.url = url }
 
     package func metadata() throws -> BridgeConfigurationFileMetadata? {
-        guard let metadata = try strictFileMetadata(at: url) else { return nil }
+        guard let metadata = try strictFileMetadata(at: url, followSymbolicLinks: true) else {
+            if try strictFileMetadata(at: url) != nil {
+                throw StoreError.validation("Configuration symbolic-link target is unavailable.")
+            }
+            return nil
+        }
         return BridgeConfigurationFileMetadata(
             identity: metadata.identity,
             modificationStamp: metadata.modificationStamp,

@@ -768,6 +768,7 @@ package struct AutomationRolloutObservation: Codable, Equatable, Sendable {
     package var observedChangeStamp: UInt64
     package var committedBoundaryFingerprint: String?
     package var committedBoundaryLength: UInt64?
+    package var continuityEvidenceVersion: Int?
     package var rolloutSessionId: String?
     package var pendingAutomationId: String?
     package var classification: String
@@ -782,6 +783,7 @@ package struct AutomationRolloutObservation: Codable, Equatable, Sendable {
         observedChangeStamp: UInt64,
         committedBoundaryFingerprint: String? = nil,
         committedBoundaryLength: UInt64? = nil,
+        continuityEvidenceVersion: Int? = nil,
         rolloutSessionId: String? = nil,
         pendingAutomationId: String? = nil,
         classification: String = IncrementalAutomationReadClassification.valid.rawValue,
@@ -795,6 +797,7 @@ package struct AutomationRolloutObservation: Codable, Equatable, Sendable {
         self.observedChangeStamp = observedChangeStamp
         self.committedBoundaryFingerprint = committedBoundaryFingerprint
         self.committedBoundaryLength = committedBoundaryLength
+        self.continuityEvidenceVersion = continuityEvidenceVersion
         self.rolloutSessionId = rolloutSessionId
         self.pendingAutomationId = pendingAutomationId
         self.classification = classification
@@ -816,6 +819,7 @@ package struct AutomationScanCursor: Codable, Equatable, Sendable {
     package var observedChangeStamp: UInt64?
     package var committedBoundaryFingerprint: String?
     package var committedBoundaryLength: UInt64?
+    package var continuityEvidenceVersion: Int?
     package var pendingFragmentSize: UInt64?
     package var rolloutSessionId: String?
     package var pendingAutomationId: String?
@@ -837,6 +841,7 @@ package struct AutomationScanCursor: Codable, Equatable, Sendable {
         observedChangeStamp: UInt64? = nil,
         committedBoundaryFingerprint: String? = nil,
         committedBoundaryLength: UInt64? = nil,
+        continuityEvidenceVersion: Int? = nil,
         pendingFragmentSize: UInt64? = nil,
         rolloutSessionId: String? = nil,
         pendingAutomationId: String? = nil,
@@ -857,6 +862,7 @@ package struct AutomationScanCursor: Codable, Equatable, Sendable {
         self.observedChangeStamp = observedChangeStamp
         self.committedBoundaryFingerprint = committedBoundaryFingerprint
         self.committedBoundaryLength = committedBoundaryLength
+        self.continuityEvidenceVersion = continuityEvidenceVersion
         self.pendingFragmentSize = pendingFragmentSize
         self.rolloutSessionId = rolloutSessionId
         self.pendingAutomationId = pendingAutomationId
