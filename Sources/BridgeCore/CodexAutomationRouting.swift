@@ -241,15 +241,30 @@ package func forwardCompletedAutomationRunsOnce(
             return route.automationId
         })
         let fallbackIds = routeIds.subtracting(cursorAuthorityIds)
-        var legacy: CodexAutomationScanResult?
-        if automationScanMode == .shadow || !fallbackIds.isEmpty {
-            legacy = legacyScan(snapshot)
-        }
         let snapshotStable = automationRolloutSnapshotIsStable(
             snapshot,
             in: paths.codexSessionsDir,
             fileSystem: rolloutFileSystem
         )
+        let canReuseEmptyLegacyDecision = automationScanMode == .shadow
+            && snapshotStable
+            && incremental.scan.runs.isEmpty
+            && routeIds.isSubset(of: incremental.comparableAutomationIds)
+        var legacy: CodexAutomationScanResult?
+        if canReuseEmptyLegacyDecision {
+            // A valid cursor at the unchanged end of every routed rollout
+            // proves that no new actionable completion exists. Re-reading the
+            // full JSONL files would produce only already-watermarked history,
+            // so the authoritative legacy decision is equivalently empty.
+            legacy = CodexAutomationScanResult(
+                runs: [],
+                candidateFileCount: incremental.scan.candidateFileCount,
+                skippedFileCount: incremental.scan.skippedFileCount,
+                readFileCount: 0
+            )
+        } else if automationScanMode == .shadow || !fallbackIds.isEmpty {
+            legacy = legacyScan(snapshot)
+        }
         observationsToPersist = snapshotStable ? incremental.observations : priorObservations
         if !snapshotStable {
             // Keep the pass on the captured candidate set even after drift:

@@ -344,14 +344,24 @@ internal func automationCursorRecordingComparison(
 ) -> AutomationScanCursor {
     var next = cursor
     let stamp = DateCodec.iso(now)
-    next.updatedAt = stamp
     if matched {
+        let beginsWindow = next.matchWindowStartedAt == nil
+        let recordsFirstNonempty = nonemptyCompletion && next.matchedNonemptyCompletion != true
+        let clearsInvalidation = next.invalidationReason != nil || next.invalidatedAt != nil
+        guard beginsWindow || recordsFirstNonempty || clearsInvalidation else { return next }
+        next.updatedAt = stamp
         next.invalidationReason = nil
         next.invalidatedAt = nil
-        if next.matchWindowStartedAt == nil { next.matchWindowStartedAt = stamp }
+        if beginsWindow { next.matchWindowStartedAt = stamp }
         next.lastMatchAt = stamp
         if nonemptyCompletion { next.matchedNonemptyCompletion = true }
     } else {
+        let alreadyMismatched = next.matchWindowStartedAt == nil
+            && next.lastMatchAt == nil
+            && next.matchedNonemptyCompletion != true
+            && next.lastMismatchAt != nil
+        guard !alreadyMismatched else { return next }
+        next.updatedAt = stamp
         next.matchWindowStartedAt = nil
         next.lastMatchAt = nil
         next.matchedNonemptyCompletion = false
