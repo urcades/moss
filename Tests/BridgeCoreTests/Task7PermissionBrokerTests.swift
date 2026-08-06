@@ -85,6 +85,38 @@ struct Task7PermissionBrokerTests {
         #expect(shadow.takeDecision(at: 100_000_001).processIdentifiers == [9])
         #expect(shadow.takeDecision(at: 500_000_000).runFullScan)
     }
+
+    @Test("shadow tracker counts prompt episodes and gates event authority for seven days")
+    func shadowMissGate() {
+        let start = Date(timeIntervalSince1970: 1_000)
+        let tracker = PermissionBrokerShadowTracker(startedAt: start)
+        tracker.recordEventCandidates(["seen"])
+        tracker.recordFullScanCandidates(["seen", "missed"])
+        tracker.recordFullScanCandidates(["seen", "missed"])
+        var snapshot = tracker.snapshot(at: start.addingTimeInterval(6 * 24 * 60 * 60))
+        #expect(snapshot.observedPrompts == 2)
+        #expect(snapshot.missedPrompts == 1)
+        #expect(snapshot.missRate == 0.5)
+        #expect(!snapshot.eventAuthorityEligible)
+
+        let eligible = PermissionBrokerShadowTracker(startedAt: start)
+        for index in 0..<1_001 {
+            let fingerprint = "prompt-\(index)"
+            eligible.recordEventCandidates([fingerprint])
+            eligible.recordFullScanCandidates([fingerprint])
+            eligible.recordFullScanCandidates([])
+        }
+        snapshot = eligible.snapshot(at: start.addingTimeInterval(7 * 24 * 60 * 60))
+        #expect(snapshot.missRate == 0)
+        #expect(snapshot.eventAuthorityEligible)
+
+        let resumed = PermissionBrokerShadowTracker(
+            startedAt: snapshot.startedAt,
+            observedPrompts: snapshot.observedPrompts,
+            missedPrompts: snapshot.missedPrompts
+        ).snapshot(at: start.addingTimeInterval(8 * 24 * 60 * 60))
+        #expect(resumed == snapshot)
+    }
 }
 
 private final class Task7Clock: @unchecked Sendable {

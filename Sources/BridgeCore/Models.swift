@@ -269,8 +269,13 @@ package struct PermissionBrokerStatus: Codable, Equatable, Sendable {
     package var lastEventId: String?
     package var lastSummary: String?
     package var processId: Int32?
+    package var shadowStartedAt: String?
+    package var shadowObservedPrompts: Int?
+    package var shadowMissedPrompts: Int?
+    package var shadowMissRate: Double?
+    package var eventAuthorityEligible: Bool?
 
-    package init(running: Bool, accessibilityTrusted: Bool, mode: String, lastScanAt: String?, lastActionAt: String?, lastEventId: String?, lastSummary: String?, processId: Int32?) {
+    package init(running: Bool, accessibilityTrusted: Bool, mode: String, lastScanAt: String?, lastActionAt: String?, lastEventId: String?, lastSummary: String?, processId: Int32?, shadowStartedAt: String? = nil, shadowObservedPrompts: Int? = nil, shadowMissedPrompts: Int? = nil, shadowMissRate: Double? = nil, eventAuthorityEligible: Bool? = nil) {
         self.running = running
         self.accessibilityTrusted = accessibilityTrusted
         self.mode = mode
@@ -279,6 +284,11 @@ package struct PermissionBrokerStatus: Codable, Equatable, Sendable {
         self.lastEventId = lastEventId
         self.lastSummary = lastSummary
         self.processId = processId
+        self.shadowStartedAt = shadowStartedAt
+        self.shadowObservedPrompts = shadowObservedPrompts
+        self.shadowMissedPrompts = shadowMissedPrompts
+        self.shadowMissRate = shadowMissRate
+        self.eventAuthorityEligible = eventAuthorityEligible
     }
 }
 

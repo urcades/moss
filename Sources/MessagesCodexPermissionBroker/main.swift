@@ -41,6 +41,7 @@ private final class PermissionBroker {
     private let metrics: any RuntimeMetricsRecording
     private let statusCoordinator = PermissionBrokerStatusCoordinator()
     private let scheduler: PermissionBrokerEventScheduler
+    private let shadowTracker: PermissionBrokerShadowTracker?
     private var eventSource: BrokerAccessibilityEventSource?
     private var recentActions: [String: Date] = [:]
     private var lastKnownAccessibilityTrusted: Bool?
@@ -55,6 +56,16 @@ private final class PermissionBroker {
             pollIntervalMilliseconds: config.scanIntervalMs,
             now: DispatchTime.now().uptimeNanoseconds
         )
+        if runtimeMode == .shadow {
+            let prior = readPermissionBrokerStatus(paths: paths)
+            self.shadowTracker = PermissionBrokerShadowTracker(
+                startedAt: prior?.shadowStartedAt.flatMap(DateCodec.parse) ?? Date(),
+                observedPrompts: prior?.shadowObservedPrompts ?? 0,
+                missedPrompts: prior?.shadowMissedPrompts ?? 0
+            )
+        } else {
+            self.shadowTracker = nil
+        }
     }
 
     nonisolated func runForever(termination: RuntimeTerminationController) async {
@@ -66,20 +77,25 @@ private final class PermissionBroker {
                     var recordedEvents = false
                     if self.runtimeMode != .poll {
                         for processIdentifier in decision.processIdentifiers {
-                            self.scan(
+                            let candidates = self.scan(
                                 dryRun: false,
                                 processIdentifier: processIdentifier,
                                 observationOnly: self.runtimeMode == .shadow,
                                 receivedEvents: recordedEvents ? 0 : decision.receivedEventCount
                             )
+                            self.shadowTracker?.recordEventCandidates(candidates)
                             recordedEvents = true
                         }
                     }
                     if decision.runFullScan {
-                        self.scan(
+                        let candidates = self.scan(
                             dryRun: false,
                             receivedEvents: recordedEvents ? 0 : decision.receivedEventCount
                         )
+                        if let shadowTracker = self.shadowTracker {
+                            shadowTracker.recordFullScanCandidates(candidates)
+                            self.persistShadowStatus(shadowTracker.snapshot())
+                        }
                         recordedEvents = true
                     }
                     if !recordedEvents, decision.receivedEventCount > 0 {
@@ -92,12 +108,13 @@ private final class PermissionBroker {
         await MainActor.run { self.stopEventSource() }
     }
 
+    @discardableResult
     func scan(
         dryRun: Bool,
         processIdentifier: Int32? = nil,
         observationOnly: Bool = false,
         receivedEvents: Int = 0
-    ) {
+    ) -> Set<String> {
         var nodesVisited = 0
         var statusWriteAttempts = 0
         var statusWrites = 0
@@ -131,7 +148,7 @@ private final class PermissionBroker {
                 lastSummary: "Permission broker is disabled; Accessibility scanning is off.",
                 processId: getpid()
             ))
-            return
+            return []
         }
 
         let trusted = checkAccessibilityTrust()
@@ -147,15 +164,16 @@ private final class PermissionBroker {
         )
         guard trusted else {
             persistStatus(status)
-            return
+            return []
         }
 
         let candidates = collectPrompts(processIdentifier: processIdentifier, nodesVisited: &nodesVisited)
-        if observationOnly { return }
+        let fingerprints = Set(candidates.map { permissionPromptFingerprint($0.snapshot, buttonLabel: nil) })
+        if observationOnly { return fingerprints }
         if candidates.isEmpty {
             status.lastSummary = "No permission prompts visible."
             persistStatus(status)
-            return
+            return []
         }
 
         for candidate in candidates {
@@ -203,6 +221,7 @@ private final class PermissionBroker {
 
             if decision.shouldClick { break }
         }
+        return fingerprints
     }
 
     /// Checks Accessibility trust at the start of a scan cycle. When untrusted,
@@ -262,6 +281,17 @@ private final class PermissionBroker {
     private func stopEventSource() {
         eventSource?.stop()
         eventSource = nil
+    }
+
+    private func persistShadowStatus(_ snapshot: PermissionBrokerShadowSnapshot) {
+        guard var status = readPermissionBrokerStatus(paths: paths) else { return }
+        status.shadowStartedAt = DateCodec.iso(snapshot.startedAt)
+        status.shadowObservedPrompts = snapshot.observedPrompts
+        status.shadowMissedPrompts = snapshot.missedPrompts
+        status.shadowMissRate = snapshot.missRate
+        status.eventAuthorityEligible = snapshot.eventAuthorityEligible
+        guard statusCoordinator.shouldWrite(status) else { return }
+        try? writePermissionBrokerStatus(status, paths: paths)
     }
 
     private func promptCandidate(window: AXUIElement, ownerName: String, ownerBundleId: String?, nodesVisited: inout Int) -> PromptCandidate? {

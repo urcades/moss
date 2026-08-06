@@ -100,5 +100,63 @@ package func permissionBrokerStatusSemanticallyEqual(
         lhs.lastActionAt == rhs.lastActionAt &&
         lhs.lastEventId == rhs.lastEventId &&
         lhs.lastSummary == rhs.lastSummary &&
-        lhs.processId == rhs.processId
+        lhs.processId == rhs.processId &&
+        lhs.shadowStartedAt == rhs.shadowStartedAt &&
+        lhs.shadowObservedPrompts == rhs.shadowObservedPrompts &&
+        lhs.shadowMissedPrompts == rhs.shadowMissedPrompts &&
+        lhs.shadowMissRate == rhs.shadowMissRate &&
+        lhs.eventAuthorityEligible == rhs.eventAuthorityEligible
+}
+
+package struct PermissionBrokerShadowSnapshot: Equatable, Sendable {
+    package var startedAt: Date
+    package var observedPrompts: Int
+    package var missedPrompts: Int
+    package var missRate: Double
+    package var eventAuthorityEligible: Bool
+}
+
+package final class PermissionBrokerShadowTracker: @unchecked Sendable {
+    package static let requiredDuration: TimeInterval = 7 * 24 * 60 * 60
+    package static let maximumMissRate = 0.001
+
+    private let lock = NSLock()
+    private let startedAt: Date
+    private var eventCandidates: Set<String> = []
+    private var priorFullCandidates: Set<String> = []
+    private var observedPrompts = 0
+    private var missedPrompts = 0
+
+    package init(startedAt: Date = Date(), observedPrompts: Int = 0, missedPrompts: Int = 0) {
+        self.startedAt = startedAt
+        self.observedPrompts = max(0, observedPrompts)
+        self.missedPrompts = min(max(0, missedPrompts), max(0, observedPrompts))
+    }
+
+    package func recordEventCandidates(_ candidates: Set<String>) {
+        lock.withLock { eventCandidates.formUnion(candidates) }
+    }
+
+    package func recordFullScanCandidates(_ candidates: Set<String>) {
+        lock.withLock {
+            let newlyVisible = candidates.subtracting(priorFullCandidates)
+            observedPrompts += newlyVisible.count
+            missedPrompts += newlyVisible.subtracting(eventCandidates).count
+            eventCandidates.subtract(newlyVisible)
+            priorFullCandidates = candidates
+        }
+    }
+
+    package func snapshot(at now: Date = Date()) -> PermissionBrokerShadowSnapshot {
+        lock.withLock {
+            let rate = observedPrompts == 0 ? 0 : Double(missedPrompts) / Double(observedPrompts)
+            return PermissionBrokerShadowSnapshot(
+                startedAt: startedAt,
+                observedPrompts: observedPrompts,
+                missedPrompts: missedPrompts,
+                missRate: rate,
+                eventAuthorityEligible: now.timeIntervalSince(startedAt) >= Self.requiredDuration && observedPrompts > 0 && rate < Self.maximumMissRate
+            )
+        }
+    }
 }
