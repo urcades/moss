@@ -31,7 +31,10 @@ bridge_load_release_metadata() {
       print -u2 -- "error: APP_BUILD_NUMBER must be a nonempty decimal value; found '$APP_BUILD_NUMBER'"
       return 1
     fi
-    build_number="$APP_BUILD_NUMBER"
+    if [[ "$APP_BUILD_NUMBER" != "$build_number" ]]; then
+      print -u2 -- "error: APP_BUILD_NUMBER '$APP_BUILD_NUMBER' does not match BUILD_NUMBER '$build_number'; update BUILD_NUMBER instead of overriding release identity"
+      return 1
+    fi
   fi
 
   typeset -g BRIDGE_RELEASE_VERSION="$version"

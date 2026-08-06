@@ -14,8 +14,14 @@ bridge_load_release_metadata "$TEST_ROOT"
 [[ "$BRIDGE_RELEASE_VERSION" == "0.11.0" ]]
 [[ "$BRIDGE_RELEASE_BUILD_NUMBER" == "7" ]]
 
-APP_BUILD_NUMBER=42 bridge_load_release_metadata "$TEST_ROOT"
-[[ "$BRIDGE_RELEASE_BUILD_NUMBER" == "42" ]]
+APP_BUILD_NUMBER=7 bridge_load_release_metadata "$TEST_ROOT"
+[[ "$BRIDGE_RELEASE_BUILD_NUMBER" == "7" ]]
+
+if mismatch_build_output="$(APP_BUILD_NUMBER=42 bridge_load_release_metadata "$TEST_ROOT" 2>&1)"; then
+  print -u2 -- "expected a mismatched APP_BUILD_NUMBER to fail"
+  exit 1
+fi
+[[ "$mismatch_build_output" == *"does not match BUILD_NUMBER '7'"* ]]
 
 if invalid_build_output="$(APP_BUILD_NUMBER=invalid bridge_load_release_metadata "$TEST_ROOT" 2>&1)"; then
   print -u2 -- "expected a non-decimal APP_BUILD_NUMBER to fail"
