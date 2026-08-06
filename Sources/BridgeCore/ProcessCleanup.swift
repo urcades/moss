@@ -92,6 +92,35 @@ internal final class ProcessTreeTracker: @unchecked Sendable {
 /// Pure process-tree traversal. The caller supplies snapshots, time, sleep, and
 /// signalling; deterministic tests therefore never address a real PID.
 internal enum DirectProcessTree {
+    private static let nanosecondsPerSecond: UInt64 = 1_000_000_000
+
+    static func graceNanoseconds(for seconds: Double) -> UInt64 {
+        guard seconds > 0 else { return 0 }
+        guard seconds.isFinite else { return .max }
+
+        let wholeSecondsValue = seconds.rounded(.towardZero)
+        let maximumWholeSeconds = UInt64.max / nanosecondsPerSecond
+        guard wholeSecondsValue <= Double(maximumWholeSeconds) else { return .max }
+
+        let wholeSeconds = UInt64(wholeSecondsValue)
+        let (wholeNanoseconds, multiplicationOverflow) = wholeSeconds.multipliedReportingOverflow(
+            by: nanosecondsPerSecond
+        )
+        guard !multiplicationOverflow else { return .max }
+
+        let fractionalSeconds = seconds - wholeSecondsValue
+        let fractionalNanoseconds = UInt64(
+            (fractionalSeconds * Double(nanosecondsPerSecond)).rounded(.towardZero)
+        )
+        let (total, additionOverflow) = wholeNanoseconds.addingReportingOverflow(fractionalNanoseconds)
+        return additionOverflow ? .max : total
+    }
+
+    static func saturatingDeadline(startingAt start: UInt64, graceNanoseconds: UInt64) -> UInt64 {
+        let (deadline, overflow) = start.addingReportingOverflow(graceNanoseconds)
+        return overflow ? .max : deadline
+    }
+
     static func identity(of pid: Int32) -> ProcessIdentity? {
         snapshot(of: pid)?.identity
     }
@@ -194,16 +223,13 @@ internal enum DirectProcessTree {
             guard signal(expected, .terminate) else { return .unsafeToTerminate(pid: expected.pid) }
         }
 
-        let graceNanoseconds = UInt64(min(Double(UInt64.max), max(0, graceSeconds) * 1_000_000_000))
+        let graceNanoseconds = graceNanoseconds(for: graceSeconds)
         let startedAt = monotonicNow()
-        func elapsedNanoseconds() -> UInt64 {
-            let current = monotonicNow()
-            return current >= startedAt ? current - startedAt : 0
-        }
+        let deadline = saturatingDeadline(startingAt: startedAt, graceNanoseconds: graceNanoseconds)
         while true {
-            let elapsed = elapsedNanoseconds()
-            guard elapsed < graceNanoseconds else { break }
-            let remaining = Double(graceNanoseconds - elapsed) / 1_000_000_000
+            let currentUptime = monotonicNow()
+            guard currentUptime < deadline else { break }
+            let remaining = Double(deadline - currentUptime) / Double(nanosecondsPerSecond)
             sleep(min(max(0.001, pollIntervalSeconds), remaining))
             current = snapshots()
             status = discoverNew(current, sendTerminate: true)

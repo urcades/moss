@@ -205,6 +205,24 @@ struct Task4ProcessRunnerTests {
     }
 
     @Test
+    func crossStreamOutputHandlersRunOutsideInspectorOrderingLock() async throws {
+        let probe = CrossStreamHandlerProbe()
+        let result = try await ProcessRunner(readChunkSize: 1).run(
+            "/bin/sh",
+            ["-c", "(printf A) & (printf B >&2) & wait"],
+            timeoutMs: 2_000,
+            outputInspector: { _ in nil },
+            outputHandler: probe.handle
+        )
+
+        #expect(result.stdout == "A")
+        #expect(result.stderr == "B")
+        #expect(probe.stdout == "A")
+        #expect(probe.stderr == "B")
+        #expect(!probe.waitTimedOut)
+    }
+
+    @Test
     func cancellationBeforeLaunchThrowsCancellationErrorWithoutLaunching() async {
         let launches = LockedInvocations()
         let task = Task {
@@ -399,6 +417,49 @@ struct Task4ProcessRunnerTests {
     }
 
     @Test
+    func immediateForkAndRootExitNeverSucceedsWhileChildRetainsBothPipes() async throws {
+        let janitor = ExactProcessFixtureJanitor()
+        defer { janitor.cleanup() }
+        let pidFile = temporaryPIDFile()
+        let started = Task4LockedValue<Int32?>(nil)
+        let start = ContinuousClock.now
+        let task = Task {
+            try await ProcessRunner().run(
+                "/bin/sh",
+                ["-c", "sleep 2 & echo $! > '\(pidFile.path)'"],
+                timeoutMs: 100,
+                onStart: { pid in
+                    janitor.register(pid)
+                    started.withValue { $0 = pid }
+                }
+            )
+        }
+        let child = try await waitForPID(in: pidFile)
+        janitor.register(child)
+
+        var timedOutWithCleanup = false
+        do {
+            _ = try await task.value
+            Issue.record("A root exit must not report success while its child retains both pipes")
+        } catch let error as ProcessRunnerError {
+            switch error {
+            case .timedOut:
+                timedOutWithCleanup = true
+            case .unsafeToTerminate:
+                break
+            default:
+                Issue.record("Expected timedOut or unsafeToTerminate, got \(error)")
+            }
+        } catch {
+            Issue.record("Expected timedOut or unsafeToTerminate, got \(error)")
+        }
+
+        #expect(start.duration(to: .now) < .seconds(1))
+        if timedOutWithCleanup { #expect(await eventuallyGone(child)) }
+        _ = started.value
+    }
+
+    @Test
     func naturalExitWinsTimeoutRaceAndNoLateTimerChangesResult() async throws {
         let janitor = ExactProcessFixtureJanitor()
         defer { janitor.cleanup() }
@@ -530,6 +591,32 @@ struct Task4ProcessRunnerTests {
         )
 
         #expect(signals.values.map(\.signal) == [.terminate, .kill])
+    }
+
+    @Test(arguments: [
+        (0.0, UInt64(0)),
+        (-1.0, UInt64(0)),
+        (Double.nan, UInt64(0)),
+        (-Double.infinity, UInt64(0)),
+        (Double.infinity, UInt64.max),
+        (18_446_744_073.0, UInt64(18_446_744_073_000_000_000)),
+        (18_446_744_073.5, UInt64(18_446_744_073_500_000_000)),
+        (18_446_744_073.75, UInt64.max),
+        (18_446_744_074.0, UInt64.max),
+        (Double.greatestFiniteMagnitude, UInt64.max),
+    ])
+    func graceSecondsConvertToSaturatingNanoseconds(input: Double, expected: UInt64) {
+        #expect(DirectProcessTree.graceNanoseconds(for: input) == expected)
+    }
+
+    @Test(arguments: [
+        (UInt64(0), UInt64(0), UInt64(0)),
+        (UInt64.max - 10, UInt64(10), UInt64.max),
+        (UInt64.max - 10, UInt64(11), UInt64.max),
+        (UInt64(42), UInt64.max, UInt64.max),
+    ])
+    func monotonicDeadlineAdditionSaturates(start: UInt64, grace: UInt64, expected: UInt64) {
+        #expect(DirectProcessTree.saturatingDeadline(startingAt: start, graceNanoseconds: grace) == expected)
     }
 
     @Test
@@ -842,6 +929,36 @@ private final class FirstInspectorGate: @unchecked Sendable {
 
     func waitUntilPaused() -> Bool { paused.wait(timeout: .now() + 2) == .success }
     func resume() { release.signal() }
+}
+
+private final class CrossStreamHandlerProbe: @unchecked Sendable {
+    private let lock = NSLock()
+    private let stdoutEntered = DispatchSemaphore(value: 0)
+    private let stderrEntered = DispatchSemaphore(value: 0)
+    private var stdoutStorage = ""
+    private var stderrStorage = ""
+    private var timedOut = false
+
+    var stdout: String { lock.withLock { stdoutStorage } }
+    var stderr: String { lock.withLock { stderrStorage } }
+    var waitTimedOut: Bool { lock.withLock { timedOut } }
+
+    func handle(_ stream: ProcessOutputStream, _ chunk: String) {
+        let other: DispatchSemaphore
+        switch stream {
+        case .stdout:
+            lock.withLock { stdoutStorage += chunk }
+            stdoutEntered.signal()
+            other = stderrEntered
+        case .stderr:
+            lock.withLock { stderrStorage += chunk }
+            stderrEntered.signal()
+            other = stdoutEntered
+        }
+        if other.wait(timeout: .now() + 0.25) != .success {
+            lock.withLock { timedOut = true }
+        }
+    }
 }
 
 private struct InjectedLaunchFailure: Error {}

@@ -311,14 +311,16 @@ package final class ProcessRunner: @unchecked Sendable {
             stream: .stdout,
             chunkSize: readChunkSize,
             collector: collector,
-            group: drainGroup
+            group: drainGroup,
+            onEOF: { execution.streamDidReachEOF(.stdout) }
         )
         startDrain(
             stderrPipe.fileHandleForReading,
             stream: .stderr,
             chunkSize: readChunkSize,
             collector: collector,
-            group: drainGroup
+            group: drainGroup,
+            onEOF: { execution.streamDidReachEOF(.stderr) }
         )
 
         if let timeoutMs, timeoutMs > 0 {
@@ -389,11 +391,15 @@ package final class ProcessRunner: @unchecked Sendable {
         stream: ProcessOutputStream,
         chunkSize: Int,
         collector: ProcessOutputCollector,
-        group: DispatchGroup
+        group: DispatchGroup,
+        onEOF: @escaping @Sendable () -> Void
     ) {
         group.enter()
         DispatchQueue.global(qos: .userInitiated).async {
-            defer { group.leave() }
+            defer {
+                onEOF()
+                group.leave()
+            }
             let descriptor = handle.fileDescriptor
             var buffer = [UInt8](repeating: 0, count: chunkSize)
             while true {
@@ -502,6 +508,8 @@ private final class ProcessExecution: @unchecked Sendable {
     private var reason: ProcessTerminalReason?
     private var timeoutTimer: DispatchSourceTimer?
     private var cleanupScheduled = false
+    private var rootExited = false
+    private var drainedStreams: Set<ProcessOutputStream> = []
     private let identityProvider: @Sendable (Int32) -> ProcessIdentity?
     private var completion: ProcessRunCompletion?
 
@@ -580,12 +588,15 @@ private final class ProcessExecution: @unchecked Sendable {
         let seed = tracker?.stopAndSeed()
         lock.withLock {
             if let seed { treeSeed = seed }
-            let hasTrackedDescendant = seed?.identities.keys.contains { $0 != process?.processIdentifier } ?? false
-            if reason == nil, !hasTrackedDescendant {
-                reason = .ordinaryExit
-                timeoutTimer?.cancel()
-                timeoutTimer = nil
-            }
+            rootExited = true
+            recordOrdinaryExitIfCompleteLocked()
+        }
+    }
+
+    func streamDidReachEOF(_ stream: ProcessOutputStream) {
+        lock.withLock {
+            drainedStreams.insert(stream)
+            recordOrdinaryExitIfCompleteLocked()
         }
     }
 
@@ -610,6 +621,15 @@ private final class ProcessExecution: @unchecked Sendable {
         return true
     }
 
+    private func recordOrdinaryExitIfCompleteLocked() {
+        guard rootExited,
+              drainedStreams == Set([ProcessOutputStream.stdout, .stderr]),
+              reason == nil else { return }
+        reason = .ordinaryExit
+        timeoutTimer?.cancel()
+        timeoutTimer = nil
+    }
+
     private func startCleanup(
         process: Process,
         rootIdentity: ProcessIdentity?,
@@ -623,10 +643,12 @@ private final class ProcessExecution: @unchecked Sendable {
                 return
             }
             let preservedSeed = lock.withLock { treeSeed }
+            let cleanupSeed = preservedSeed ?? tracker?.stopAndSeed()
+            let rootWasGoneBeforeTermination = lock.withLock { rootExited } || !process.isRunning
             let status = DirectProcessTree.terminate(
                 rootPid: process.processIdentifier,
                 rootIdentity: validatedRoot,
-                seed: preservedSeed ?? tracker?.stopAndSeed(),
+                seed: cleanupSeed,
                 graceSeconds: 2,
                 signal: { identity, signal in
                     DirectProcessTree.signalIfIdentityMatches(
@@ -636,8 +658,28 @@ private final class ProcessExecution: @unchecked Sendable {
                     )
                 }
             )
-            if case .unsafeToTerminate(let pid) = status { reportUnsafeToTerminate(pid: pid) }
+            if case .unsafeToTerminate(let pid) = status {
+                reportUnsafeToTerminate(pid: pid)
+            } else if shouldReportUnattributedPipeHolder(
+                rootWasGoneBeforeTermination: rootWasGoneBeforeTermination,
+                rootPid: process.processIdentifier,
+                seed: cleanupSeed
+            ) {
+                reportUnsafeToTerminate(pid: process.processIdentifier)
+            }
         }
+    }
+
+    private func shouldReportUnattributedPipeHolder(
+        rootWasGoneBeforeTermination: Bool,
+        rootPid: Int32,
+        seed: ProcessTreeSeed?
+    ) -> Bool {
+        let completion = lock.withLock { self.completion }
+        let capturedDescendant = seed?.identities.keys.contains { $0 != rootPid } ?? false
+        return rootWasGoneBeforeTermination
+            && !capturedDescendant
+            && completion?.isPending == true
     }
 
     private func reportUnsafeToTerminate(pid: Int32) {
@@ -656,6 +698,13 @@ private enum ProcessRunCompletionValue {
 private final class ProcessRunCompletion: @unchecked Sendable {
     private let condition = NSCondition()
     private var value: ProcessRunCompletionValue?
+
+    var isPending: Bool {
+        condition.lock()
+        let pending = value == nil
+        condition.unlock()
+        return pending
+    }
 
     func complete(_ result: ProcessResult) {
         resolve(.completed(result))
@@ -712,6 +761,7 @@ private final class ProcessOutputCollector: @unchecked Sendable {
         var handlerText = ""
         var recent = ""
         var exceeded = false
+        var inspectorMessage: String?
         if inspector != nil { inspectorLock.lock() }
         lock.lock()
         switch stream {
@@ -725,14 +775,14 @@ private final class ProcessOutputCollector: @unchecked Sendable {
         if inspector != nil { recent = recentCombinedLocked(maxBytes: 64 * 1_024) }
         lock.unlock()
 
-        if !handlerText.isEmpty { handler?(stream, handlerText) }
-        if exceeded { terminalRequest(.outputLimit) }
         if let inspector {
             beforeInspectorInvocation(stream)
-            let message = inspector(recent)
+            inspectorMessage = inspector(recent)
             inspectorLock.unlock()
-            if let message { terminalRequest(.blocked(message)) }
         }
+        if !handlerText.isEmpty { handler?(stream, handlerText) }
+        if exceeded { terminalRequest(.outputLimit) }
+        if let inspectorMessage { terminalRequest(.blocked(inspectorMessage)) }
     }
 
     func finish() {
