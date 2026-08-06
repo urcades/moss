@@ -169,6 +169,9 @@ package func validateConfig(_ config: BridgeConfig) throws {
     if let rpcTimeout = config.codex.rpcTimeoutMs, rpcTimeout <= 0 {
         throw StoreError.validation("Config.codex.rpcTimeoutMs must be positive.")
     }
+    if config.codex.effectiveReuseAppServerConnections {
+        throw StoreError.validation("Config.codex.reuseAppServerConnections is unavailable in 0.11.0 because measured startup cost is below the pooling threshold; use false.")
+    }
     if let idleMax = config.pollIdleMaxIntervalMs, idleMax < config.pollIntervalMs {
         throw StoreError.validation("Config field pollIdleMaxIntervalMs must be greater than or equal to pollIntervalMs.")
     }
@@ -223,6 +226,7 @@ package extension CodexConfig {
     var effectiveSandboxPolicy: String { sandboxPolicy ?? BridgeConstants.defaultCodexSandboxPolicy }
     var effectiveApprovalPolicy: String { approvalPolicy ?? BridgeConstants.defaultCodexApprovalPolicy }
     var effectiveThreadTtlMs: Int { threadTtlMs ?? BridgeConstants.defaultThreadTtlMs }
+    var effectiveReuseAppServerConnections: Bool { reuseAppServerConnections ?? false }
 }
 
 

@@ -20,6 +20,26 @@ struct Task3CleanupTests {
     }
 
     @Test
+    func appServerConnectionReuseDefaultsOffAndDecodesExplicitly() throws {
+        let legacy = try JSONDecoder().decode(
+            CodexConfig.self,
+            from: Data(#"{"command":"/bin/echo","cwd":"/tmp"}"#.utf8)
+        )
+        #expect(legacy.effectiveReuseAppServerConnections == false)
+
+        let optedIn = try JSONDecoder().decode(
+            CodexConfig.self,
+            from: Data(#"{"command":"/bin/echo","cwd":"/tmp","reuseAppServerConnections":true}"#.utf8)
+        )
+        #expect(optedIn.effectiveReuseAppServerConnections == true)
+        var bridge = defaultBridgeConfig(paths: makeTestRuntimePaths())
+        bridge.codex = optedIn
+        #expect(throws: StoreError.self) {
+            try validateConfig(bridge)
+        }
+    }
+
+    @Test
     func attachmentPathNormalizationPreservesEachCallSiteContract() {
         let home = "/Users/fixture"
         let database = AttachmentPathSemantics.messagesDatabase(homeDirectory: home)

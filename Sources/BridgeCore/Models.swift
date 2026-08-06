@@ -58,6 +58,9 @@ package struct CodexConfig: Codable, Equatable, Sendable {
     package var approvalPolicy: String?
     package var rpcTimeoutMs: Int?
     package var threadTtlMs: Int?
+    /// Reserved compatibility switch for a future bounded app-server pool.
+    /// One-shot process isolation remains authoritative in 0.11.0.
+    package var reuseAppServerConnections: Bool? = nil
 }
 
 package struct BridgeConfig: Codable, Equatable, Sendable {
