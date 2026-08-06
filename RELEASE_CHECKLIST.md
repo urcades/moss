@@ -15,6 +15,7 @@ step and stops at the first failure: `zsh -n` syntax checks for every
 `BuildSupport/*.zsh` script, toolchain and BuildSupport behavior preflights,
 `./BuildSupport/check-version-consistency.zsh`, the deterministic package
 surface check, `swift test list`, the authoritative `swift test` suite,
+optimized metrics-overhead and native SQLite p95 performance gates,
 `./BuildSupport/build-app.zsh`, and PlistBuddy read-back of version, build,
 Git revision, and dirty metadata across the app, helper, and broker bundles.
 Release metadata overrides must match `VERSION` and `BUILD_NUMBER`; scripts

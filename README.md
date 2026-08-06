@@ -303,7 +303,9 @@ swift run codexmsgctl-swift doctor
 ```
 
 The runtime backend is app-server only. If you are debugging Codex behavior,
-start from `CodexAppServerBackend` and `CodexAppServerSupport.swift`.
+start from `CodexAppServerBackend` in `CodexAppServerClient.swift`; request,
+model, and turn-collection support now live in the adjacent responsibility
+files.
 
 The release validation checklist lives in `RELEASE_CHECKLIST.md`. Its automated
 portion can be run in one shot with `./BuildSupport/release-checks.zsh`.

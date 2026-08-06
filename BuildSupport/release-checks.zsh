@@ -16,8 +16,9 @@
 #   5. ./BuildSupport/check-package-surface.zsh
 #   6. swift test list
 #   7. swift test
-#   8. ./BuildSupport/build-app.zsh
-#   9. PlistBuddy read-back of release identity in all three bundles
+#   8. Optimized runtime-metrics and native SQLite performance gates
+#   9. ./BuildSupport/build-app.zsh
+#  10. PlistBuddy read-back of release identity in all three bundles
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -82,6 +83,11 @@ check_built_bundle_identity() {
   done
 }
 
+run_optimized_performance_gates() {
+  swift test -c release --filter 'BridgeCoreTests.RuntimeMetricsBenchmarkTests/enabledRecordingMedianOverheadStaysBelowOnePercent()' || return 1
+  swift test -c release --filter 'BridgeCoreTests.Task6NativeSQLiteTests/nativeFetchPerformanceGate()'
+}
+
 step "Toolchain preflight" "$ROOT/BuildSupport/check-toolchain.zsh"
 step "Script syntax (zsh -n BuildSupport/*.zsh)" check_script_syntax
 step "BuildSupport behavior tests" zsh "$ROOT/Tests/BuildSupportTests.zsh"
@@ -89,6 +95,7 @@ step "Version consistency" "$ROOT/BuildSupport/check-version-consistency.zsh"
 step "Package surface" "$ROOT/BuildSupport/check-package-surface.zsh"
 step "Swift test discovery" swift test list
 step "swift test" swift test
+step "Optimized performance gates" run_optimized_performance_gates
 step "Build app bundle" "$ROOT/BuildSupport/build-app.zsh"
 step "Built bundle release identity" check_built_bundle_identity
 
