@@ -1,3 +1,5 @@
+> Status: Superseded by the completed 0.4.0 aggregator work and later fixed-slice routing.
+
 # Aggregator Phase 1: Thread Registry, Concurrency, Tagging, Reply Anchoring
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.

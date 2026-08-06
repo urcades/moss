@@ -120,7 +120,8 @@ Important files:
 - `config.json`: trusted senders, Codex command/cwd, safety profile, broker config.
 - `state/state.json`: processed Messages cursor, slice registry, pending batches,
   active Codex jobs, automation routes, and persisted Codex thread ids.
-- `messages-bridge-swift.log`: helper logs.
+- `swift-helper.log`: bounded helper log.
+- `permission-broker.log`: bounded broker log.
 - `state/permission-broker/`: permission broker status and event log.
 
 ## Install Shape
@@ -133,3 +134,6 @@ The source-build installer copies the app to:
 
 On launch, the app copies the running bundle into the runtime app-support
 directory and registers LaunchAgents that point at that stable runtime copy.
+The source checkout and `.build/app` bundle are not runtime authority. Doctor
+compares built, user-installed, runtime-managed, launchd-configured, and
+running identities before a release is considered deployed.

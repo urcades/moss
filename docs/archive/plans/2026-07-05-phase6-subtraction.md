@@ -1,3 +1,5 @@
+> Status: Superseded by the completed 0.9.0 subtraction release.
+
 # Phase 6: Subtraction Pass
 
 > **For agentic workers:** REQUIRED SUB-SKILL: superpowers:subagent-driven-development or superpowers:executing-plans.

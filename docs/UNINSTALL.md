@@ -15,6 +15,11 @@ Homebrew removes only formula-managed files. Runtime config, state, logs, and
 the app-support runtime app copy are preserved unless you remove the runtime
 directories below.
 
+Removing a source checkout or `.build` directory does not stop or uninstall an
+installed bridge. Conversely, the default scripted uninstall removes both the
+user-installed and runtime-managed app bundles but deliberately preserves the
+source checkout, configuration, state, and logs.
+
 ## Scripted Uninstall
 
 Preview the uninstall:

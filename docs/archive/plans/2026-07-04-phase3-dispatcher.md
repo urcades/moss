@@ -1,3 +1,5 @@
+> Status: Superseded; the dispatcher shipped and was removed in 0.9.0.
+
 # Phase 3: Model-Based Dispatcher Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: superpowers:subagent-driven-development or superpowers:executing-plans.

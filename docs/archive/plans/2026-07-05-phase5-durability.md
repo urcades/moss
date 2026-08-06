@@ -1,3 +1,5 @@
+> Status: Superseded by the completed durability implementation.
+
 # Phase 5: Durable, Codex-Led Architecture
 
 > **For agentic workers:** REQUIRED SUB-SKILL: superpowers:subagent-driven-development or superpowers:executing-plans.

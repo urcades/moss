@@ -259,7 +259,7 @@ The Phase 3 dispatcher (`ThreadDispatch.swift`, `codex.dispatchModel`, the
 deleted in the Phase 6 subtraction. That release used sticky continuity plus
 prose orchestration; v0.10.0 supersedes it with deterministic receipt-time
 Day/Night tasks. See
-`docs/superpowers/plans/2026-07-04-phase3-dispatcher.md` for the historical
+`docs/archive/plans/2026-07-04-phase3-dispatcher.md` for the historical
 design.
 
 ## Goal 10: Automations As A Proactive Channel (Phase 4)

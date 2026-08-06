@@ -17,6 +17,8 @@ step and stops at the first failure: `zsh -n` syntax checks for every
 surface check, `swift test list`, the authoritative `swift test` suite,
 `./BuildSupport/build-app.zsh`, and PlistBuddy read-back of version, build,
 Git revision, and dirty metadata across the app, helper, and broker bundles.
+Release metadata overrides must match `VERSION` and `BUILD_NUMBER`; scripts
+reject mismatches instead of creating a misleading artifact identity.
 
 Then run the remaining checks that need a configured machine:
 
@@ -89,6 +91,8 @@ swift run codexmsgctl-swift status
     wall-clock boundary or injecting malformed Messages data.
 16. Quit and reopen the menu-bar app.
 17. Run Doctor again and confirm the bridge is still healthy.
+    Confirm built, user-installed, runtime-managed, launchd-configured, and
+    running version/build/revision/hash identities agree.
 18. Confirm helper and broker LaunchAgents remain loaded:
 
 ```sh
@@ -102,6 +106,10 @@ launchctl print "gui/$(id -u)/com.moss.MessagesCodexBridge.PermissionBroker"
     files and LaunchAgent labels.
 21. Confirm the app bundle contains `MessagesCodexBridge.icns` and Info.plist
     includes `CFBundleIconFile`.
+22. Keep `automationScanMode=legacy`, `messagesDatabaseMode=cli`, and
+    `permissionBrokerMode=poll` for the 0.11.0 package-internalization release.
+    Change only one authority per later release window and record its required
+    shadow/soak evidence before activation.
 
 ## Release Steps
 

@@ -1,3 +1,5 @@
+> Status: Superseded by the completed steering release and later fixed-slice routing.
+
 # Phase 2: Tapback Steering + Question Relay Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans. Steps use checkbox syntax.

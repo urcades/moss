@@ -1,3 +1,5 @@
+> Status: Superseded by the completed automation-channel implementation.
+
 # Phase 4: Automations as a First-Class Proactive Channel
 
 > **For agentic workers:** REQUIRED SUB-SKILL: superpowers:subagent-driven-development or superpowers:executing-plans.

@@ -7,6 +7,8 @@
 
 # Keep legacy archives outside this repo. This guard avoids accidental re-adds.
 archive/
+!docs/archive/
+!docs/archive/**
 
 # Editor and scratch noise
 *.swp

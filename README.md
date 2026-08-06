@@ -180,7 +180,28 @@ Important runtime files:
 - `state/state.json`: active session/job state.
 - `state/permission-broker/`: permission broker status and event log.
 - `Applications/MessagesCodexBridge.app`: runtime-managed app copy used by LaunchAgents.
-- `messages-bridge-swift.log`: helper logs in the logs directory.
+- `swift-helper.log`: bounded helper log in the logs directory.
+- `permission-broker.log`: bounded broker log in the logs directory.
+
+The source checkout, `.build/app` bundle, `~/Applications` installed bundle,
+Application Support runtime bundle, and currently running executables are
+distinct identities. A successful source build does not update the installed
+or running bridge. Run the installer and then Doctor; release verification is
+complete only when Doctor reports matching version, build, revision, dirty
+flag, executable hash, and launchd provenance for all applicable identities.
+
+The 0.11.0 compatibility defaults preserve 0.10.1 authority:
+
+- `automationScanMode`: `legacy` (alternatives: `shadow`, `cursor`).
+- `messagesDatabaseMode`: `cli` (alternatives: `shadow`, `native`).
+- `permissionBrokerMode`: `poll` (alternatives: `shadow`, `event`).
+- `codex.reuseAppServerConnections`: `false`; `true` is rejected because the
+  measured startup cost did not justify pooling.
+
+Switch only one authority mode in a release window. Cursor requires 48 hours
+of matching shadow decisions. Event mode requires a durable seven-day shadow
+miss rate below 0.1 percent. Native Messages access retains CLI rollback during
+its soak.
 
 ## Security And Privacy
 
