@@ -108,6 +108,39 @@ extension BridgeCoreFocusedTests {
     }
 
     @Test
+    func runtimeModeConfigurationIsOperatorAccessibleAndSafetyPreserving() throws {
+      let paths = makeTestRuntimePaths()
+      try ensureRuntimeDirectories(paths)
+      let stores = RuntimeStores(paths: paths)
+      var original = defaultBridgeConfig(paths: paths)
+      applySafetyProfile(.permissive, to: &original)
+      try stores.config.save(original)
+      let parsed = try parseCommandArgs(
+        [
+          "--automation-scan-mode", "shadow",
+          "--messages-database-mode", "shadow",
+          "--permission-broker-mode", "shadow",
+        ],
+        spec: CodexMsgCtlSpec.configure
+      )
+      let result = try applyConfigureCommand(parsed, paths: paths, stores: stores)
+      #expect(result.safetyProfile == .preserve)
+      #expect(result.config.effectiveAutomationScanMode == .shadow)
+      #expect(result.config.effectiveMessagesDatabaseMode == .shadow)
+      #expect(result.config.effectivePermissionBrokerMode == .shadow)
+      #expect(result.config.effectiveOutgoingAttachmentMode == original.effectiveOutgoingAttachmentMode)
+      #expect(result.config.effectivePermissionBroker == original.effectivePermissionBroker)
+
+      let invalid = try parseCommandArgs(
+        ["--automation-scan-mode", "fast"],
+        spec: CodexMsgCtlSpec.configure
+      )
+      #expect(throws: StoreError.self) {
+        _ = try applyConfigureCommand(invalid, paths: paths, stores: stores)
+      }
+    }
+
+    @Test
     func bundleReleaseIdentityReadsPlistHashesExecutableAndReportsSigning() throws {
       let root = FileManager.default.temporaryDirectory
         .appendingPathComponent("bridge-bundle-identity-\(UUID().uuidString)")

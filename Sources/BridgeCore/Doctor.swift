@@ -332,14 +332,12 @@ package final class Doctor: @unchecked Sendable {
         ), let pid = launchctlPID(from: output) else {
             return DoctorCheck(name: name, ok: false, detail: "No running PID for \(label).")
         }
-        guard let executablePath = processExecutablePath(pid: pid) else {
-            return DoctorCheck(name: name, ok: false, detail: "Unable to resolve executable for PID \(pid).")
-        }
-        guard let runningBundle = containingAppBundle(forExecutablePath: executablePath) else {
-            return DoctorCheck(name: name, ok: false, detail: "PID \(pid) executable is outside an app bundle: \(executablePath)")
-        }
-        let check = runtimeBundleIdentityCheck(name: name, built: builtBundle, installed: runningBundle)
-        return DoctorCheck(name: check.name, ok: check.ok, detail: "pid \(pid); executable \(executablePath); \(check.detail)")
+        return runningBundleIdentityCheck(
+            name: name,
+            pids: [pid],
+            builtBundle: builtBundle,
+            executablePath: processExecutablePath(pid:)
+        )
     }
 
     private func checkRunningAppIdentity() -> DoctorCheck {

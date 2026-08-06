@@ -116,7 +116,10 @@ internal func configureSafetyProfile(_ parsed: ParsedArgs) throws -> SafetyProfi
         }
         return profile
     }
-    if parsed.value("--codex-cwd") != nil {
+    if parsed.value("--codex-cwd") != nil
+        || parsed.value("--automation-scan-mode") != nil
+        || parsed.value("--messages-database-mode") != nil
+        || parsed.value("--permission-broker-mode") != nil {
         return .preserve
     }
     return .standard
@@ -153,6 +156,15 @@ package func applyConfigureCommand(
     if let codexCwd {
         config.codex.cwd = codexCwd
     }
+    if let mode = parsed.value("--automation-scan-mode") {
+        config.automationScanMode = mode
+    }
+    if let mode = parsed.value("--messages-database-mode") {
+        config.messagesDatabaseMode = mode
+    }
+    if let mode = parsed.value("--permission-broker-mode") {
+        config.permissionBrokerMode = mode
+    }
     try validateConfig(config)
     try stores.config.save(config)
     return ConfigureCommandResult(config: config, safetyProfile: profile)
@@ -185,7 +197,10 @@ package enum CodexMsgCtlSpec {
             CommandOption("-h"),
             CommandOption("--preserve-safety"),
             CommandOption("--safety", takesValue: true),
-            CommandOption("--codex-cwd", takesValue: true)
+            CommandOption("--codex-cwd", takesValue: true),
+            CommandOption("--automation-scan-mode", takesValue: true),
+            CommandOption("--messages-database-mode", takesValue: true),
+            CommandOption("--permission-broker-mode", takesValue: true)
         ]
     )
     package static let doctor = CommandSpec(

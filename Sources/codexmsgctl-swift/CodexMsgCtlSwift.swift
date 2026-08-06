@@ -20,7 +20,7 @@ struct CodexMsgCtlSwift {
           codexmsgctl-swift stop [--remove-plist]
           codexmsgctl-swift repair [--dry-run] [--no-replay] [--max-replay N]
           codexmsgctl-swift status
-          codexmsgctl-swift configure [--safety standard|permissive|preserve] [--preserve-safety] [--codex-cwd PATH]
+          codexmsgctl-swift configure [--safety standard|permissive|preserve] [--preserve-safety] [--codex-cwd PATH] [--automation-scan-mode legacy|shadow|cursor] [--messages-database-mode cli|shadow|native] [--permission-broker-mode poll|shadow|event]
           codexmsgctl-swift doctor [--probe-computer-use]
           codexmsgctl-swift gates [--strict]
           codexmsgctl-swift trusted-gates [--runbook] [--recipient HANDLE] [--service iMessage|SMS]
@@ -36,6 +36,9 @@ struct CodexMsgCtlSwift {
         print("""
         Usage:
           codexmsgctl-swift configure [--safety standard|permissive|preserve] [--preserve-safety] [--codex-cwd PATH]
+                                      [--automation-scan-mode legacy|shadow|cursor]
+                                      [--messages-database-mode cli|shadow|native]
+                                      [--permission-broker-mode poll|shadow|event]
 
         Safety profiles:
           standard    Restricted outgoing attachments and broker auto-clicking off.
@@ -45,6 +48,10 @@ struct CodexMsgCtlSwift {
         Codex working directory:
           --codex-cwd PATH  Use an existing absolute directory. With no safety option,
                             existing safety settings are preserved.
+
+        Runtime rollout modes:
+          Mode-only changes preserve existing safety settings. Restart the permission
+          broker after changing its mode. Authority gates still apply at runtime.
         """)
     }
 
@@ -112,6 +119,9 @@ struct CodexMsgCtlSwift {
             print("Trusted senders: \(config.effectiveTrustedSenders.isEmpty ? "none" : config.effectiveTrustedSenders.joined(separator: ", "))")
             print("Codex command: \(config.codex.command)")
             print("Codex cwd: \(config.codex.cwd)")
+            print("Automation scan mode: \(config.effectiveAutomationScanMode.rawValue)")
+            print("Messages database mode: \(config.effectiveMessagesDatabaseMode.rawValue)")
+            print("Permission broker mode: \(config.effectivePermissionBrokerMode.rawValue)")
             print("Last processed row id: \(state.lastProcessedRowId)")
             print("Last processed guid: \(state.lastProcessedGuid ?? "none")")
             let pendingBatchStatus = state.pendingBatches?.first.map { "\($0.items.count) item(s)" } ?? "none"
@@ -892,6 +902,9 @@ struct CodexMsgCtlSwift {
         print("Config updated: \(paths.configPath.path)")
         print("Safety profile: \(profile.rawValue)")
         print("Codex cwd: \(config.codex.cwd)")
+        print("Automation scan mode: \(config.effectiveAutomationScanMode.rawValue)")
+        print("Messages database mode: \(config.effectiveMessagesDatabaseMode.rawValue)")
+        print("Permission broker mode: \(config.effectivePermissionBrokerMode.rawValue)")
         print("Outgoing attachments: \(config.effectiveOutgoingAttachmentMode), roots: \(config.effectiveOutgoingAttachmentRoots.joined(separator: ", ")), extensions: \(config.effectiveOutgoingAttachmentExtensions.joined(separator: ", "))")
         let broker = config.effectivePermissionBroker
         print("Permission broker auto-clicking: \(broker.enabled ? "on" : "off"), mode: \(broker.mode)")
