@@ -32,6 +32,7 @@ package final class BridgeService: @unchecked Sendable {
     private let statePersistence: SerializedStatePersistenceCoordinator
     private let stateMutationLock = NSRecursiveLock()
     private let makeSource: (BridgeConfig) -> MessageSource
+    private let messagesDatabaseSnapshot: ((String) -> MessagesDatabaseFileSnapshot?)?
     let makeReplySink: (BridgeConfig) -> ReplySink
     let makeCodex: (BridgeConfig) -> any CodexBackend
     let makeDefaultCodex: BridgeDefaultCodexFactory
@@ -57,6 +58,7 @@ package final class BridgeService: @unchecked Sendable {
     /// In-memory rate bound for the out-of-band automation adoption scan
     /// (tick-side; the startup backfill runs unconditionally once).
     private var lastAutomationAdoptionScanAt: Date?
+    private var lastQueriedMessagesDatabaseSnapshot: MessagesDatabaseFileSnapshot?
     var state: BridgeState {
         get { stateBox.snapshot() }
         set { stateBox.replace(newValue) }
@@ -67,6 +69,7 @@ package final class BridgeService: @unchecked Sendable {
         stores: RuntimeStores? = nil,
         configProvider: (any BridgeConfigurationProviding)? = nil,
         makeSource: @escaping (BridgeConfig) -> MessageSource,
+        messagesDatabaseSnapshot: ((String) -> MessagesDatabaseFileSnapshot?)? = nil,
         makeReplySink: @escaping (BridgeConfig) -> ReplySink,
         makeCodex: @escaping (BridgeConfig) -> any CodexBackend,
         makeDefaultCodex: BridgeDefaultCodexFactory? = nil,
@@ -95,6 +98,7 @@ package final class BridgeService: @unchecked Sendable {
             self.statePersistence = SerializedStatePersistenceCoordinator(store: resolvedStores.state, metrics: metrics)
         }
         self.makeSource = makeSource
+        self.messagesDatabaseSnapshot = messagesDatabaseSnapshot
         self.makeReplySink = makeReplySink
         self.makeCodex = makeCodex
         self.makeDefaultCodex = makeDefaultCodex ?? { config, responder in
@@ -123,6 +127,7 @@ package final class BridgeService: @unchecked Sendable {
                 let database = databaseRegistry.database(path: config.messagesDbPath, mode: config.effectiveMessagesDatabaseMode, runner: runner, metrics: metrics)
                 return SQLiteMessageSource(dbPath: config.messagesDbPath, trustedSenders: config.effectiveTrustedSenders, database: database)
             },
+            messagesDatabaseSnapshot: messagesDatabaseFileSnapshot,
             makeReplySink: { config in
                 let runner = ProcessRunner(metrics: metrics)
                 let database = databaseRegistry.database(path: config.messagesDbPath, mode: config.effectiveMessagesDatabaseMode, runner: runner, metrics: metrics)
@@ -276,7 +281,12 @@ package final class BridgeService: @unchecked Sendable {
     }
 
     private func processInboundMessages(config: BridgeConfig) async throws -> Bool {
+        let databaseSnapshot = messagesDatabaseSnapshot?(config.messagesDbPath)
+        if let databaseSnapshot, databaseSnapshot == lastQueriedMessagesDatabaseSnapshot {
+            return false
+        }
         let messages = try await makeSource(config).fetchNewMessages(afterRowId: state.lastProcessedRowId)
+        if let databaseSnapshot { lastQueriedMessagesDatabaseSnapshot = databaseSnapshot }
         for message in messages {
             if isStreamPublishWaitingForMediaText(message.text) {
                 try await claimStreamPublishWaitingForMedia(message, config: config)

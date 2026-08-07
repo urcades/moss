@@ -335,6 +335,37 @@ struct Task5IncrementalTests {
         #expect(metrics.snapshot().metrics.stateWrites == baselineWrites)
     }
 
+    @Test("unchanged Messages database skips 100 idle queries and a WAL change re-enables fetching")
+    func messagesDatabaseIdleQueryGate() async throws {
+        let paths = makeTestRuntimePaths()
+        try ensureRuntimeDirectories(paths)
+        let config = defaultBridgeConfig(paths: paths, codexCommand: "/bin/echo")
+        let stores = RuntimeStores(paths: paths)
+        try stores.config.save(config)
+        var seeded = defaultBridgeState()
+        seeded.codexSurfaceCheck = CodexSurfaceCheckState(lastCheckedAt: DateCodec.iso(), lastOutcomeKind: "verified")
+        try stores.state.save(seeded)
+        let source = Task5CountingEmptyMessageSource()
+        let snapshots = Task5MessagesDatabaseSnapshotBox()
+        let service = BridgeService(
+            paths: paths,
+            stores: stores,
+            makeSource: { _ in source },
+            messagesDatabaseSnapshot: { _ in snapshots.value },
+            makeReplySink: { _ in Task5NoopReplySink() },
+            makeCodex: { _ in Task5NoopCodexBackend() }
+        )
+        try await service.initialize()
+
+        _ = try await service.tick()
+        for _ in 0..<100 { _ = try await service.tick() }
+        #expect(source.fetchCount == 1)
+
+        snapshots.advanceWAL()
+        _ = try await service.tick()
+        #expect(source.fetchCount == 2)
+    }
+
     @Test("cursor authority falls back to legacy for a replaced rollout")
     func replacementForcesLegacyAuthorityForThePass() async throws {
         let paths = makeTestRuntimePaths()
@@ -1236,6 +1267,31 @@ private enum Task5TestError: Error { case cursorSave }
 private final class Task5EmptyMessageSource: MessageSource, @unchecked Sendable {
     func initializeCursor(state: inout BridgeState) async throws {}
     func fetchNewMessages(afterRowId: Int64) async throws -> [MessageItem] { [] }
+}
+
+private final class Task5CountingEmptyMessageSource: MessageSource, @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    var fetchCount: Int { lock.withLock { count } }
+    func initializeCursor(state: inout BridgeState) async throws {}
+    func fetchNewMessages(afterRowId: Int64) async throws -> [MessageItem] {
+        lock.withLock { count += 1 }
+        return []
+    }
+}
+
+private final class Task5MessagesDatabaseSnapshotBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var walStamp: UInt64 = 1
+    var value: MessagesDatabaseFileSnapshot {
+        lock.withLock {
+            MessagesDatabaseFileSnapshot(
+                database: MessagesDatabaseFileIdentity(identity: "1:1", size: 100, modificationStamp: 1, changeStamp: 1),
+                writeAheadLog: MessagesDatabaseFileIdentity(identity: "1:2", size: walStamp, modificationStamp: walStamp, changeStamp: walStamp)
+            )
+        }
+    }
+    func advanceWAL() { lock.withLock { walStamp += 1 } }
 }
 
 private struct Task5NoopReplySink: ReplySink {
