@@ -457,13 +457,16 @@ private func collectPromptContents(
     nodesVisited += 1
     var texts: [String] = []
     var buttons: [AXButton] = []
-    let title = axString(element, kAXTitleAttribute)
-    if !title.isEmpty { texts.append(title) }
-    for attr in [kAXDescriptionAttribute, kAXValueAttribute, kAXHelpAttribute] {
-        let value = axString(element, attr)
-        if !value.isEmpty { texts.append(value) }
-    }
-    if axString(element, kAXRoleAttribute) == "AXButton" {
+    let attributes = axStrings(element, [
+        kAXTitleAttribute,
+        kAXDescriptionAttribute,
+        kAXValueAttribute,
+        kAXHelpAttribute,
+        kAXRoleAttribute,
+    ])
+    let title = attributes[0]
+    texts.append(contentsOf: attributes.prefix(4).filter { !$0.isEmpty })
+    if attributes[4] == "AXButton" {
         if !title.isEmpty {
             buttons.append(AXButton(label: title, element: element))
         }
@@ -490,6 +493,26 @@ private func axString(_ element: AXUIElement, _ attribute: String) -> String {
     if let string = value as? String { return string }
     if let number = value as? NSNumber { return number.stringValue }
     return ""
+}
+
+private func axStrings(_ element: AXUIElement, _ attributes: [String]) -> [String] {
+    var copiedValues: CFArray?
+    let result = AXUIElementCopyMultipleAttributeValues(
+        element,
+        attributes as CFArray,
+        AXCopyMultipleAttributeOptions(),
+        &copiedValues
+    )
+    guard result == .success,
+          let values = copiedValues as? [Any],
+          values.count == attributes.count else {
+        return attributes.map { axString(element, $0) }
+    }
+    return values.map { value in
+        if let string = value as? String { return string }
+        if let number = value as? NSNumber { return number.stringValue }
+        return ""
+    }
 }
 
 private extension Array where Element == String {
