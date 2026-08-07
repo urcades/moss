@@ -75,9 +75,9 @@ package final class PermissionBrokerEventScheduler: @unchecked Sendable {
 
     package init(mode: PermissionBrokerRuntimeMode, pollIntervalMilliseconds: Int, now: UInt64) {
         self.mode = mode
-        fullScanInterval = mode == .event
-            ? Self.fallbackNanoseconds
-            : UInt64(max(100, pollIntervalMilliseconds)) * 1_000_000
+        fullScanInterval = mode == .poll
+            ? UInt64(max(100, pollIntervalMilliseconds)) * 1_000_000
+            : Self.fallbackNanoseconds
         nextFullScanAt = now
     }
 

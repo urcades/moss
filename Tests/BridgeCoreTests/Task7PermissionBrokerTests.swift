@@ -126,7 +126,8 @@ struct Task7PermissionBrokerTests {
         #expect(shadow.takeDecision(at: 0).runFullScan)
         shadow.recordEvent(processIdentifier: 9, at: 1)
         #expect(shadow.takeDecision(at: 100_000_001).processIdentifiers == [9])
-        #expect(shadow.takeDecision(at: 500_000_000).runFullScan)
+        #expect(!shadow.takeDecision(at: 500_000_000).runFullScan)
+        #expect(shadow.takeDecision(at: 5_000_000_000).runFullScan)
     }
 
     @Test("shadow tracker counts prompt episodes and gates event authority for seven days")
