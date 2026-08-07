@@ -457,13 +457,8 @@ private func collectPromptContents(
     nodesVisited += 1
     var texts: [String] = []
     var buttons: [AXButton] = []
-    let attributes = axStrings(element, [
-        kAXTitleAttribute,
-        kAXDescriptionAttribute,
-        kAXValueAttribute,
-        kAXHelpAttribute,
-        kAXRoleAttribute,
-    ])
+    let contents = axPromptNodeContents(element)
+    let attributes = contents.strings
     let title = attributes[0]
     texts.append(contentsOf: attributes.prefix(4).filter { !$0.isEmpty })
     if attributes[4] == "AXButton" {
@@ -471,7 +466,7 @@ private func collectPromptContents(
             buttons.append(AXButton(label: title, element: element))
         }
     }
-    for child in axArray(element, kAXChildrenAttribute) {
+    for child in contents.children {
         let childContents = collectPromptContents(child, depth: depth + 1, nodesVisited: &nodesVisited)
         texts += childContents.texts
         buttons += childContents.buttons
@@ -513,6 +508,46 @@ private func axStrings(_ element: AXUIElement, _ attributes: [String]) -> [Strin
         if let number = value as? NSNumber { return number.stringValue }
         return ""
     }
+}
+
+private struct AXPromptNodeContents {
+    var strings: [String]
+    var children: [AXUIElement]
+}
+
+private func axPromptNodeContents(_ element: AXUIElement) -> AXPromptNodeContents {
+    let stringAttributes = [
+        kAXTitleAttribute,
+        kAXDescriptionAttribute,
+        kAXValueAttribute,
+        kAXHelpAttribute,
+        kAXRoleAttribute,
+    ]
+    let attributes = stringAttributes + [kAXChildrenAttribute]
+    var copiedValues: CFArray?
+    let result = AXUIElementCopyMultipleAttributeValues(
+        element,
+        attributes as CFArray,
+        AXCopyMultipleAttributeOptions(),
+        &copiedValues
+    )
+    guard result == .success,
+          let values = copiedValues as? [Any],
+          values.count == attributes.count else {
+        return AXPromptNodeContents(
+            strings: axStrings(element, stringAttributes),
+            children: axArray(element, kAXChildrenAttribute)
+        )
+    }
+    let strings = values.prefix(stringAttributes.count).map { value -> String in
+        if let string = value as? String { return string }
+        if let number = value as? NSNumber { return number.stringValue }
+        return ""
+    }
+    return AXPromptNodeContents(
+        strings: strings,
+        children: values.last as? [AXUIElement] ?? []
+    )
 }
 
 private extension Array where Element == String {
