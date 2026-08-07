@@ -4,6 +4,26 @@ import Testing
 
 @Suite("Task 6 native Messages SQLite", .serialized)
 struct Task6NativeSQLiteTests {
+    @Test("Codex thread index isolates automation executions from interactive tasks")
+    func codexThreadIndexIsolation() throws {
+        let root = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("codex-thread-index-\(UUID().uuidString)")
+        let sessions = root.appendingPathComponent("sessions")
+        try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let database = root.appendingPathComponent("state_5.sqlite")
+        try task6RunSQLite(database, """
+        CREATE TABLE threads(id TEXT PRIMARY KEY, source TEXT NOT NULL);
+        INSERT INTO threads VALUES('automation-run', 'exec');
+        INSERT INTO threads VALUES('interactive-task', 'vscode');
+        INSERT INTO threads VALUES('subagent-task', '{"subagent":{}}');
+        """)
+
+        #expect(codexAutomationExecutionSessionIds(sessionsDirectory: sessions) == ["automation-run"])
+        try FileManager.default.removeItem(at: database)
+        #expect(codexAutomationExecutionSessionIds(sessionsDirectory: sessions) == nil)
+    }
+
     @Test("database mode defaults to CLI and rejects unknown values")
     func modeCompatibility() throws {
         let paths = makeTestRuntimePaths()

@@ -229,6 +229,9 @@ package func forwardCompletedAutomationRunsOnce(
             routes: routes,
             cursors: priorCursors,
             observations: priorObservations,
+            bootstrapCandidateSessionIds: codexAutomationExecutionSessionIds(
+                sessionsDirectory: paths.codexSessionsDir
+            ),
             maximumFilesToRead: maximumFilesToRead,
             now: now,
             fileSystem: rolloutFileSystem,
@@ -448,6 +451,7 @@ private func incrementalAutomationScan(
     routes: [CodexAutomationRoute],
     cursors: [String: AutomationScanCursor],
     observations: [String: AutomationRolloutObservation],
+    bootstrapCandidateSessionIds: Set<String>?,
     maximumFilesToRead: Int?,
     now: Date,
     fileSystem: any AutomationRolloutFileSystem,
@@ -533,8 +537,15 @@ private func incrementalAutomationScan(
     // Bootstrap routes without a usable cursor from candidate files. This is
     // also the conservative replacement/new-rollout path; authority remains
     // legacy for that pass and the new cursor is committed only afterward.
+    let routedSessionIds = Set(cursors.values.compactMap(\.rolloutSessionId))
+    let eligibleBootstrapSessionIds = bootstrapCandidateSessionIds.map { $0.union(routedSessionIds) }
     for file in files {
         guard let metadata = metadataBefore[file], !identitiesRead.contains(metadata.identity) else { continue }
+        if let eligibleBootstrapSessionIds,
+           let sessionId = rolloutSessionId(from: file),
+           !eligibleBootstrapSessionIds.contains(sessionId) {
+            continue
+        }
         let routeFingerprint = automationRouteSetFingerprint(routeIds)
         let priorObservation = observations[metadata.identity]
         let observedCursor: AutomationScanCursor?
