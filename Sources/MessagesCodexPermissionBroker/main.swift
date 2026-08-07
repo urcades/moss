@@ -323,8 +323,9 @@ private final class PermissionBroker {
         let role = axString(window, kAXRoleAttribute)
         let subrole = axString(window, kAXSubroleAttribute)
         let title = axString(window, kAXTitleAttribute)
-        let texts = collectTexts(window, nodesVisited: &nodesVisited)
-        let buttons = collectButtons(window)
+        let contents = collectPromptContents(window, nodesVisited: &nodesVisited)
+        let texts = contents.texts
+        let buttons = contents.buttons
         let promptText = texts
             .filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
             .uniqued()
@@ -447,23 +448,19 @@ private struct AXButton {
     var element: AXUIElement
 }
 
-private func collectTexts(_ element: AXUIElement, depth: Int = 0, nodesVisited: inout Int) -> [String] {
-    guard depth < 7 else { return [] }
+private func collectPromptContents(
+    _ element: AXUIElement,
+    depth: Int = 0,
+    nodesVisited: inout Int
+) -> (texts: [String], buttons: [AXButton]) {
+    guard depth < 7 else { return ([], []) }
     nodesVisited += 1
     var texts: [String] = []
+    var buttons: [AXButton] = []
     for attr in [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute, kAXHelpAttribute] {
         let value = axString(element, attr)
         if !value.isEmpty { texts.append(value) }
     }
-    for child in axArray(element, kAXChildrenAttribute) {
-        texts += collectTexts(child, depth: depth + 1, nodesVisited: &nodesVisited)
-    }
-    return texts
-}
-
-private func collectButtons(_ element: AXUIElement, depth: Int = 0) -> [AXButton] {
-    guard depth < 7 else { return [] }
-    var buttons: [AXButton] = []
     if axString(element, kAXRoleAttribute) == "AXButton" {
         let label = axString(element, kAXTitleAttribute)
         if !label.isEmpty {
@@ -471,9 +468,11 @@ private func collectButtons(_ element: AXUIElement, depth: Int = 0) -> [AXButton
         }
     }
     for child in axArray(element, kAXChildrenAttribute) {
-        buttons += collectButtons(child, depth: depth + 1)
+        let childContents = collectPromptContents(child, depth: depth + 1, nodesVisited: &nodesVisited)
+        texts += childContents.texts
+        buttons += childContents.buttons
     }
-    return buttons
+    return (texts, buttons)
 }
 
 private func axArray(_ element: AXUIElement, _ attribute: String) -> [AXUIElement] {
