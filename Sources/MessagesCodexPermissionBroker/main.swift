@@ -457,14 +457,15 @@ private func collectPromptContents(
     nodesVisited += 1
     var texts: [String] = []
     var buttons: [AXButton] = []
-    for attr in [kAXTitleAttribute, kAXDescriptionAttribute, kAXValueAttribute, kAXHelpAttribute] {
+    let title = axString(element, kAXTitleAttribute)
+    if !title.isEmpty { texts.append(title) }
+    for attr in [kAXDescriptionAttribute, kAXValueAttribute, kAXHelpAttribute] {
         let value = axString(element, attr)
         if !value.isEmpty { texts.append(value) }
     }
     if axString(element, kAXRoleAttribute) == "AXButton" {
-        let label = axString(element, kAXTitleAttribute)
-        if !label.isEmpty {
-            buttons.append(AXButton(label: label, element: element))
+        if !title.isEmpty {
+            buttons.append(AXButton(label: title, element: element))
         }
     }
     for child in axArray(element, kAXChildrenAttribute) {
