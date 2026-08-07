@@ -1064,7 +1064,8 @@ struct Task5IncrementalTests {
             now: Date(timeIntervalSince1970: 1_785_931_301), maximumFilesToRead: 20,
             metrics: metrics, automationScanMode: .cursor
         )
-        let baseline = metrics.snapshot().metrics.automationRolloutBytesRead
+        let baseline = metrics.snapshot().metrics
+        let baselineObservations = try stores.state.load().automationRolloutObservations
         for offset in 0..<100 {
             _ = try await forwardCompletedAutomationRunsOnce(
                 paths: paths, stores: stores, replySink: Task5NoopReplySink(),
@@ -1072,8 +1073,11 @@ struct Task5IncrementalTests {
                 metrics: metrics, automationScanMode: .cursor
             )
         }
-        #expect(metrics.snapshot().metrics.automationRolloutBytesRead == baseline)
+        let after = metrics.snapshot().metrics
+        #expect(after.automationRolloutBytesRead == baseline.automationRolloutBytesRead)
+        #expect(after.stateWrites == baseline.stateWrites)
         let observations = try stores.state.load().automationRolloutObservations ?? [:]
+        #expect(try stores.state.load().automationRolloutObservations == baselineObservations)
         #expect(observations.count == 8)
         let encoded = String(decoding: try JSONEncoder.pretty.encode(observations), as: UTF8.self)
         #expect(!encoded.contains(paths.codexSessionsDir.path))

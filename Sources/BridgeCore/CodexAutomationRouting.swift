@@ -566,22 +566,24 @@ private func incrementalAutomationScan(
         if result.bytesRead > 0 { filesOpened += 1 }
         guard result.classification == .valid, let next = result.cursor else {
             bootstrapAuthorityUnavailable = true
-            nextObservations[metadata.identity] = automationObservation(
+            nextObservations[metadata.identity] = stableAutomationObservation(
                 metadata: metadata,
                 cursor: result.cursor,
                 classification: result.classification,
                 routeSetFingerprint: routeFingerprint,
+                prior: priorObservation,
                 now: now
             )
             continue
         }
         runs.append(contentsOf: result.runs)
         if result.runs.isEmpty {
-            nextObservations[metadata.identity] = automationObservation(
+            nextObservations[metadata.identity] = stableAutomationObservation(
                 metadata: metadata,
                 cursor: next,
                 classification: .valid,
                 routeSetFingerprint: routeFingerprint,
+                prior: priorObservation,
                 now: now
             )
         } else {
@@ -604,8 +606,7 @@ private func incrementalAutomationScan(
 
     nextObservations = prunedAutomationObservations(
         nextObservations,
-        retaining: Set(snapshot.metadata.values.map(\.identity)),
-        now: now
+        retaining: Set(snapshot.metadata.values.map(\.identity))
     )
     if bootstrapAuthorityUnavailable {
         authoritativeIds.removeAll()
@@ -699,6 +700,27 @@ private func automationObservation(
     )
 }
 
+private func stableAutomationObservation(
+    metadata: AutomationRolloutFileMetadata,
+    cursor: AutomationScanCursor?,
+    classification: IncrementalAutomationReadClassification,
+    routeSetFingerprint: String,
+    prior: AutomationRolloutObservation?,
+    now: Date
+) -> AutomationRolloutObservation {
+    let candidate = automationObservation(
+        metadata: metadata,
+        cursor: cursor,
+        classification: classification,
+        routeSetFingerprint: routeSetFingerprint,
+        now: now
+    )
+    guard let prior else { return candidate }
+    var normalized = prior
+    normalized.updatedAt = candidate.updatedAt
+    return normalized == candidate ? prior : candidate
+}
+
 private func automationRouteSetFingerprint(_ routeIds: Set<String>) -> String {
     automationNoncontentFingerprint(Data(routeIds.sorted().joined(separator: "\u{0}").utf8))
 }
@@ -711,13 +733,9 @@ private func automationNoncontentFingerprint(_ data: Data) -> String {
 
 private func prunedAutomationObservations(
     _ observations: [String: AutomationRolloutObservation],
-    retaining identities: Set<String>,
-    now: Date
+    retaining identities: Set<String>
 ) -> [String: AutomationRolloutObservation] {
-    let minimumDate = now.addingTimeInterval(-7 * 24 * 60 * 60)
-    let eligible = observations.filter { identity, observation in
-        identities.contains(identity) && (DateCodec.parse(observation.updatedAt) ?? now) >= minimumDate
-    }
+    let eligible = observations.filter { identity, _ in identities.contains(identity) }
     let sorted = eligible.sorted { lhs, rhs in
             lhs.value.updatedAt == rhs.value.updatedAt ? lhs.key < rhs.key : lhs.value.updatedAt > rhs.value.updatedAt
         }
