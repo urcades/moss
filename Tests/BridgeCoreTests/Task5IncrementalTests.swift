@@ -462,6 +462,44 @@ struct Task5IncrementalTests {
         #expect(after.stateWrites == baseline.stateWrites)
     }
 
+    @Test("shadow idle reuse treats a route with no rollout as a comparable empty decision")
+    func shadowModeIgnoresHistoricalRouteWithoutRollout() async throws {
+        let paths = makeTestRuntimePaths()
+        try ensureRuntimeDirectories(paths)
+        let metrics = RuntimeMetricsRecorder(role: .helper, snapshotDirectory: paths.runtimeMetricsDir)
+        let stores = RuntimeStores(paths: paths, metrics: metrics)
+        try stores.state.save(automationDeliveryState(routes: [
+            automationDeliveryRoute(automationId: "daily"),
+            automationDeliveryRoute(automationId: "historical")
+        ]))
+        _ = try writeAutomationHeartbeatThreadFixture(
+            paths: paths,
+            automationId: "daily",
+            sessionId: "019fd000-0000-7000-8000-000000000026",
+            turns: [(turnId: "turn-1", completedAt: "2026-08-05T11:00:26.000Z", message: "first")]
+        )
+        let sink = AutomationDeliveryRecordingSink()
+        _ = try await forwardCompletedAutomationRunsOnce(
+            paths: paths, stores: stores, replySink: sink,
+            now: Date(timeIntervalSince1970: 1_785_928_426), maximumFilesToRead: 10,
+            metrics: metrics, automationScanMode: .shadow
+        )
+        #expect(sink.snapshot().map(\.text) == ["first"])
+
+        let baseline = metrics.snapshot().metrics
+        for offset in 0..<100 {
+            _ = try await forwardCompletedAutomationRunsOnce(
+                paths: paths, stores: stores, replySink: Task5NoopReplySink(),
+                now: Date(timeIntervalSince1970: 1_785_928_427 + Double(offset)), maximumFilesToRead: 10,
+                metrics: metrics, automationScanMode: .shadow
+            )
+        }
+        let after = metrics.snapshot().metrics
+        #expect(after.automationRolloutBytesRead == baseline.automationRolloutBytesRead)
+        #expect(after.stateWrites == baseline.stateWrites)
+        #expect(try stores.state.load().automationScanCursors?["historical"] == nil)
+    }
+
     @Test("operator rollback to legacy ignores eligible cursor state without migration")
     func manualRollbackToLegacyNeedsNoCursorMigration() async throws {
         let paths = makeTestRuntimePaths()

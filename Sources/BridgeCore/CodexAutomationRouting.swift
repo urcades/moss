@@ -610,6 +610,12 @@ private func incrementalAutomationScan(
     if bootstrapAuthorityUnavailable {
         authoritativeIds.removeAll()
         comparableIds.removeAll()
+    } else {
+        // A complete valid pass also proves an empty incremental decision for
+        // routes that have no rollout file. Historical or inactive routes can
+        // legitimately remain in state after their rollout disappears; they
+        // must not force shadow mode to reread every unrelated JSONL forever.
+        comparableIds.formUnion(routeIds)
     }
     metrics.recordAutomationScan(filesEnumerated: candidateCount, filesOpened: filesOpened, rolloutBytesRead: bytesRead)
     return IncrementalAutomationScan(
