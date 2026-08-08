@@ -62,6 +62,138 @@ package struct PermissionBrokerScheduleDecision: Equatable, Sendable {
     package var receivedEventCount: Int
 }
 
+package struct PermissionBrokerProcessIdentity: Hashable, Sendable {
+    package var processIdentifier: Int32
+    package var startIdentity: String
+
+    package init(processIdentifier: Int32, startIdentity: String) {
+        self.processIdentifier = processIdentifier
+        self.startIdentity = startIdentity
+    }
+}
+
+package enum PermissionBrokerProcessRegistration: Equatable, Sendable {
+    case inserted
+    case unchanged
+    case replaced
+}
+
+package final class PermissionBrokerProcessRegistry: @unchecked Sendable {
+    private let lock = NSLock()
+    private var identities: [Int32: PermissionBrokerProcessIdentity] = [:]
+
+    package init() {}
+
+    package func seed(_ processes: [PermissionBrokerProcessIdentity]) {
+        lock.withLock {
+            identities = Dictionary(uniqueKeysWithValues: processes.map { ($0.processIdentifier, $0) })
+        }
+    }
+
+    package func register(_ process: PermissionBrokerProcessIdentity) -> PermissionBrokerProcessRegistration {
+        lock.withLock {
+            if identities[process.processIdentifier] == process { return .unchanged }
+            let result: PermissionBrokerProcessRegistration = identities[process.processIdentifier] == nil ? .inserted : .replaced
+            identities[process.processIdentifier] = process
+            return result
+        }
+    }
+
+    package func remove(_ process: PermissionBrokerProcessIdentity) -> Bool {
+        lock.withLock {
+            guard identities[process.processIdentifier] == process else { return false }
+            identities.removeValue(forKey: process.processIdentifier)
+            return true
+        }
+    }
+
+    package func identity(for processIdentifier: Int32) -> PermissionBrokerProcessIdentity? {
+        lock.withLock { identities[processIdentifier] }
+    }
+
+    package func processIdentifiersForFallbackScan() -> [Int32] {
+        lock.withLock { identities.keys.sorted() }
+    }
+}
+
+package enum PermissionBrokerWindowScanDecision: Equatable, Sendable {
+    case traverse
+    case reuse
+}
+
+package final class PermissionBrokerWindowFingerprintCache: @unchecked Sendable {
+    private static let maximumReuseNanoseconds: UInt64 = 30_000_000_000
+
+    private struct Entry {
+        var processIdentifier: Int32
+        var fingerprint: String
+        var lastTraversedAt: UInt64
+    }
+
+    private let lock = NSLock()
+    private let now: @Sendable () -> UInt64
+    private var entries: [String: Entry] = [:]
+
+    package init(now: @escaping @Sendable () -> UInt64 = { DispatchTime.now().uptimeNanoseconds }) {
+        self.now = now
+    }
+
+    package func decision(
+        windowKey: String,
+        processIdentifier: Int32,
+        fingerprint: String,
+        forceTraversal: Bool = false,
+        isDialogLike: Bool = false,
+        metadataValid: Bool = true
+    ) -> PermissionBrokerWindowScanDecision {
+        lock.withLock {
+            guard metadataValid else {
+                entries.removeValue(forKey: windowKey)
+                return .traverse
+            }
+            let timestamp = now()
+            let prior = entries[windowKey]
+            let unchanged = prior.map {
+                $0.processIdentifier == processIdentifier && $0.fingerprint == fingerprint
+            } ?? false
+            let expired = prior.map {
+                timestamp &- min(timestamp, $0.lastTraversedAt) >= Self.maximumReuseNanoseconds
+            } ?? true
+            let shouldTraverse = forceTraversal || isDialogLike || !unchanged || expired
+            if shouldTraverse {
+                entries[windowKey] = Entry(
+                    processIdentifier: processIdentifier,
+                    fingerprint: fingerprint,
+                    lastTraversedAt: timestamp
+                )
+            }
+            return shouldTraverse ? .traverse : .reuse
+        }
+    }
+
+    package func retain(windowKeys: Set<String>, processIdentifier: Int32) {
+        lock.withLock {
+            entries = entries.filter { key, entry in
+                entry.processIdentifier != processIdentifier || windowKeys.contains(key)
+            }
+        }
+    }
+
+    package func invalidate(processIdentifier: Int32) {
+        lock.withLock {
+            entries = entries.filter { $0.value.processIdentifier != processIdentifier }
+        }
+    }
+
+    package func invalidateAll() {
+        lock.withLock { entries.removeAll() }
+    }
+}
+
+package func permissionBrokerShouldRefreshCandidate(isCached: Bool, observationOnly: Bool) -> Bool {
+    isCached && !observationOnly
+}
+
 package final class PermissionBrokerEventScheduler: @unchecked Sendable {
     package static let coalescingNanoseconds: UInt64 = 100_000_000
     package static let fallbackNanoseconds: UInt64 = 5_000_000_000

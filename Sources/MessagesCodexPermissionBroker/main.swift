@@ -46,11 +46,13 @@ private final class PermissionBroker {
     private let metrics: any RuntimeMetricsRecording
     private let statusCoordinator = PermissionBrokerStatusCoordinator()
     private let eventDeduplicator = PermissionBrokerEventDeduplicator()
+    private let windowFingerprintCache = PermissionBrokerWindowFingerprintCache()
     private let scheduler: PermissionBrokerEventScheduler
     private let shadowTracker: PermissionBrokerShadowTracker?
     private var currentShadowSnapshot: PermissionBrokerShadowSnapshot?
     private var eventSource: BrokerAccessibilityEventSource?
     private var recentActions: [String: Date] = [:]
+    private var cachedWindowEvidence: [String: CachedPromptEvidence] = [:]
     private var lastKnownAccessibilityTrusted: Bool?
 
     init(paths: RuntimePaths, config: PermissionBrokerConfig, runtimeMode: PermissionBrokerRuntimeMode, metrics: any RuntimeMetricsRecording) {
@@ -181,7 +183,11 @@ private final class PermissionBroker {
             return []
         }
 
-        let candidates = collectPrompts(processIdentifier: processIdentifier, nodesVisited: &nodesVisited)
+        let candidates = collectPrompts(
+            processIdentifier: processIdentifier,
+            observationOnly: observationOnly,
+            nodesVisited: &nodesVisited
+        )
         let fingerprints = Set(candidates.map { permissionPromptFingerprint($0.snapshot, buttonLabel: nil) })
         if observationOnly { return fingerprints }
         if candidates.isEmpty {
@@ -251,6 +257,8 @@ private final class PermissionBroker {
             trusted = requestAccessibilityTrust()
         }
         if trusted != lastKnownAccessibilityTrusted {
+            windowFingerprintCache.invalidateAll()
+            cachedWindowEvidence.removeAll()
             let message = trusted
                 ? "accessibility trust granted; window scanning enabled"
                 : "accessibility not granted; skipping window scans until granted"
@@ -276,25 +284,56 @@ private final class PermissionBroker {
         return recentActions[fingerprint] != nil
     }
 
-    private func collectPrompts(processIdentifier: Int32?, nodesVisited: inout Int) -> [PromptCandidate] {
-        NSWorkspace.shared.runningApplications.flatMap { app -> [PromptCandidate] in
-            guard !app.isTerminated else { return [] }
-            if let processIdentifier, app.processIdentifier != processIdentifier { return [] }
+    private func collectPrompts(
+        processIdentifier: Int32?,
+        observationOnly: Bool,
+        nodesVisited: inout Int
+    ) -> [PromptCandidate] {
+        let applications = eventSource?.applications(processIdentifier: processIdentifier)
+            ?? NSWorkspace.shared.runningApplications.filter { app in
+                !app.isTerminated && (processIdentifier == nil || app.processIdentifier == processIdentifier)
+            }
+        return applications.flatMap { app -> [PromptCandidate] in
             let ownerBundleId = app.bundleIdentifier
             let localizedName = app.localizedName
             guard brokerShouldInspectApp(bundleId: ownerBundleId, localizedName: localizedName, config: config) else { return [] }
             let ownerName = localizedName ?? ownerBundleId ?? "pid \(app.processIdentifier)"
             let axApp = AXUIElementCreateApplication(app.processIdentifier)
             let windows = axArray(axApp, kAXWindowsAttribute)
+            let windowKeys = Set(windows.map { brokerWindowKey($0, processIdentifier: app.processIdentifier) })
+            if processIdentifier == nil {
+                windowFingerprintCache.retain(windowKeys: windowKeys, processIdentifier: app.processIdentifier)
+                cachedWindowEvidence = cachedWindowEvidence.filter {
+                    $0.value.processIdentifier != app.processIdentifier || windowKeys.contains($0.key)
+                }
+            }
             return windows.compactMap { window in
-                promptCandidate(window: window, ownerName: ownerName, ownerBundleId: ownerBundleId, nodesVisited: &nodesVisited)
+                promptCandidate(
+                    window: window,
+                    processIdentifier: app.processIdentifier,
+                    ownerName: ownerName,
+                    ownerBundleId: ownerBundleId,
+                    forceTraversal: processIdentifier != nil || runtimeMode == .poll,
+                    observationOnly: observationOnly,
+                    nodesVisited: &nodesVisited
+                )
             }
         }
     }
 
     private func startEventSourceIfNeeded() {
-        guard permissionBrokerShouldObserveEvents(enabled: config.enabled, mode: runtimeMode), eventSource == nil else { return }
-        let source = BrokerAccessibilityEventSource(config: config, scheduler: scheduler)
+        guard config.enabled, eventSource == nil else { return }
+        let source = BrokerAccessibilityEventSource(
+            config: config,
+            scheduler: scheduler,
+            observesAccessibilityEvents: permissionBrokerShouldObserveEvents(enabled: config.enabled, mode: runtimeMode),
+            onProcessInvalidated: { [weak self] processIdentifier in
+                self?.windowFingerprintCache.invalidate(processIdentifier: processIdentifier)
+                self?.cachedWindowEvidence = self?.cachedWindowEvidence.filter {
+                    $0.value.processIdentifier != processIdentifier
+                } ?? [:]
+            }
+        )
         source.start()
         eventSource = source
     }
@@ -319,10 +358,36 @@ private final class PermissionBroker {
         )
     }
 
-    private func promptCandidate(window: AXUIElement, ownerName: String, ownerBundleId: String?, nodesVisited: inout Int) -> PromptCandidate? {
-        let role = axString(window, kAXRoleAttribute)
-        let subrole = axString(window, kAXSubroleAttribute)
-        let title = axString(window, kAXTitleAttribute)
+    private func promptCandidate(
+        window: AXUIElement,
+        processIdentifier: Int32,
+        ownerName: String,
+        ownerBundleId: String?,
+        forceTraversal: Bool,
+        observationOnly: Bool,
+        nodesVisited: inout Int
+    ) -> PromptCandidate? {
+        let summary = axWindowSummary(window)
+        let role = summary.strings[0]
+        let subrole = summary.strings[1]
+        let title = summary.strings[2]
+        let windowKey = brokerWindowKey(window, processIdentifier: processIdentifier)
+        let shallowText = summary.strings.joined(separator: "\n")
+        let decision = windowFingerprintCache.decision(
+            windowKey: windowKey,
+            processIdentifier: processIdentifier,
+            fingerprint: summary.fingerprint,
+            forceTraversal: forceTraversal,
+            isDialogLike: role == "AXDialog" || subrole == "AXDialog" || looksLikePermissionPrompt(shallowText),
+            metadataValid: summary.valid
+        )
+        if decision == .reuse, let cached = cachedWindowEvidence[windowKey] {
+            if !permissionBrokerShouldRefreshCandidate(isCached: true, observationOnly: observationOnly) {
+                return PromptCandidate(snapshot: cached.snapshot, buttons: [])
+            }
+        } else if decision == .reuse {
+            return nil
+        }
         let contents = collectPromptContents(window, nodesVisited: &nodesVisited)
         let texts = contents.texts
         let buttons = contents.buttons
@@ -331,7 +396,10 @@ private final class PermissionBroker {
             .uniqued()
             .joined(separator: "\n")
         let combined = [role, subrole, title, promptText, buttons.map(\.label).joined(separator: " ")].joined(separator: "\n")
-        guard !buttons.isEmpty, looksLikePermissionPrompt(combined) || role == "AXDialog" || subrole == "AXDialog" else { return nil }
+        guard !buttons.isEmpty, looksLikePermissionPrompt(combined) || role == "AXDialog" || subrole == "AXDialog" else {
+            cachedWindowEvidence.removeValue(forKey: windowKey)
+            return nil
+        }
         let snapshot = PermissionPromptSnapshot(
             ownerName: ownerName,
             ownerBundleId: ownerBundleId,
@@ -339,7 +407,9 @@ private final class PermissionBroker {
             promptText: promptText.isEmpty ? combined : promptText,
             buttonLabels: buttons.map(\.label)
         )
-        return PromptCandidate(snapshot: snapshot, buttons: buttons)
+        let candidate = PromptCandidate(snapshot: snapshot, buttons: buttons)
+        cachedWindowEvidence[windowKey] = CachedPromptEvidence(processIdentifier: processIdentifier, snapshot: snapshot)
+        return candidate
     }
 }
 
@@ -365,18 +435,29 @@ private let brokerAXObserverCallback: AXObserverCallback = { _, _, _, context in
 private final class BrokerAccessibilityEventSource {
     private let config: PermissionBrokerConfig
     private let scheduler: PermissionBrokerEventScheduler
+    private let observesAccessibilityEvents: Bool
+    private let onProcessInvalidated: (Int32) -> Void
+    private let processRegistry = PermissionBrokerProcessRegistry()
+    private var applications: [Int32: NSRunningApplication] = [:]
     private var observers: [Int32: AXObserver] = [:]
     private var registrations: [Int32: BrokerAXRegistration] = [:]
     private var workspaceToken: NSObjectProtocol?
     private var terminationToken: NSObjectProtocol?
+    private var fallbackRequestCount = 0
 
-    init(config: PermissionBrokerConfig, scheduler: PermissionBrokerEventScheduler) {
+    init(
+        config: PermissionBrokerConfig,
+        scheduler: PermissionBrokerEventScheduler,
+        observesAccessibilityEvents: Bool,
+        onProcessInvalidated: @escaping (Int32) -> Void
+    ) {
         self.config = config
         self.scheduler = scheduler
+        self.observesAccessibilityEvents = observesAccessibilityEvents
+        self.onProcessInvalidated = onProcessInvalidated
     }
 
     func start() {
-        for application in NSWorkspace.shared.runningApplications { install(application) }
         workspaceToken = NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didLaunchApplicationNotification,
             object: nil,
@@ -391,8 +472,9 @@ private final class BrokerAccessibilityEventSource {
             queue: .main
         ) { [weak self] notification in
             guard let application = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
-            MainActor.assumeIsolated { self?.remove(processIdentifier: application.processIdentifier) }
+            MainActor.assumeIsolated { self?.remove(application) }
         }
+        reconcileApplications()
     }
 
     func stop() {
@@ -400,20 +482,41 @@ private final class BrokerAccessibilityEventSource {
         if let terminationToken { NSWorkspace.shared.notificationCenter.removeObserver(terminationToken) }
         workspaceToken = nil
         terminationToken = nil
-        for pid in Array(observers.keys) { remove(processIdentifier: pid) }
+        for pid in Array(observers.keys) { removeAccessibilityObserver(processIdentifier: pid) }
+        applications.removeAll()
     }
 
     private func install(_ application: NSRunningApplication) {
         let pid = application.processIdentifier
-        guard pid > 0, observers[pid] == nil, !application.isTerminated,
-              brokerShouldInspectApp(bundleId: application.bundleIdentifier, localizedName: application.localizedName, config: config) else { return }
+        guard isEligible(application) else { return }
+        let identity = processIdentity(application)
+        let registration = processRegistry.register(identity)
+        applications[pid] = application
+        if registration == .replaced {
+            onProcessInvalidated(pid)
+            removeAccessibilityObserver(processIdentifier: pid)
+        }
+        guard observesAccessibilityEvents, registration != .unchanged else { return }
+        installAccessibilityObserver(application)
+    }
+
+    private func installAccessibilityObserver(_ application: NSRunningApplication) {
+        let pid = application.processIdentifier
+        guard observers[pid] == nil else { return }
         var observer: AXObserver?
         guard AXObserverCreate(pid, brokerAXObserverCallback, &observer) == .success, let observer else { return }
         let registration = BrokerAXRegistration(processIdentifier: pid, scheduler: scheduler)
         let context = Unmanaged.passUnretained(registration).toOpaque()
         let applicationElement = AXUIElementCreateApplication(pid)
         var registered = false
-        for notification in [kAXWindowCreatedNotification, kAXFocusedWindowChangedNotification] {
+        for notification in [
+            kAXWindowCreatedNotification,
+            kAXFocusedWindowChangedNotification,
+            kAXLayoutChangedNotification,
+            kAXValueChangedNotification,
+            kAXCreatedNotification,
+            kAXUIElementDestroyedNotification,
+        ] {
             if AXObserverAddNotification(observer, applicationElement, notification as CFString, context) == .success {
                 registered = true
             }
@@ -425,11 +528,62 @@ private final class BrokerAccessibilityEventSource {
         scheduler.recordEvent(processIdentifier: pid, at: DispatchTime.now().uptimeNanoseconds)
     }
 
-    private func remove(processIdentifier: Int32) {
+    private func remove(_ application: NSRunningApplication) {
+        let identity = processIdentity(application)
+        guard processRegistry.remove(identity) else { return }
+        let processIdentifier = identity.processIdentifier
+        if let current = applications[processIdentifier], processIdentity(current) == identity {
+            applications.removeValue(forKey: processIdentifier)
+            onProcessInvalidated(processIdentifier)
+            removeAccessibilityObserver(processIdentifier: processIdentifier)
+        }
+    }
+
+    private func removeAccessibilityObserver(processIdentifier: Int32) {
         if let observer = observers.removeValue(forKey: processIdentifier) {
             CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .defaultMode)
         }
         registrations.removeValue(forKey: processIdentifier)
+    }
+
+    func applications(processIdentifier: Int32?) -> [NSRunningApplication] {
+        if processIdentifier == nil {
+            fallbackRequestCount += 1
+            if fallbackRequestCount >= 6 {
+                fallbackRequestCount = 0
+                reconcileApplications()
+            }
+        }
+        let processIdentifiers = processIdentifier.map { [$0] } ?? processRegistry.processIdentifiersForFallbackScan()
+        return processIdentifiers.compactMap { applications[$0] }
+    }
+
+    private func reconcileApplications() {
+        let eligible = NSWorkspace.shared.runningApplications.filter(isEligible)
+        let currentIdentities = Set(eligible.map(processIdentity))
+        for application in eligible { install(application) }
+        for application in Array(applications.values) where !currentIdentities.contains(processIdentity(application)) {
+            remove(application)
+        }
+    }
+
+    private func isEligible(_ application: NSRunningApplication) -> Bool {
+        application.processIdentifier > 0 &&
+            !application.isTerminated &&
+            brokerShouldInspectApp(
+                bundleId: application.bundleIdentifier,
+                localizedName: application.localizedName,
+                config: config
+            )
+    }
+
+    private func processIdentity(_ application: NSRunningApplication) -> PermissionBrokerProcessIdentity {
+        let startIdentity = application.launchDate.map(DateCodec.iso)
+            ?? String(describing: Unmanaged.passUnretained(application).toOpaque())
+        return PermissionBrokerProcessIdentity(
+            processIdentifier: application.processIdentifier,
+            startIdentity: startIdentity
+        )
     }
 }
 
@@ -441,6 +595,11 @@ private func requestAccessibilityTrust() -> Bool {
 private struct PromptCandidate {
     var snapshot: PermissionPromptSnapshot
     var buttons: [AXButton]
+}
+
+private struct CachedPromptEvidence {
+    var processIdentifier: Int32
+    var snapshot: PermissionPromptSnapshot
 }
 
 private struct AXButton {
@@ -513,6 +672,59 @@ private func axStrings(_ element: AXUIElement, _ attributes: [String]) -> [Strin
 private struct AXPromptNodeContents {
     var strings: [String]
     var children: [AXUIElement]
+}
+
+private struct AXWindowSummary {
+    var strings: [String]
+    var childCount: Int
+    var valid: Bool
+
+    var fingerprint: String {
+        (strings + [String(childCount)]).joined(separator: "\u{1f}")
+    }
+}
+
+private func brokerWindowKey(_ window: AXUIElement, processIdentifier: Int32) -> String {
+    "\(processIdentifier):\(CFHash(window))"
+}
+
+private func axWindowSummary(_ window: AXUIElement) -> AXWindowSummary {
+    let stringAttributes = [
+        kAXRoleAttribute,
+        kAXSubroleAttribute,
+        kAXTitleAttribute,
+        kAXDescriptionAttribute,
+        kAXValueAttribute,
+        kAXHelpAttribute,
+        kAXIdentifierAttribute,
+    ]
+    let attributes = stringAttributes + [kAXChildrenAttribute]
+    var copiedValues: CFArray?
+    let result = AXUIElementCopyMultipleAttributeValues(
+        window,
+        attributes as CFArray,
+        AXCopyMultipleAttributeOptions(),
+        &copiedValues
+    )
+    guard result == .success,
+          let values = copiedValues as? [Any],
+          values.count == attributes.count else {
+        return AXWindowSummary(
+            strings: stringAttributes.map { axString(window, $0) },
+            childCount: axArray(window, kAXChildrenAttribute).count,
+            valid: false
+        )
+    }
+    let strings = values.prefix(stringAttributes.count).map { value -> String in
+        if let string = value as? String { return string }
+        if let number = value as? NSNumber { return number.stringValue }
+        return ""
+    }
+    return AXWindowSummary(
+        strings: strings,
+        childCount: (values.last as? [AXUIElement])?.count ?? 0,
+        valid: true
+    )
 }
 
 private func axPromptNodeContents(_ element: AXUIElement) -> AXPromptNodeContents {

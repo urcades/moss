@@ -130,6 +130,96 @@ struct Task7PermissionBrokerTests {
         #expect(shadow.takeDecision(at: 5_000_000_000).runFullScan)
     }
 
+    @Test("process registry seeds and returns every eligible process for fallback scans")
+    func processRegistrySeedAndFallback() {
+        let registry = PermissionBrokerProcessRegistry()
+        registry.seed([
+            PermissionBrokerProcessIdentity(processIdentifier: 42, startIdentity: "first"),
+            PermissionBrokerProcessIdentity(processIdentifier: 7, startIdentity: "second"),
+        ])
+
+        #expect(registry.processIdentifiersForFallbackScan() == [7, 42])
+        #expect(registry.identity(for: 42)?.startIdentity == "first")
+    }
+
+    @Test("process registry deduplicates launches and replaces reused process identifiers")
+    func processRegistryLaunchAndPIDReuse() {
+        let registry = PermissionBrokerProcessRegistry()
+        let original = PermissionBrokerProcessIdentity(processIdentifier: 42, startIdentity: "original")
+        let reused = PermissionBrokerProcessIdentity(processIdentifier: 42, startIdentity: "reused")
+
+        #expect(registry.register(original) == .inserted)
+        #expect(registry.register(original) == .unchanged)
+        #expect(registry.register(reused) == .replaced)
+        #expect(registry.processIdentifiersForFallbackScan() == [42])
+        #expect(registry.identity(for: 42) == reused)
+    }
+
+    @Test("process registry ignores stale termination after process identifier reuse")
+    func processRegistryTerminationIdentity() {
+        let registry = PermissionBrokerProcessRegistry()
+        let original = PermissionBrokerProcessIdentity(processIdentifier: 42, startIdentity: "original")
+        let reused = PermissionBrokerProcessIdentity(processIdentifier: 42, startIdentity: "reused")
+        _ = registry.register(original)
+        _ = registry.register(reused)
+
+        #expect(!registry.remove(original))
+        #expect(registry.identity(for: 42) == reused)
+        #expect(registry.remove(reused))
+        #expect(registry.processIdentifiersForFallbackScan().isEmpty)
+    }
+
+    @Test("window fingerprints reuse unchanged fallback results and traverse changes")
+    func windowFingerprintReuseAndChanges() {
+        let clock = Task7MonotonicClock()
+        let cache = PermissionBrokerWindowFingerprintCache(now: clock.now)
+
+        #expect(cache.decision(windowKey: "42:1", processIdentifier: 42, fingerprint: "first") == .traverse)
+        #expect(cache.decision(windowKey: "42:1", processIdentifier: 42, fingerprint: "first") == .reuse)
+        clock.advance(seconds: 29)
+        #expect(cache.decision(windowKey: "42:1", processIdentifier: 42, fingerprint: "first") == .reuse)
+        clock.advance(seconds: 1)
+        #expect(cache.decision(windowKey: "42:1", processIdentifier: 42, fingerprint: "first") == .traverse)
+        #expect(cache.decision(windowKey: "42:1", processIdentifier: 42, fingerprint: "changed") == .traverse)
+        #expect(cache.decision(windowKey: "42:1", processIdentifier: 42, fingerprint: "changed") == .reuse)
+    }
+
+    @Test("window fingerprints always traverse events dialogs and metadata errors")
+    func windowFingerprintForcedTraversal() {
+        let cache = PermissionBrokerWindowFingerprintCache()
+        _ = cache.decision(windowKey: "42:1", processIdentifier: 42, fingerprint: "same")
+
+        #expect(cache.decision(windowKey: "42:1", processIdentifier: 42, fingerprint: "same", forceTraversal: true) == .traverse)
+        #expect(cache.decision(windowKey: "42:1", processIdentifier: 42, fingerprint: "same", isDialogLike: true) == .traverse)
+        #expect(cache.decision(windowKey: "42:1", processIdentifier: 42, fingerprint: "same", metadataValid: false) == .traverse)
+        #expect(cache.decision(windowKey: "42:1", processIdentifier: 42, fingerprint: "same") == .traverse)
+    }
+
+    @Test("window fingerprint invalidation is process-scoped and stale windows are removed")
+    func windowFingerprintInvalidation() {
+        let cache = PermissionBrokerWindowFingerprintCache()
+        _ = cache.decision(windowKey: "42:1", processIdentifier: 42, fingerprint: "a")
+        _ = cache.decision(windowKey: "42:2", processIdentifier: 42, fingerprint: "b")
+        _ = cache.decision(windowKey: "7:1", processIdentifier: 7, fingerprint: "c")
+
+        cache.retain(windowKeys: ["42:2"], processIdentifier: 42)
+        #expect(cache.decision(windowKey: "42:1", processIdentifier: 42, fingerprint: "a") == .traverse)
+        #expect(cache.decision(windowKey: "42:2", processIdentifier: 42, fingerprint: "b") == .reuse)
+        #expect(cache.decision(windowKey: "7:1", processIdentifier: 7, fingerprint: "c") == .reuse)
+
+        cache.invalidate(processIdentifier: 42)
+        #expect(cache.decision(windowKey: "42:2", processIdentifier: 42, fingerprint: "b") == .traverse)
+        cache.invalidateAll()
+        #expect(cache.decision(windowKey: "7:1", processIdentifier: 7, fingerprint: "c") == .traverse)
+    }
+
+    @Test("cached prompt evidence is refreshed before an authoritative action")
+    func cachedPromptActionRefresh() {
+        #expect(permissionBrokerShouldRefreshCandidate(isCached: true, observationOnly: false))
+        #expect(!permissionBrokerShouldRefreshCandidate(isCached: true, observationOnly: true))
+        #expect(!permissionBrokerShouldRefreshCandidate(isCached: false, observationOnly: false))
+    }
+
     @Test("shadow tracker counts prompt episodes and gates event authority for seven days")
     func shadowMissGate() {
         let start = Date(timeIntervalSince1970: 1_000)
@@ -282,6 +372,13 @@ private final class Task7Clock: @unchecked Sendable {
     private var value = Date(timeIntervalSince1970: 1_000)
     func now() -> Date { lock.withLock { value } }
     func advance(seconds: TimeInterval) { lock.withLock { value = value.addingTimeInterval(seconds) } }
+}
+
+private final class Task7MonotonicClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: UInt64 = 0
+    func now() -> UInt64 { lock.withLock { value } }
+    func advance(seconds: UInt64) { lock.withLock { value += seconds * 1_000_000_000 } }
 }
 
 private func task7Status(summary: String) -> PermissionBrokerStatus {
