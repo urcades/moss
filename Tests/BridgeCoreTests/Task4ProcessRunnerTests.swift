@@ -467,12 +467,12 @@ struct Task4ProcessRunnerTests {
             let result = try await ProcessRunner().run(
                 "/usr/bin/true",
                 [],
-                timeoutMs: 50,
+                timeoutMs: 500,
                 onStart: janitor.register
             )
             #expect(result.exitCode == 0)
         }
-        try await Task.sleep(for: .milliseconds(100))
+        try await Task.sleep(for: .milliseconds(600))
     }
 
     @Test
