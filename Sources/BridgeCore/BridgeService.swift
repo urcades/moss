@@ -188,7 +188,12 @@ package final class BridgeService: @unchecked Sendable {
         writeOwnedArtifactRetentionReport()
         try validateConfig(config)
         backfillExistingAutomationRoutes(config: config)
-        maybeStartCodexSurfaceCheck(config: config)
+        // The surface probe validates the real app-server command. Services
+        // with an injected backend (tests and focused adapters) must not start
+        // an unrelated subprocess that can outlive initialization.
+        if useDefaultCodexBackend {
+            maybeStartCodexSurfaceCheck(config: config)
+        }
         var cursorState = state
         try await makeSource(config).initializeCursor(state: &cursorState)
         state = cursorState
