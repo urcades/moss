@@ -148,14 +148,14 @@ package final class Doctor: @unchecked Sendable {
     }
 
     private func checkCodexCapabilities(_ config: BridgeConfig) async -> [DoctorCheck] {
-        guard let snapshot = await asyncTimeout(nanoseconds: 15_000_000_000, operation: { [runner, paths] in
+        guard let snapshot = await asyncTimeout(nanoseconds: 60_000_000_000, operation: { [runner, paths] in
             await cachedCodexCapabilities(command: config.codex.command, runner: runner, paths: paths, ttlMs: Int.max)
         }) else {
             return [
                 DoctorCheck(
                     name: "Codex capability cache",
                     ok: false,
-                    detail: "Timed out after 15s while reading Codex app-server capabilities; use status cache or rerun later."
+                    detail: "Timed out after 60s while reading Codex app-server capabilities; use status cache or rerun later."
                 )
             ]
         }
