@@ -78,7 +78,7 @@ struct FocusedLifecycleAndRecoveryTests {
             try await Task.sleep(nanoseconds: 25_000_000)
         }
 
-        let replies = await sink.repliesSnapshot()
+        let replies = try await waitForReplies(sink, count: 1)
         let attachments = await sink.attachmentsSnapshot()
         let events = await sink.eventsSnapshot()
         try expect(replies.map(\.text) == ["Done."], "visible attachment directive is stripped from text")

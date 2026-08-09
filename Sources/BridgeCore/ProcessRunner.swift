@@ -324,7 +324,11 @@ package final class ProcessRunner: @unchecked Sendable {
         )
 
         if let timeoutMs, timeoutMs > 0 {
-            execution.scheduleTimeout(milliseconds: timeoutMs)
+            if rootIdentity == nil {
+                execution.refuseUnsafeRootIdentity(process.processIdentifier)
+            } else {
+                execution.scheduleTimeout(milliseconds: timeoutMs)
+            }
         }
         onStart?(process.processIdentifier)
 
@@ -613,6 +617,10 @@ private final class ProcessExecution: @unchecked Sendable {
     }
 
     func waitForCleanup() { cleanupGroup.wait() }
+
+    func refuseUnsafeRootIdentity(_ pid: Int32) {
+        reportUnsafeToTerminate(pid: pid)
+    }
 
     private func scheduleCleanupLocked() -> Bool {
         guard !cleanupScheduled else { return false }
