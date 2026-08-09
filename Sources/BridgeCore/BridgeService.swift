@@ -1,5 +1,26 @@
 import Foundation
 
+private final class OrderedCodexEventDeliveryQueue: @unchecked Sendable {
+    private let lock = NSLock()
+    private var tail: Task<Void, Never>?
+
+    func enqueue(_ operation: @escaping @Sendable () async -> Void) {
+        lock.lock()
+        let previous = tail
+        let next = Task {
+            await previous?.value
+            await operation()
+        }
+        tail = next
+        lock.unlock()
+    }
+
+    func drain() async {
+        let pending = lock.withLock { tail }
+        await pending?.value
+    }
+}
+
 package typealias BridgeDefaultCodexFactory = (_ config: BridgeConfig, _ interactiveCallbackResponder: CodexInteractiveCallbackResponder?) -> any CodexBackend
 
 package struct CriticalStatePersistenceError: Error, CustomStringConvertible, Sendable {
@@ -1431,10 +1452,12 @@ package final class BridgeService: @unchecked Sendable {
         let backend: any CodexBackend = useDefaultCodexBackend
             ? makeDefaultCodex(backendConfig, interactiveCallbackResponder(jobId: jobId, replySink: replySink, recipient: recipient, service: service, config: config))
             : makeCodex(backendConfig)
+        let eventDeliveries = OrderedCodexEventDeliveryQueue()
         let result = try await backend.invoke(request, sessionId: sessionId) { [weak self] event in
             guard let self else { return }
-            self.handleCodexStreamEvent(event, jobId: jobId, threadKey: threadKey, config: config, replySink: replySink, recipient: recipient, service: service)
+            self.handleCodexStreamEvent(event, jobId: jobId, threadKey: threadKey, config: config, replySink: replySink, recipient: recipient, service: service, deliveries: eventDeliveries)
         }
+        await eventDeliveries.drain()
         let ttlMs = config.codex.effectiveThreadTtlMs
         try mutateStateAndSave { state in
             state.updateThread(key: threadKey, now: now()) { thread in
@@ -1452,7 +1475,7 @@ package final class BridgeService: @unchecked Sendable {
         return result.text
     }
 
-    private func handleCodexStreamEvent(_ event: CodexStreamEvent, jobId: String, threadKey: String, config: BridgeConfig, replySink: ReplySink, recipient: String, service: String) {
+    private func handleCodexStreamEvent(_ event: CodexStreamEvent, jobId: String, threadKey: String, config: BridgeConfig, replySink: ReplySink, recipient: String, service: String, deliveries: OrderedCodexEventDeliveryQueue) {
         let message: String?
         let immediate: Bool
         var kind = SentMessageKind.progress
@@ -1511,7 +1534,8 @@ package final class BridgeService: @unchecked Sendable {
             job.lastEventAt = DateCodec.iso(now())
         }
         let sendKind = kind
-        Task {
+        deliveries.enqueue { [weak self] in
+            guard let self else { return }
             do {
                 _ = try await self.sendReplyRecording(replySink, recipient: recipient, service: service, text: self.taggedText(message, threadKey: threadKey), threadKey: threadKey, kind: sendKind)
             } catch {
