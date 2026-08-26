@@ -329,7 +329,8 @@ internal func parseStreamPublishResult(resultJsonPath: String, processResult: St
         return StreamPublishResultSummary(success: true, phase: phase, publicUrl: publicUrl, commitHash: commitHash, crosspostSummary: crosspostSummary, errorSummary: nil)
     }
     let resultError = firstString(object, keys: ["error", "message", "failureReason", "summary"])
-    let error = [resultError, stderr, stdout].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n")
+    let actionableErrors = [resultError, stderr].compactMap { $0 }.filter { !$0.isEmpty }
+    let error = actionableErrors.isEmpty ? stdout : actionableErrors.joined(separator: "\n")
     return StreamPublishResultSummary(success: false, phase: phase, publicUrl: publicUrl, commitHash: commitHash, crosspostSummary: crosspostSummary, errorSummary: sanitizedTail(error.isEmpty ? "Publisher failed without an error message." : error))
 }
 

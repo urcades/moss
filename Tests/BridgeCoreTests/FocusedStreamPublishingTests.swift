@@ -17,6 +17,7 @@ struct FocusedStreamPublishingTests {
         try await testStreamPublishDuplicateGuidDoesNotRepublish()
         try await testStreamPublishJobsRunSingleFlight()
         try await testStreamPublishFailureRepliesAndMarksLedgerFailed()
+        try await testStreamPublishPushFailureReplyPrioritizesCredentialError()
         try await testStreamPublishNPMResolutionFailureRepliesAndMarksLedgerFailed()
         try await testStreamPublishWaitsForStableMediaAndIncludesIt()
         try await testStreamPublishUnsupportedMediaFailsWithoutWrapper()
@@ -311,6 +312,42 @@ struct FocusedStreamPublishingTests {
         try expect(record.status == "failed", "failed stream publish updates ledger status")
         try expect(record.exitCode == 1, "failed stream publish records exit code")
         try expect(record.failureReason?.contains("deploy") == true, "failed stream publish records phase")
+    }
+
+    private static func testStreamPublishPushFailureReplyPrioritizesCredentialError() async throws {
+        let paths = testPaths()
+        try ensureRuntimeDirectories(paths)
+        let stores = RuntimeStores(paths: paths)
+        try stores.config.save(defaultBridgeConfig(paths: paths, codexCommand: "/bin/echo"))
+        let source = QueueMessageSource(messages: [
+            MessageItem(rowId: 12, guid: "push-fail-guid", text: "🎡 fail push", handleId: "+1", service: "iMessage", receivedAt: "2026-08-25T11:01:59.000Z", attachments: [])
+        ])
+        let sink = CapturingReplySink()
+        let astroProgress = String(repeating: "11:01:59   ▶ /_astro/7_UxcUF.webp (revalidated cache entry) (1151/1151)\n", count: 80)
+        let credentialError = """
+        git: credential-osxkeychain died of signal 9
+        CSSMERR_CSP_OPERATION_AUTH_DENIED
+        fatal: could not read Username for 'https://github.com': terminal prompts disabled
+        API_TOKEN=bridge-secret
+        """
+        let publisher = CapturingStreamPublisher(mode: .noisyFailure(
+            phase: "push",
+            error: "Push failed.",
+            stdout: astroProgress,
+            stderr: credentialError
+        ))
+        let service = BridgeService(paths: paths, stores: stores, makeSource: { _ in source }, makeReplySink: { _ in sink }, makeCodex: { _ in CapturingCodexBackend(response: "unused") }, streamPublisher: publisher.run, resolveStreamPublisherNPM: { .success("/Users/moss/.nvm/versions/node/v25.8.2/bin/npm") })
+
+        try await service.initialize()
+        try await service.tick()
+
+        let reply = try unwrap(await sink.repliesSnapshot().last?.text, "missing push failure reply")
+        try expect(reply.contains("Publish failed during push: Push failed."), "failure reply keeps the structured push error")
+        try expect(reply.contains("CSSMERR_CSP_OPERATION_AUTH_DENIED"), "failure reply keeps the actionable credential error")
+        try expect(reply.contains("could not read Username"), "failure reply keeps the actionable Git failure")
+        try expect(!reply.contains("/_astro/"), "failure reply omits routine Astro progress")
+        try expect(!reply.contains("bridge-secret"), "failure reply redacts token values")
+        try expect(reply.count <= 1_200, "failure reply fits one configured Messages chunk")
     }
 
     private static func testStreamPublishNPMResolutionFailureRepliesAndMarksLedgerFailed() async throws {

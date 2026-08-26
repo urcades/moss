@@ -323,6 +323,7 @@ internal actor CapturingStreamPublisher {
     enum Mode {
         case success(publicUrl: String, commitHash: String, crosspostsJson: String? = nil)
         case failure(phase: String, error: String, stderr: String)
+        case noisyFailure(phase: String, error: String, stdout: String, stderr: String)
     }
 
     private let mode: Mode
@@ -358,6 +359,12 @@ internal actor CapturingStreamPublisher {
             """
             try? Data(json.utf8).write(to: URL(fileURLWithPath: invocation.resultJsonPath))
             return StreamPublishProcessResult(stdout: "", stderr: stderr, exitCode: 1)
+        case .noisyFailure(let phase, let error, let stdout, let stderr):
+            let json = """
+            {"success":false,"phase":"\(phase)","error":"\(error)"}
+            """
+            try? Data(json.utf8).write(to: URL(fileURLWithPath: invocation.resultJsonPath))
+            return StreamPublishProcessResult(stdout: stdout, stderr: stderr, exitCode: 1)
         }
     }
 
